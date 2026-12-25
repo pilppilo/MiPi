@@ -12,7 +12,8 @@ import {
   PERSONALITY_PRESET_INFO,
 } from "../protocol.ts";
 import { ContextPage, PersonalityPage, PickRow } from "./BotSheetPages.tsx";
-import { BotTools, ConversationModelPicker } from "./ConversationDetails.tsx";
+import { BotCapabilities, computersOff } from "./BotCapabilities.tsx";
+import { ConversationModelPicker } from "./ConversationDetails.tsx";
 import { mipiHue } from "./chat-colors.ts";
 import { LookEditor } from "./LookEditor.tsx";
 import { BotMark } from "./marks.tsx";
@@ -50,6 +51,7 @@ export function BotSheet({
   hasActivity,
   activityCount,
   onActivity,
+  onOpenComputers,
   onClose,
 }: {
   readonly session: PiSession;
@@ -59,6 +61,8 @@ export function BotSheet({
   readonly hasActivity: boolean;
   readonly activityCount: number;
   readonly onActivity: () => void;
+  /** Settings → Computers, where a bot's switch is. */
+  readonly onOpenComputers: () => void;
   readonly onClose: () => void;
 }) {
   const [requestedPage, setPage] = useState<Page>();
@@ -400,9 +404,15 @@ export function BotSheet({
                   <Group label="How it comes across">{comesAcross}</Group>
                 )}
                 {conversation === undefined ? null : (
-                  <Group caption="It can use" plain>
-                    <BotTools conversation={conversation} options={options} heading={false} />
-                  </Group>
+                  <BotCapabilities
+                    conversation={conversation}
+                    options={options}
+                    off={
+                      computersOff(summary, session.conversations, session.capabilities)
+                        ? [{ label: "your computers", onOpen: () => close(onOpenComputers) }]
+                        : []
+                    }
+                  />
                 )}
                 <Group label="More">
                   {hasActivity ? (

@@ -58,20 +58,21 @@ describe("the strip", () => {
       row(9, { kind: "queued" }),
     ]);
     const [coder, reader] = [...container.querySelectorAll("li")].map((li) => li.textContent);
-    expect(coder).toContain("Coder · Fix the test");
-    expect(coder).toContain("Web pages, Some new tool · 2 more");
-    expect(reader).toContain("Queued");
+    // One the list doesn't know is named, never described with made-up words.
+    expect(coder).toContain("Coder is reading web pages, using Some new tool");
+    expect(coder).toContain("Fix the test · 2 more");
+    expect(reader).toContain("Reader is waiting its turn");
     click(button("Open Reader")!);
     expect(onOpen).toHaveBeenCalledExactlyOnceWith(9);
     click(button("Stop Coder")!);
     expect(onStop).toHaveBeenCalledExactlyOnceWith(6);
   });
 
-  it("says Stopping… instead of Stop, but never for work that only waits", () => {
+  it("says it is stopping instead of offering Stop, but never for work that only waits", () => {
     const { container, button } = show([row(6, { kind: "thinking" }), row(9, { kind: "queued" })], {
       stopping: new Set([6, 9]),
     });
-    expect(container.querySelector("li")?.textContent).toContain("Stopping…");
+    expect(container.querySelector("li")?.textContent).toContain("Coder is stopping");
     expect(button("Stop Coder")).toBeNull();
     // Reader is being stopped in its own chat: this chat's task still waits there.
     expect(button("Stop Reader")).not.toBeNull();
@@ -81,7 +82,27 @@ describe("the strip", () => {
     const { button } = show([row(6, { kind: "approval" })], { onStop: undefined });
     expect(button("Open Coder")).not.toBeNull();
     expect(button("Stop Coder")).toBeNull();
-    expect(activityText({ kind: "approval" })).toBe("Waiting for approval");
+    expect(activityText({ kind: "approval" })).toBe("needs your yes");
+    expect(activityText({ kind: "thinking" })).toBe("is thinking");
+  });
+
+  it("turns a ring only while a bot works, and says each thing once", () => {
+    const { container } = show([
+      row(6, { kind: "thinking" }),
+      row(9, { kind: "queued" }),
+      row(12, { kind: "approval" }),
+    ]);
+    expect(
+      [...container.querySelectorAll(".worker-mark")].map((m) => m.getAttribute("class")),
+    ).toEqual([
+      "worker-mark worker-mark--working",
+      "worker-mark",
+      "worker-mark worker-mark--approval",
+    ]);
+    // Two tools that do the same thing.
+    expect(activityText({ kind: "tools", names: ["bash", "powershell"] })).toBe(
+      "is running commands on your computer",
+    );
   });
 });
 

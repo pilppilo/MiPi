@@ -20,6 +20,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { describe, expect, it } from "vitest";
+import { computerReason } from "../src/client/computer-reason.ts";
 import { answerFromWeb, approvalsIn, describeApproval } from "../src/agent/approvals.ts";
 import { archiveBot, restoreBot } from "../src/agent/archive.ts";
 import { createBot, ensureBots } from "../src/agent/bots.ts";
@@ -228,6 +229,10 @@ describe("the owner's time-limited yes (MIPI-153 Milestone 4)", () => {
       expect(card.summary).toBe("Change files and run commands on Desk PC (0123abcd)");
       expect(card.reasonCode).toBe("no-grant");
       expect(card.reason).toContain(`Folders: ${ROOT}.`);
+      // The web's card gives the folders a row and warns with the rest (MIPI-228): it must still read this text.
+      const { folders, risk } = computerReason(card.reason);
+      expect(folders).toBe(ROOT);
+      expect(risk).toMatch(/^This chat won't ask again .*full permissions/s);
       expect(card.reason).toContain("full permissions");
       expect(card.reason).toContain("MiPi can't see what they send");
       expect(card.choice?.options.map(({ id }) => id)).toEqual(["15m", "1h"]);
