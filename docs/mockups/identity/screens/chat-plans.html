@@ -230,67 +230,45 @@
             </div>
           </div>
           <div
+            data-tray="1"
             style="
-              margin: 0 16px 6px;
-              border-radius: 18px;
+              margin: 0 22px -20px;
+              padding-bottom: 20px;
+              border-radius: 22px 22px 0 0;
               overflow: hidden;
-              background: #26262a;
-              font-size: 14px;
+              background: #1d1d20;
+              box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+              font-size: 15px;
+              line-height: 1.35;
             "
           >
-            <div
-              style="
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                height: 40px;
-                padding: 0 12px 0 14px;
-                color: #9a9aa2;
-              "
-            >
-              2 working<span style="display: flex; align-items: center; gap: 3px"
-                >Workbench<svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.9"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  style="display: block; flex: none"
-                  aria-hidden="true"
-                >
-                  <path d="M9 6l6 6-6 6" /></svg
-              ></span>
-            </div>
-            <details open="true" style="border-top: 1px solid rgba(255, 255, 255, 0.12)">
+            <details open="true" style="border-top: 0">
               <summary
                 style="
                   display: flex;
                   align-items: center;
-                  gap: 10px;
-                  min-height: 52px;
-                  box-sizing: border-box;
-                  padding: 7px 12px 7px 14px;
+                  gap: 12px;
+                  padding: 9px 14px;
                   cursor: pointer;
                   list-style: none;
                 "
               >
-                <span
+                <svg
+                  class="spin"
+                  width="18"
+                  height="18"
+                  viewBox="0 0 18 18"
+                  fill="none"
+                  stroke-width="2.2"
+                  stroke-linecap="round"
+                  style="flex: none"
                   aria-hidden="true"
-                  style="
-                    width: 8px;
-                    height: 8px;
-                    border-radius: 50%;
-                    background: #34c759;
-                    flex: none;
-                  "
-                ></span
+                >
+                  <circle cx="9" cy="9" r="7" stroke="rgba(255,255,255,.12)" />
+                  <path d="M9 2a7 7 0 0 1 7 7" stroke="#63c2a0" /></svg
                 ><span style="flex: 1; min-width: 0; display: grid"
                   ><span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
-                    ><b style="font-weight: 600">Research</b> · Compare three quiet air
-                    purifiers</span
+                    ><b style="font-weight: 600">Research</b> · Compare noise levels</span
                   ><span
                     style="
                       overflow: hidden;
@@ -299,54 +277,60 @@
                       font-size: 13px;
                       color: #9a9aa2;
                     "
-                    >Comparing noise levels</span
+                    >Compare three quiet air purifiers</span
                   ></span
-                ><span style="font-size: 13px; color: #9a9aa2">2/5</span
-                ><span style="color: #9a9aa2"
-                  ><svg
-                    width="18"
-                    height="18"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.9"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    style="display: block; flex: none"
-                    aria-hidden="true"
-                  >
-                    <path d="M6 14.500l6-6 6 6" /></svg
-                ></span>
-              </summary>
-              <span
-                aria-hidden="true"
-                style="
-                  display: block;
-                  height: 3px;
-                  border-radius: 2px;
-                  background: rgba(255, 255, 255, 0.1);
-                  margin: 0 14px;
-                "
                 ><span
                   style="
-                    display: block;
-                    height: 3px;
-                    border-radius: 2px;
-                    width: 40%;
-                    background: #63c2a0;
+                    position: absolute;
+                    width: 1px;
+                    height: 1px;
+                    margin: 0;
+                    overflow: hidden;
+                    clip-path: inset(50%);
                   "
-                ></span
-              ></span>
-              <div style="padding: 9px 14px 12px">
-                <ul style="margin: 0; padding: 0; list-style: none">
+                  >2 of 5 done</span
+                ><span aria-hidden="true" style="display: flex; gap: 3px; width: 46px; flex: none"
+                  ><span
+                    style="flex: 1; height: 4px; border-radius: 2px; background: #63c2a0"
+                  ></span
+                  ><span
+                    style="flex: 1; height: 4px; border-radius: 2px; background: #63c2a0"
+                  ></span
+                  ><span
+                    style="
+                      flex: 1;
+                      height: 4px;
+                      border-radius: 2px;
+                      background: rgba(255, 255, 255, 0.12);
+                    "
+                  ></span
+                  ><span
+                    style="
+                      flex: 1;
+                      height: 4px;
+                      border-radius: 2px;
+                      background: rgba(255, 255, 255, 0.12);
+                    "
+                  ></span
+                  ><span
+                    style="
+                      flex: 1;
+                      height: 4px;
+                      border-radius: 2px;
+                      background: rgba(255, 255, 255, 0.12);
+                    "
+                  ></span
+                ></span>
+              </summary>
+              <div style="padding: 0 14px 13px 42px">
+                <ul style="margin: 0 0 11px -1px; padding: 0; list-style: none; font-size: 14px">
                   <li
                     style="
                       display: flex;
                       align-items: center;
-                      gap: 9px;
-                      min-height: 27px;
+                      gap: 11px;
+                      min-height: 28px;
                       color: #9a9aa2;
-                      font-weight: 400;
                     "
                   >
                     <svg
@@ -378,10 +362,9 @@
                     style="
                       display: flex;
                       align-items: center;
-                      gap: 9px;
-                      min-height: 27px;
+                      gap: 11px;
+                      min-height: 28px;
                       color: #9a9aa2;
-                      font-weight: 400;
                     "
                   >
                     <svg
@@ -413,17 +396,16 @@
                     style="
                       display: flex;
                       align-items: center;
-                      gap: 9px;
-                      min-height: 27px;
+                      gap: 11px;
+                      min-height: 28px;
                       color: #f2f2f4;
-                      font-weight: 600;
                     "
                   >
                     <span
                       style="
-                        width: 10px;
-                        height: 10px;
-                        margin: 0 3px;
+                        width: 8px;
+                        height: 8px;
+                        margin: 0 4px;
                         border-radius: 50%;
                         background: #63c2a0;
                         flex: none;
@@ -439,23 +421,22 @@
                         clip-path: inset(50%);
                       "
                       >Now: </span
-                    >Comparing noise levels
+                    >Compare noise levels
                   </li>
                   <li
                     style="
                       display: flex;
                       align-items: center;
-                      gap: 9px;
-                      min-height: 27px;
+                      gap: 11px;
+                      min-height: 28px;
                       color: #9a9aa2;
-                      font-weight: 400;
                     "
                   >
                     <span
                       style="
-                        width: 10px;
-                        height: 10px;
-                        margin: 0 3px;
+                        width: 8px;
+                        height: 8px;
+                        margin: 0 4px;
                         box-sizing: border-box;
                         border-radius: 50%;
                         border: 1.5px solid #9a9aa2;
@@ -478,17 +459,16 @@
                     style="
                       display: flex;
                       align-items: center;
-                      gap: 9px;
-                      min-height: 27px;
+                      gap: 11px;
+                      min-height: 28px;
                       color: #9a9aa2;
-                      font-weight: 400;
                     "
                   >
                     <span
                       style="
-                        width: 10px;
-                        height: 10px;
-                        margin: 0 3px;
+                        width: 8px;
+                        height: 8px;
+                        margin: 0 4px;
                         box-sizing: border-box;
                         border-radius: 50%;
                         border: 1.5px solid #9a9aa2;
@@ -508,68 +488,64 @@
                     >Write it up
                   </li>
                 </ul>
-                <div style="display: flex; gap: 8px; margin-top: 10px">
+                <div style="display: flex; gap: 8px; align-items: center">
                   <button
                     type="button"
-                    aria-label="Add an instruction for Research"
                     style="
-                      height: 42px;
+                      height: 34px;
                       border: 0;
-                      border-radius: 21px;
-                      padding: 0 12px;
+                      border-radius: 17px;
+                      padding: 0 14px;
                       background: rgba(255, 255, 255, 0.1);
                       color: #f2f2f4;
                       font:
-                        500 13.5px Inter,
+                        500 14px Inter,
                         system-ui,
                         sans-serif;
-                      white-space: nowrap;
-                      flex: none;
                       cursor: pointer;
                     "
                   >
                     Add instruction</button
                   ><button
                     type="button"
-                    aria-label="Open the chat with Research"
                     style="
-                      height: 42px;
+                      height: 34px;
                       border: 0;
-                      border-radius: 21px;
-                      padding: 0 12px;
+                      border-radius: 17px;
+                      padding: 0 14px;
                       background: rgba(255, 255, 255, 0.1);
                       color: #f2f2f4;
                       font:
-                        500 13.5px Inter,
+                        500 14px Inter,
                         system-ui,
                         sans-serif;
-                      white-space: nowrap;
-                      flex: none;
                       cursor: pointer;
                     "
                   >
                     Open chat</button
+                  ><span style="flex: 1"></span
                   ><button
                     type="button"
                     aria-label="Stop Research"
                     style="
-                      height: 42px;
+                      width: 34px;
+                      height: 34px;
                       border: 0;
-                      border-radius: 21px;
-                      padding: 0 12px;
-                      background: rgba(255, 255, 255, 0.1);
+                      padding: 0;
+                      border-radius: 50%;
+                      background: transparent;
+                      box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.12);
                       color: #f2f2f4;
-                      font:
-                        500 13.5px Inter,
-                        system-ui,
-                        sans-serif;
-                      white-space: nowrap;
+                      display: flex;
+                      align-items: center;
+                      justify-content: center;
                       flex: none;
                       cursor: pointer;
-                      margin-left: auto;
                     "
                   >
-                    Stop
+                    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                      <rect width="10" height="10" rx="2" fill="currentColor" />
+                    </svg>
                   </button>
                 </div>
               </div>
@@ -579,27 +555,28 @@
                 style="
                   display: flex;
                   align-items: center;
-                  gap: 10px;
-                  min-height: 52px;
-                  box-sizing: border-box;
-                  padding: 7px 12px 7px 14px;
+                  gap: 12px;
+                  padding: 9px 14px;
                   cursor: pointer;
                   list-style: none;
                 "
               >
-                <span
+                <svg
+                  class="spin"
+                  width="18"
+                  height="18"
+                  viewBox="0 0 18 18"
+                  fill="none"
+                  stroke-width="2.2"
+                  stroke-linecap="round"
+                  style="flex: none"
                   aria-hidden="true"
-                  style="
-                    width: 8px;
-                    height: 8px;
-                    border-radius: 50%;
-                    background: #34c759;
-                    flex: none;
-                  "
-                ></span
+                >
+                  <circle cx="9" cy="9" r="7" stroke="rgba(255,255,255,.12)" />
+                  <path d="M9 2a7 7 0 0 1 7 7" stroke="#63c2a0" /></svg
                 ><span style="flex: 1; min-width: 0; display: grid"
                   ><span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
-                    ><b style="font-weight: 600">Helper</b> · What’s new in Pi Durable</span
+                    ><b style="font-weight: 600">Helper</b> · Read the changelog</span
                   ><span
                     style="
                       overflow: hidden;
@@ -608,54 +585,49 @@
                       font-size: 13px;
                       color: #9a9aa2;
                     "
-                    >Reading the changelog</span
+                    >What’s new in Pi Durable</span
                   ></span
-                ><span style="font-size: 13px; color: #9a9aa2">1/3</span
-                ><span style="color: #9a9aa2"
-                  ><svg
-                    width="18"
-                    height="18"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.9"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    style="display: block; flex: none"
-                    aria-hidden="true"
-                  >
-                    <path d="M6 9.500l6 6 6-6" /></svg
-                ></span>
-              </summary>
-              <span
-                aria-hidden="true"
-                style="
-                  display: block;
-                  height: 3px;
-                  border-radius: 2px;
-                  background: rgba(255, 255, 255, 0.1);
-                  margin: 0 14px;
-                "
                 ><span
                   style="
-                    display: block;
-                    height: 3px;
-                    border-radius: 2px;
-                    width: 33%;
-                    background: #63c2a0;
+                    position: absolute;
+                    width: 1px;
+                    height: 1px;
+                    margin: 0;
+                    overflow: hidden;
+                    clip-path: inset(50%);
                   "
-                ></span
-              ></span>
-              <div style="padding: 9px 14px 12px">
-                <ul style="margin: 0; padding: 0; list-style: none">
+                  >1 of 3 done</span
+                ><span aria-hidden="true" style="display: flex; gap: 3px; width: 46px; flex: none"
+                  ><span
+                    style="flex: 1; height: 4px; border-radius: 2px; background: #63c2a0"
+                  ></span
+                  ><span
+                    style="
+                      flex: 1;
+                      height: 4px;
+                      border-radius: 2px;
+                      background: rgba(255, 255, 255, 0.12);
+                    "
+                  ></span
+                  ><span
+                    style="
+                      flex: 1;
+                      height: 4px;
+                      border-radius: 2px;
+                      background: rgba(255, 255, 255, 0.12);
+                    "
+                  ></span
+                ></span>
+              </summary>
+              <div style="padding: 0 14px 13px 42px">
+                <ul style="margin: 0 0 11px -1px; padding: 0; list-style: none; font-size: 14px">
                   <li
                     style="
                       display: flex;
                       align-items: center;
-                      gap: 9px;
-                      min-height: 27px;
+                      gap: 11px;
+                      min-height: 28px;
                       color: #9a9aa2;
-                      font-weight: 400;
                     "
                   >
                     <svg
@@ -687,17 +659,16 @@
                     style="
                       display: flex;
                       align-items: center;
-                      gap: 9px;
-                      min-height: 27px;
+                      gap: 11px;
+                      min-height: 28px;
                       color: #f2f2f4;
-                      font-weight: 600;
                     "
                   >
                     <span
                       style="
-                        width: 10px;
-                        height: 10px;
-                        margin: 0 3px;
+                        width: 8px;
+                        height: 8px;
+                        margin: 0 4px;
                         border-radius: 50%;
                         background: #63c2a0;
                         flex: none;
@@ -713,23 +684,22 @@
                         clip-path: inset(50%);
                       "
                       >Now: </span
-                    >Reading the changelog
+                    >Read the changelog
                   </li>
                   <li
                     style="
                       display: flex;
                       align-items: center;
-                      gap: 9px;
-                      min-height: 27px;
+                      gap: 11px;
+                      min-height: 28px;
                       color: #9a9aa2;
-                      font-weight: 400;
                     "
                   >
                     <span
                       style="
-                        width: 10px;
-                        height: 10px;
-                        margin: 0 3px;
+                        width: 8px;
+                        height: 8px;
+                        margin: 0 4px;
                         box-sizing: border-box;
                         border-radius: 50%;
                         border: 1.5px solid #9a9aa2;
@@ -749,68 +719,64 @@
                     >Write it up
                   </li>
                 </ul>
-                <div style="display: flex; gap: 8px; margin-top: 10px">
+                <div style="display: flex; gap: 8px; align-items: center">
                   <button
                     type="button"
-                    aria-label="Add an instruction for Helper"
                     style="
-                      height: 42px;
+                      height: 34px;
                       border: 0;
-                      border-radius: 21px;
-                      padding: 0 12px;
+                      border-radius: 17px;
+                      padding: 0 14px;
                       background: rgba(255, 255, 255, 0.1);
                       color: #f2f2f4;
                       font:
-                        500 13.5px Inter,
+                        500 14px Inter,
                         system-ui,
                         sans-serif;
-                      white-space: nowrap;
-                      flex: none;
                       cursor: pointer;
                     "
                   >
                     Add instruction</button
                   ><button
                     type="button"
-                    aria-label="Open the chat with Helper"
                     style="
-                      height: 42px;
+                      height: 34px;
                       border: 0;
-                      border-radius: 21px;
-                      padding: 0 12px;
+                      border-radius: 17px;
+                      padding: 0 14px;
                       background: rgba(255, 255, 255, 0.1);
                       color: #f2f2f4;
                       font:
-                        500 13.5px Inter,
+                        500 14px Inter,
                         system-ui,
                         sans-serif;
-                      white-space: nowrap;
-                      flex: none;
                       cursor: pointer;
                     "
                   >
                     Open chat</button
+                  ><span style="flex: 1"></span
                   ><button
                     type="button"
                     aria-label="Stop Helper"
                     style="
-                      height: 42px;
+                      width: 34px;
+                      height: 34px;
                       border: 0;
-                      border-radius: 21px;
-                      padding: 0 12px;
-                      background: rgba(255, 255, 255, 0.1);
+                      padding: 0;
+                      border-radius: 50%;
+                      background: transparent;
+                      box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.12);
                       color: #f2f2f4;
-                      font:
-                        500 13.5px Inter,
-                        system-ui,
-                        sans-serif;
-                      white-space: nowrap;
+                      display: flex;
+                      align-items: center;
+                      justify-content: center;
                       flex: none;
                       cursor: pointer;
-                      margin-left: auto;
                     "
                   >
-                    Stop
+                    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                      <rect width="10" height="10" rx="2" fill="currentColor" />
+                    </svg>
                   </button>
                 </div>
               </div>
@@ -820,6 +786,12 @@
             class="box"
             data-box="1"
             style="
+              position: relative;
+              z-index: 2;
+              --soft: #c2e8da;
+              --panel: #242428;
+              --edge: rgba(255, 255, 255, 0.11);
+              --tick: #63c2a0;
               --mut: #9a9aa2;
               --quiet: rgba(255, 255, 255, 0.08);
               --act: #63c2a0;
@@ -853,7 +825,12 @@
                 >
                   <path d="M12 5v14M5 12h14" />
                 </svg></button
-              ><button type="button" class="pill" aria-label="Model, DeepSeek, thinking High">
+              ><button
+                type="button"
+                class="pill"
+                aria-haspopup="dialog"
+                aria-label="Model, DeepSeek, thinking High"
+              >
                 <span>DeepSeek</span><em>High</em></button
               ><span style="flex: 1"></span
               ><button type="button" class="stop" aria-label="Stop">
@@ -877,6 +854,83 @@
                 </svg>
               </button>
             </div>
+            <div class="menu" role="dialog" aria-label="Model and thinking">
+              <h2>Thinking</h2>
+              <div class="levels" role="radiogroup" aria-label="Thinking">
+                <button type="button" role="radio" aria-checked="false">Off</button
+                ><button type="button" role="radio" aria-checked="false">Low</button
+                ><button type="button" role="radio" aria-checked="false">Medium</button
+                ><button type="button" role="radio" aria-checked="true">High</button>
+              </div>
+              <h2>OpenCode Go</h2>
+              <div class="models" role="radiogroup" aria-label="Model">
+                <button type="button" role="radio" aria-checked="true">
+                  <span>DeepSeek</span><small>128K</small
+                  ><svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    style="display: block; flex: none"
+                    aria-hidden="true"
+                  >
+                    <path d="M5 12.500l4.500 4.500L19 7.500" />
+                  </svg></button
+                ><button type="button" role="radio" aria-checked="false">
+                  <span>GLM</span><small>200K</small
+                  ><svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    style="display: block; flex: none"
+                    aria-hidden="true"
+                  >
+                    <path d="M5 12.500l4.500 4.500L19 7.500" />
+                  </svg></button
+                ><button type="button" role="radio" aria-checked="false">
+                  <span>Kimi</span><small>256K</small
+                  ><svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    style="display: block; flex: none"
+                    aria-hidden="true"
+                  >
+                    <path d="M5 12.500l4.500 4.500L19 7.500" />
+                  </svg></button
+                ><button type="button" role="radio" aria-checked="false">
+                  <span>Qwen</span><small>1M</small
+                  ><svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    style="display: block; flex: none"
+                    aria-hidden="true"
+                  >
+                    <path d="M5 12.500l4.500 4.500L19 7.500" />
+                  </svg>
+                </button>
+              </div>
+            </div>
           </form>
         </div>
       </div>
@@ -895,6 +949,22 @@
             set("text", has);
             set("open", has || box.contains(document.activeElement));
           };
+          const pill = box.querySelector(".pill"),
+            menu = box.querySelector(".menu");
+          const pick = (on) => {
+            set("pick", on);
+            pill.setAttribute("aria-expanded", on);
+          };
+          pill.addEventListener("click", () => pick(!box.classList.contains("pick")));
+          menu.addEventListener("click", (e) => {
+            const one = e.target.closest("[role=radio]");
+            if (!one) return;
+            for (const other of one.parentElement.children)
+              other.setAttribute("aria-checked", other === one);
+            if (one.parentElement.className === "models")
+              pill.firstElementChild.textContent = one.firstElementChild.textContent;
+            else pill.lastElementChild.textContent = one.textContent;
+          });
           const down = () => {
             talk.scrollTop = talk.scrollHeight;
           };
@@ -902,9 +972,17 @@
             clearTimeout(timer);
             set("run", false);
           };
-          text.addEventListener("input", draw);
+          text.addEventListener("input", () => {
+            draw();
+            pick(false);
+          });
           box.addEventListener("focusin", draw);
-          box.addEventListener("focusout", () => setTimeout(draw));
+          box.addEventListener("focusout", () =>
+            setTimeout(() => {
+              draw();
+              if (!box.contains(document.activeElement)) pick(false);
+            }),
+          );
           box.addEventListener("mousedown", (e) => {
             if (e.target.closest("button")) e.preventDefault();
           });
