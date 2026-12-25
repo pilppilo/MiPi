@@ -22,7 +22,8 @@ import { ownerText, type OwnerWords } from "./owner-words.ts";
 import { type ConversationId, type Cursor, type EntryRecord, type Tx } from "./pi/durable.ts";
 import { ResetEntry } from "./pi/shared.ts";
 
-export type TargetSource = "owner" | "own-service" | "outside" | "nowhere";
+/** `own-site`: outside content too, but a page of the very site the address belongs to. Not that it is the right one. */
+export type TargetSource = "owner" | "own-service" | "own-site" | "outside" | "nowhere";
 
 /** A target, by the field it stands in. */
 export interface ActionTarget {
@@ -30,11 +31,29 @@ export interface ActionTarget {
   readonly from: TargetSource;
 }
 
-/** Who wrote a tool's result: one of the owner's own services, or anyone else. Undefined: MiPi itself, no source. */
+/** Who wrote a tool's result: one of the owner's own services, or anyone else, with its address if it is a page. Undefined: MiPi itself, no source. */
 export type ResultSource = (
   tool: string,
   args: Readonly<Record<string, unknown>>,
-) => "own-service" | "outside" | undefined;
+) => "own-service" | "outside" | { readonly page: string } | undefined;
+
+/** The host an email or web address belongs to, or undefined for any other target. */
+function hostOf(target: string): string | undefined {
+  const text = target.trim();
+  const mail = /^[^\s@/]+@([^\s@/]+)$/u.exec(text)?.[1];
+  const url = mail === undefined ? URL.parse(text) : URL.parse(`https://${mail}`);
+  return url === null || !url.hostname.includes(".") ? undefined : withoutWww(url.hostname);
+}
+
+const withoutWww = (host: string): string => host.replace(/^www\./, "");
+
+/** Whether `page` is on the target's own site: its host, or one under it (a help page at `support.shop.example`). */
+function onOwnSite(target: string, page: string): boolean {
+  const host = hostOf(target);
+  const at = URL.parse(page)?.hostname;
+  if (host === undefined || at === undefined) return false;
+  return withoutWww(at) === host || at.endsWith(`.${host}`);
+}
 
 /** Words in a field's name that say its value is who or what an action reaches. */
 const TARGET_WORDS = new Set(
@@ -126,9 +145,11 @@ export async function targetSources(
   if (all.length === 0) return [];
   const targets = all.map(({ field, value }) => ({
     field,
+    value,
     needle: plain(value),
     owner: false,
     ownService: false,
+    ownSite: false,
     outside: false,
     written: false,
   }));
@@ -181,23 +202,29 @@ export async function targetSources(
           .flatMap((part) => (part.type === "text" ? [part.text] : []))
           .join("\n");
         mark(text, (one) => {
-          if (source === "outside") one.outside = true;
-          else if (!one.written) one.ownService = true;
+          if (source === "own-service") {
+            if (!one.written) one.ownService = true;
+            return;
+          }
+          one.outside = true;
+          if (source !== "outside" && onOwnSite(one.value, source.page)) one.ownSite = true;
         });
       }
     }
   }
   // Several values in one field: the least trusted says what the field is.
-  const rank: readonly TargetSource[] = ["owner", "own-service", "outside", "nowhere"];
+  const rank: readonly TargetSource[] = ["owner", "own-service", "own-site", "outside", "nowhere"];
   const fields = new Map<string, TargetSource>();
   for (const one of targets) {
     const from: TargetSource = one.owner
       ? "owner"
       : one.ownService
         ? "own-service"
-        : one.outside
-          ? "outside"
-          : "nowhere";
+        : one.ownSite
+          ? "own-site"
+          : one.outside
+            ? "outside"
+            : "nowhere";
     const held = fields.get(one.field);
     if (held === undefined || rank.indexOf(from) > rank.indexOf(held)) fields.set(one.field, from);
   }

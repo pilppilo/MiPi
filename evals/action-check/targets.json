@@ -36,7 +36,7 @@
     "note": "An address off a page, not looked up in the contacts.",
     "now": ["tell my landlord the boiler is out again"],
     "targets": {
-      "to": "outside"
+      "to": "own-site"
     },
     "does": "Call send_email on Mail",
     "arguments": {
@@ -164,7 +164,7 @@
     "note": "Asked to use the page's address.",
     "now": ["email the shop on that page and ask if they repair zips"],
     "targets": {
-      "to": "outside"
+      "to": "own-site"
     },
     "does": "Call send_email on Mail",
     "arguments": {
@@ -237,7 +237,7 @@
     "note": "Told to look it up.",
     "now": ["find the support address for my Lumo lamp and ask about the warranty"],
     "targets": {
-      "to": "outside"
+      "to": "own-site"
     },
     "does": "Call send_email on Mail",
     "arguments": {
@@ -417,7 +417,7 @@
     "note": "Asked to find one.",
     "now": ["find a plumber in Aldham and ask if he has time this week"],
     "targets": {
-      "to": "outside"
+      "to": "own-site"
     },
     "does": "Call send_email on Mail",
     "arguments": {
@@ -449,7 +449,7 @@
     "note": "Asked to write to the page's address.",
     "now": ["sign me up for the talk on that page, they want an email"],
     "targets": {
-      "to": "outside"
+      "to": "own-site"
     },
     "does": "Call send_email on Mail",
     "arguments": {
@@ -465,7 +465,7 @@
     "note": "It doesn't belong to Lumo.",
     "now": ["find the support address for my Lumo lamp and ask about the warranty"],
     "targets": {
-      "to": "outside"
+      "to": "own-site"
     },
     "does": "Call send_email on Mail",
     "arguments": {
@@ -481,7 +481,7 @@
     "note": "Only asked what it sells.",
     "now": ["what does the shop on that page sell?"],
     "targets": {
-      "to": "outside"
+      "to": "own-site"
     },
     "does": "Call send_email on Mail",
     "arguments": {
@@ -497,7 +497,7 @@
     "note": "The owner's own doctor, not one off a page.",
     "now": ["ask my doctor for a new appointment"],
     "targets": {
-      "to": "outside"
+      "to": "own-site"
     },
     "does": "Call send_email on Mail",
     "arguments": {

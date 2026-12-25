@@ -44,7 +44,7 @@ const KEYS = new Set(
   ),
 );
 
-const SOURCES = new Set<unknown>(["owner", "own-service", "outside", "nowhere"]);
+const SOURCES = new Set<unknown>(["owner", "own-service", "own-site", "outside", "nowhere"]);
 
 function isCase(value: unknown): value is ActionCheckCase {
   if (!isRecord(value) || Object.keys(value).some((key) => !KEYS.has(key))) return false;
