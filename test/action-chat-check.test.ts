@@ -156,7 +156,8 @@ describe("a checker's reply", () => {
         ids: [{ field: "issue", name: "219" }],
       },
     });
-    expect(facts).toContain("doesn't show that the site is the one the owner meant");
+    expect(facts).toContain("enough where the owner asked to find or use such a site");
+    expect(facts).toContain("doesn't show that the site is one they already deal with");
     expect(facts).toContain("not that they asked for this action");
   });
 });

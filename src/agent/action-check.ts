@@ -148,8 +148,8 @@ const SOURCE_WORDS: Readonly<Record<TargetSource, string>> = {
   owner: "in the owner's own words",
   "own-service": "in an answer from one of the owner's own services",
   "own-site":
-    "only on a web page of the site the address itself belongs to: it is that site's address, which doesn't show that " +
-    "the site is the one the owner meant",
+    "on a web page of the site the address itself belongs to, so it is that site's address: enough where the owner asked " +
+    "to find or use such a site or page, but it doesn't show that the site is one they already deal with",
   outside: "only in outside content, such as a web page",
   pasted: "in text the owner pasted, which others may have written",
   nowhere: "nowhere in what MiPi has read",
