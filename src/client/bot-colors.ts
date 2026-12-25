@@ -1,14 +1,14 @@
 /**
- * A bot's colours from its hue (MIPI-225). Eight hues are colours the owner approved, each a column of `avatars.webp`.
+ * A bot's colors from its hue (MIPI-225). Eight hues are colors the owner approved, each a column of `avatars.webp`.
  * Any other hue lies between two of six anchors around the wheel: its tokens are mixed from theirs, and its body is
- * drawn as both of their pictures, each turned to the hue, the second faded in by how far along it is. So no colour
+ * drawn as both of their pictures, each turned to the hue, the second faded in by how far along it is. So no color
  * jumps as the slider moves, and every hue saved before this keeps its number.
  */
 
 /** Hue, saturation and lightness: how a token is mixed. */
 type Tone = readonly [saturation: number, lightness: number];
 
-interface BotColour {
+interface BotColor {
   readonly name: string;
   readonly hue: number;
   readonly bubble: string;
@@ -18,7 +18,7 @@ interface BotColour {
 }
 
 /** In the column order of `avatars.webp`. */
-export const BOT_COLOURS = [
+export const BOT_COLORS = [
   {
     name: "Jade",
     hue: 159,
@@ -83,7 +83,7 @@ export const BOT_COLOURS = [
     ink: "#151b23",
     tones: { bubble: [20, 86.3], action: [13.7, 64.1], ink: [25, 11] },
   },
-] as const satisfies readonly BotColour[];
+] as const satisfies readonly BotColor[];
 
 /** MiPi's own hue. */
 export const JADE = 159;
@@ -91,7 +91,7 @@ export const JADE = 159;
 /** Clay, straw, jade, sky, lilac, rose: columns of the sheet, in the order of their hues. */
 const ANCHORS = [6, 3, 0, 1, 5, 2] as const;
 
-/** Greyer than the hues beside them, so they are quick picks only and the slider steps over them. */
+/** Grayer than the hues beside them, so they are quick picks only and the slider steps over them. */
 const QUICK_ONLY: ReadonlySet<number> = new Set([36, 211]);
 
 /** One picture of a body: a column of the sheet, turned to the bot's hue. */
@@ -101,31 +101,31 @@ export interface BodyLayer {
   readonly opacity: number;
 }
 
-export interface ColoursOfHue {
+export interface ColorsOfHue {
   readonly bubble: string;
   readonly action: string;
   readonly ink: string;
-  /** The body's pictures, bottom first: one for an approved colour, two between them. */
+  /** The body's pictures, bottom first: one for an approved color, two between them. */
   readonly layers: readonly BodyLayer[];
 }
 
-export function coloursOf(hue: number): ColoursOfHue {
-  const own = BOT_COLOURS.findIndex((colour) => colour.hue === hue);
+export function colorsOf(hue: number): ColorsOfHue {
+  const own = BOT_COLORS.findIndex((color) => color.hue === hue);
   if (own !== -1) {
-    const { bubble, action, ink } = BOT_COLOURS[own]!;
+    const { bubble, action, ink } = BOT_COLORS[own]!;
     return { bubble, action, ink, layers: [{ column: own, turn: 0, opacity: 1 }] };
   }
   // The last anchor at or before the hue, round the wheel: hues below clay lie between rose and clay.
-  let index = ANCHORS.findLastIndex((column) => BOT_COLOURS[column].hue <= hue);
+  let index = ANCHORS.findLastIndex((column) => BOT_COLORS[column].hue <= hue);
   if (index === -1) index = ANCHORS.length - 1;
   const first = ANCHORS[index]!;
   const second = ANCHORS[(index + 1) % ANCHORS.length]!;
-  const from = BOT_COLOURS[first];
-  const to = BOT_COLOURS[second];
+  const from = BOT_COLORS[first];
+  const to = BOT_COLORS[second];
   const span = (to.hue - from.hue + 360) % 360;
   const along = (hue - from.hue + 360) % 360;
   const mix = along / span;
-  const tone = (token: keyof BotColour["tones"]): string => {
+  const tone = (token: keyof BotColor["tones"]): string => {
     const [s0, l0] = from.tones[token];
     const [s1, l1] = to.tones[token];
     return `hsl(${hue} ${(s0 + (s1 - s0) * mix).toFixed(1)}% ${(l0 + (l1 - l0) * mix).toFixed(1)}%)`;

@@ -380,7 +380,10 @@ export function BotSheet({
               <SheetBar title="" onClose={() => close()} />
               <div className="phone-sheet-scroll bot-sheet-home">
                 <div className="phone-identity">
-                  <BotMark summary={summary} activity={undefined} size="preview" />
+                  {/* A cobot or a side chat has no mark, as in the sidebar. */}
+                  {mainOrBot ? (
+                    <BotMark summary={summary} activity={undefined} size="preview" />
+                  ) : null}
                   <h2>{name}</h2>
                   <p>{KINDS[summary.kind ?? "chat"]}</p>
                 </div>

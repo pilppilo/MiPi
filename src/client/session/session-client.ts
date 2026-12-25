@@ -1313,11 +1313,20 @@ export class SessionClient {
       readonly look?: BotLook;
     },
     onRefusal?: CreationRefusal,
-  ): Promise<boolean> =>
-    this.#createConversation(
-      { type: "bot.create", requestId: this.#platform.randomId(), ...bot },
+  ): Promise<boolean> => {
+    const { look, ...made } = bot;
+    // An older agent may have answered since New bot opened: it makes the bot, with a look of its own.
+    const kept = look !== undefined && this.#capabilities.has(BOT_AVATARS_CAPABILITY);
+    return this.#createConversation(
+      {
+        type: "bot.create",
+        requestId: this.#platform.randomId(),
+        ...made,
+        ...(kept ? { look } : {}),
+      },
       onRefusal,
     );
+  };
 
   /** Opens a side chat of the owner's own, under no bot (MIPI-136). */
   readonly createSideChat = (name: string, onRefusal?: CreationRefusal): Promise<boolean> =>

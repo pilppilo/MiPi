@@ -20,7 +20,7 @@ import {
   isFaceShape,
 } from "../protocol.ts";
 import type { AvatarMood } from "./avatar-mood.ts";
-import { BOT_COLOURS, coloursOf, JADE } from "./bot-colours.ts";
+import { BOT_COLORS, colorsOf, JADE } from "./bot-colors.ts";
 import { FACE_VIEW_BOX, type FaceHandle, faceStage, sheetRow, stillFace } from "./face-motion.ts";
 import type { BotActivity } from "./session/bots-list.ts";
 
@@ -38,7 +38,7 @@ export const botStatusLabel = (activity: BotActivity | undefined): string =>
 export const BotMarksContext = createContext<ReadonlyMap<number, BotLook>>(new Map());
 
 /**
- * The look a bot has when the owner chose none. MiPi is the jade Dip. Any other bot's shape and colour come from its
+ * The look a bot has when the owner chose none. MiPi is the jade Dip. Any other bot's shape and color come from its
  * id, so they stay the same everywhere, and are never MiPi's.
  */
 export const defaultLook = ({ id, kind }: Pick<ConversationSummary, "id" | "kind">): BotLook =>
@@ -46,7 +46,7 @@ export const defaultLook = ({ id, kind }: Pick<ConversationSummary, "id" | "kind
     ? { shape: "dip", hue: JADE, text: { kind: "initial" } }
     : {
         shape: FACE_SHAPES[1 + (id % 7)]!,
-        hue: BOT_COLOURS[1 + ((id + Math.floor(id / 7)) % 7)]!.hue,
+        hue: BOT_COLORS[1 + ((id + Math.floor(id / 7)) % 7)]!.hue,
         text: { kind: "initial" },
       };
 
@@ -72,7 +72,8 @@ export function BotMark({
   const saved = useContext(BotMarksContext).get(summary.id);
   const shown = look ?? saved ?? defaultLook(summary);
   return isFaceShape(shown.shape) ? (
-    <FaceMark shape={shown.shape} hue={shown.hue} mood={mood} size={size} />
+    // A face of its own for each bot: opening another chat must not carry over the last bot's glance or blink.
+    <FaceMark key={summary.id} shape={shown.shape} hue={shown.hue} mood={mood} size={size} />
   ) : (
     <LegacyMark summary={summary} look={shown} activity={activity} size={size} />
   );
@@ -89,7 +90,7 @@ function FaceMark({
   readonly mood: AvatarMood;
   readonly size: MarkSize;
 }) {
-  const { ink, layers } = coloursOf(hue);
+  const { ink, layers } = colorsOf(hue);
   const root = useRef<HTMLSpanElement>(null);
   const body = useRef<HTMLSpanElement>(null);
   const left = useRef<SVGPathElement>(null);
@@ -144,7 +145,7 @@ function FaceMark({
   );
 }
 
-/** The earlier marks (MIPI-39), in the faces' colours. No moods: it glows while the bot works. */
+/** The earlier marks (MIPI-39), in the faces' colors. No moods: it glows while the bot works. */
 function LegacyMark({
   summary,
   look,
@@ -157,7 +158,7 @@ function LegacyMark({
   readonly size: MarkSize;
 }) {
   const state = activity === "running" ? "awake" : activity === "waiting" ? "waiting" : "asleep";
-  const { bubble, action, ink } = coloursOf(look.hue);
+  const { bubble, action, ink } = colorsOf(look.hue);
   const text = markContent(summary, look);
   const face = ["bot-mark-face", `bot-mark-face--${look.shape}`];
   if (text.kind === "letters" && graphemeCount(text.text) > 1) face.push("bot-mark-face--pair");

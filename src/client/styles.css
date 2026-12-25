@@ -631,7 +631,7 @@ textarea {
 }
 
 /* A Legacy mark: the box takes the bot's state (the glow follows the shape, so it is a drop shadow here), the face its
- * look: a gradient of its colour, cut to its shape by a mask, with its letters, emoji or logo. */
+ * look: a gradient of its color, cut to its shape by a mask, with its letters, emoji or logo. */
 .bot-mark-face {
   display: grid;
   place-items: center;
@@ -2850,7 +2850,7 @@ kbd {
   gap: 0.75rem;
 }
 
-/* A bot's Appearance (MIPI-225): its mark, Face or Legacy, shapes, a Legacy mark's letters, colours, then Reset. */
+/* A bot's Appearance (MIPI-225): its mark, Face or Legacy, shapes, a Legacy mark's letters, colors, then Reset. */
 .look-editor {
   display: grid;
   /* Never wider than the page: the letters' field would push it out. */
@@ -2975,7 +2975,7 @@ kbd {
   font-size: 13px;
 }
 
-.look-colours {
+.look-colors {
   container-type: inline-size;
 }
 
@@ -3095,7 +3095,7 @@ kbd {
   font-size: 13px;
 }
 
-/* New bot on a wide screen: the face beside its shapes and colours. */
+/* New bot on a wide screen: the face beside its shapes and colors. */
 .new-bot-look {
   display: grid;
   gap: 8px;

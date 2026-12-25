@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { BOT_COLOURS } from "../src/client/bot-colours.ts";
+import { BOT_COLORS } from "../src/client/bot-colors.ts";
 import { LookEditor } from "../src/client/LookEditor.tsx";
 import { BotMark, BotMarksContext, defaultLook } from "../src/client/marks.tsx";
 import {
@@ -21,15 +21,15 @@ const render = (summary: ConversationSummary, looks: ReadonlyMap<number, BotLook
   );
 
 describe("the Look editor (MIPI-39, MIPI-225)", () => {
-  it("opens a bot with no look on Face: every shape, the eight colours and any other", () => {
+  it("opens a bot with no look on Face: every shape, the eight colors and any other", () => {
     for (const summary of [groceries, mipi]) {
       const html = render(summary);
       expect(html).toMatch(/aria-checked="true"[^>]*>Face</);
       for (const name of ["Dip", "Dome", "Peak", "Slope", "Crown", "Tabs", "Crest", "Flat"]) {
         expect(html).toContain(`aria-label="${name}"`);
       }
-      for (const { name } of BOT_COLOURS) expect(html).toContain(`aria-label="${name}"`);
-      expect(html).toContain('aria-label="Any colour"');
+      for (const { name } of BOT_COLORS) expect(html).toContain(`aria-label="${name}"`);
+      expect(html).toContain('aria-label="Any color"');
       expect(html).not.toContain('aria-label="Letters"');
       expect(html).toMatch(/type="button" disabled="">Reset to default<\/button>/);
       // Dragging a row sideways is the row's own, never the page's.
@@ -58,7 +58,7 @@ describe("a bot's mark", () => {
       <BotMark summary={summary} activity={undefined} {...(look === undefined ? {} : { look })} />,
     );
 
-  it("draws Legacy marks in the faces' colours, with the owner's shape, letters or emoji", () => {
+  it("draws Legacy marks in the faces' colors, with the owner's shape, letters or emoji", () => {
     const html = mark(groceries, { shape: "circle", hue: 17, text: { kind: "emoji", text: "🥕" } });
     expect(html).toContain("--mark-action:#d98a6a;--mark-bubble:#f4cfc0;--mark-ink:#3a1408");
     expect(html).toContain('class="bot-mark-face bot-mark-face--circle bot-mark-face--emoji">🥕<');
@@ -90,7 +90,7 @@ describe("a bot's mark", () => {
         );
         expect(html).toContain(`data-shape="${shape}" data-mood="working" aria-hidden="true"`);
         expect(html.match(/<path /g)).toHaveLength(2);
-        // Between two colours: both pictures. The letters stay saved, but a face shows none.
+        // Between two colors: both pictures. The letters stay saved, but a face shows none.
         expect(html.match(/class="bot-face-body"/g)).toHaveLength(2);
         expect(html).not.toContain("WL");
       }
@@ -110,7 +110,7 @@ describe("a bot's mark", () => {
     expect(mark(mipi)).toContain('data-shape="dip"');
   });
 
-  it("gives every bot the same default each time, and never MiPi's shape or colour", () => {
+  it("gives every bot the same default each time, and never MiPi's shape or color", () => {
     expect(defaultLook(mipi)).toEqual({ shape: "dip", hue: 159, text: { kind: "initial" } });
     const seen = new Set<string>();
     for (let id = 1; id <= 98; id++) {
@@ -121,7 +121,7 @@ describe("a bot's mark", () => {
       expect(BOT_MARK_SHAPES).toContain(look.shape);
       seen.add(`${look.shape} ${look.hue}`);
     }
-    // Seven shapes in seven colours before one comes round again.
+    // Seven shapes in seven colors before one comes round again.
     expect(seen.size).toBe(49);
   });
 });

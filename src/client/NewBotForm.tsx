@@ -7,7 +7,7 @@ import {
   MAX_BOT_PURPOSE_CHARACTERS,
   type Options,
 } from "../protocol.ts";
-import { ColourPicker, ShapePicker } from "./LookPicker.tsx";
+import { ColorPicker, ShapePicker } from "./LookPicker.tsx";
 import { BotMark, CheckIcon, CloseIcon, defaultLook, PHONE_LAYOUT } from "./marks.tsx";
 import { PickRow } from "./BotSheetPages.tsx";
 import { Sheet, SheetBar } from "./Sheet.tsx";
@@ -23,7 +23,7 @@ const DRAFT_BOT: ConversationSummary = { id: 0, kind: "bot" };
 export const nextLook = (conversations: readonly ConversationSummary[]): BotLook =>
   defaultLook({ id: Math.max(0, ...conversations.map(({ id }) => id)) + 1, kind: "bot" });
 
-/** Shape and colour for a new bot (MIPI-225): faces only, Legacy is in its Appearance. */
+/** Shape and color for a new bot (MIPI-225): faces only, Legacy is in its Appearance. */
 function LookRows({
   look,
   disabled,
@@ -43,7 +43,7 @@ function LookRows({
         disabled={disabled}
         onPick={(shape) => onChange({ ...look, shape })}
       />
-      <ColourPicker hue={look.hue} disabled={disabled} onPick={setHue} onSlide={setHue} />
+      <ColorPicker hue={look.hue} disabled={disabled} onPick={setHue} onSlide={setHue} />
     </div>
   );
 }
@@ -80,7 +80,9 @@ export function NewBotForm({
   const [name, setName] = useState("");
   const [purpose, setPurpose] = useState("");
   const [profile, setProfile] = useState(profiles[0] ?? "default");
-  const [look, setLook] = useState(firstLook);
+  const [picked, setPicked] = useState(firstLook);
+  // Gone with the agent that could keep it, if an older one answers while this is open.
+  const look = firstLook === undefined ? undefined : (picked ?? firstLook);
   const [creating, setCreating] = useState(false);
   const [refusal, setRefusal] = useState<string>();
   const createdRef = useRef(onCreated);
@@ -205,7 +207,7 @@ export function NewBotForm({
                 />
               </div>
               {look === undefined ? null : (
-                <LookRows look={look} disabled={creating || disabled} onChange={setLook} />
+                <LookRows look={look} disabled={creating || disabled} onChange={setPicked} />
               )}
               <Group
                 caption="What it's for"
@@ -290,7 +292,7 @@ export function NewBotForm({
       {look === undefined ? null : (
         <div className="new-bot-look">
           <BotMark summary={DRAFT_BOT} activity={undefined} size="preview" look={look} />
-          <LookRows look={look} disabled={creating} onChange={setLook} />
+          <LookRows look={look} disabled={creating || disabled} onChange={setPicked} />
         </div>
       )}
       <label className="field">

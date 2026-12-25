@@ -962,7 +962,7 @@ export const capabilityList = (ids: Iterable<string>): readonly string[] =>
 /**
  * The web door's look for a bot's mark: how the web draws it, not part of the bot. The web door keeps it (its own
  * document, `src/doors/web/`), so every device shows the same look; a bot with none keeps the default (a face whose
- * shape and colour come from its id). Only a main bot or a purpose bot has one; a cobot or side chat never shows a mark
+ * shape and color come from its id). Only a main bot or a purpose bot has one; a cobot or side chat never shows a mark
  * of its own.
  */
 export const BOT_MARKS_CAPABILITY = "bot.marks";
@@ -1006,7 +1006,7 @@ export type BotMarkText =
 
 export interface BotLook {
   readonly shape: BotMarkShape;
-  /** 0 to 359: the mark's colours all follow from it (`src/client/bot-colours.ts`). */
+  /** 0 to 359: the mark's colors all follow from it (`src/client/bot-colors.ts`). */
   readonly hue: number;
   /** What a Legacy mark carries. A face shows none, but keeps it for a switch back to Legacy. */
   readonly text: BotMarkText;

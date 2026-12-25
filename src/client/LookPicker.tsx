@@ -1,10 +1,10 @@
 /**
- * The rows a bot's look is picked from (MIPI-225): shapes, and colours with a slider for any other. Appearance and New
+ * The rows a bot's look is picked from (MIPI-225): shapes, and colors with a slider for any other. Appearance and New
  * bot share them. A sideways drag on them is their own, never the page's or the sheet's (`data-own-drag`).
  */
 import type { CSSProperties } from "react";
 import type { BotLook, BotMarkShape, ConversationSummary } from "../protocol.ts";
-import { BOT_COLOURS, coloursOf, sliderHue } from "./bot-colours.ts";
+import { BOT_COLORS, colorsOf, sliderHue } from "./bot-colors.ts";
 import { BotMark } from "./marks.tsx";
 
 const SHAPE_NAMES: Readonly<Record<BotMarkShape, string>> = {
@@ -59,7 +59,7 @@ export function ShapePicker({
   );
 }
 
-export function ColourPicker({
+export function ColorPicker({
   hue,
   disabled,
   onPick,
@@ -68,25 +68,25 @@ export function ColourPicker({
 }: {
   readonly hue: number;
   readonly disabled: boolean;
-  /** One of the eight colours. */
+  /** One of the eight colors. */
   readonly onPick: (hue: number) => void;
   /** Each step of the slider. */
   readonly onSlide: (hue: number) => void;
-  /** The slider let go, moved with keys, cancelled mid-touch or left. */
+  /** The slider let go, moved with keys, canceled mid-touch or left. */
   readonly onSlid?: () => void;
 }) {
   return (
-    <div className="look-colours" data-own-drag="true">
-      <div className="look-swatches" role="group" aria-label="Colour">
-        {BOT_COLOURS.map((colour) => (
+    <div className="look-colors" data-own-drag="true">
+      <div className="look-swatches" role="group" aria-label="Color">
+        {BOT_COLORS.map((color) => (
           <button
-            key={colour.hue}
+            key={color.hue}
             type="button"
-            aria-label={colour.name}
-            title={colour.name}
-            aria-pressed={hue === colour.hue}
-            style={{ "--swatch": colour.action } as CSSProperties}
-            onClick={() => onPick(colour.hue)}
+            aria-label={color.name}
+            title={color.name}
+            aria-pressed={hue === color.hue}
+            style={{ "--swatch": color.action } as CSSProperties}
+            onClick={() => onPick(color.hue)}
             disabled={disabled}
           />
         ))}
@@ -94,12 +94,12 @@ export function ColourPicker({
       <input
         className="look-hue-slider"
         type="range"
-        aria-label="Any colour"
+        aria-label="Any color"
         min={0}
         max={359}
         step={1}
         value={hue}
-        style={{ "--swatch": coloursOf(hue).action } as CSSProperties}
+        style={{ "--swatch": colorsOf(hue).action } as CSSProperties}
         onChange={(event) => onSlide(sliderHue(Number(event.currentTarget.value), hue))}
         onPointerUp={onSlid}
         onPointerCancel={onSlid}

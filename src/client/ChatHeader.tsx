@@ -100,12 +100,13 @@ export function ChatHeader({
   const hasAvatars = session.capabilities.has(BOT_AVATARS_CAPABILITY);
   // An archived conversation opens read-only (COD-201): the agent refuses its messages too.
   const readOnly = activeSummary?.archivedAt !== undefined;
+  // Only MiPi and purpose bots have a mark, as in the sidebar: a cobot or a side chat shows its name alone.
+  const isBot = activeSummary?.kind === "main" || activeSummary?.kind === "bot";
   const restoreHint = restoreHintFor(activeSummary, session.conversations);
   const archiveQuestion = archivePrompt(activeSummary, session.conversations);
   // The bot panel's Look tab (MIPI-39): a live main bot or purpose bot, when the agent takes the shapes it offers
   // (MIPI-225). It remembers which bot it was opened on, so another bot (or the panel closed) opens on Details again.
-  const canLook =
-    hasAvatars && !readOnly && (activeSummary?.kind === "main" || activeSummary?.kind === "bot");
+  const canLook = hasAvatars && !readOnly && isBot;
   const showLook = canLook && lookFor === activeSummary?.id;
   // A cobot or a side chat is renamed here (MIPI-136); a bot keeps the name it was made with.
   const renameLabel =
@@ -184,7 +185,7 @@ export function ChatHeader({
                 disabled={activeSummary === undefined}
                 onClick={() => setSheetFor(activeSummary?.id)}
               >
-                {activeSummary === undefined ? null : (
+                {!isBot ? null : (
                   <BotMark summary={activeSummary} activity={botActivity} mood={mood} />
                 )}
                 <span className="title-name">
@@ -222,7 +223,7 @@ export function ChatHeader({
             }}
           >
             <summary aria-label="Bot details">
-              {activeSummary === undefined ? null : (
+              {!isBot ? null : (
                 <BotMark summary={activeSummary} activity={botActivity} mood={mood} />
               )}
               <h2 ref={headingRef} id="transcript-heading" tabIndex={-1}>

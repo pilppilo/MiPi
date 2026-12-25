@@ -142,7 +142,7 @@ describe("the Look editor's picks", () => {
       (button) => button.textContent === label || button.getAttribute("aria-label") === label,
     )!;
 
-  it("keeps a Legacy mark's letters, colour and shape through a switch to Face and back", () => {
+  it("keeps a Legacy mark's letters, color and shape through a switch to Face and back", () => {
     const onSave = edit(legacy);
     click(named("Face"));
     // Id 6 has no look of its own to go back to: its default shape.
@@ -173,7 +173,7 @@ describe("the Look editor's picks", () => {
     );
   });
 
-  it("saves a colour at once, and Reset as no look at all", () => {
+  it("saves a color at once, and Reset as no look at all", () => {
     const onSave = edit(undefined);
     click(named("Clay"));
     expect(onSave).toHaveBeenLastCalledWith({ ...defaultLook(bot), hue: 17 });

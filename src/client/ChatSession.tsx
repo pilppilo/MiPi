@@ -866,7 +866,9 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             approvalHere={
               activeConversationId !== undefined && needsApproval.has(activeConversationId)
             }
+            // An archived chat can't be typed in, though its message box may still have the focus and a draft.
             typing={
+              !readOnly &&
               typingHere &&
               activeConversationId !== undefined &&
               (session.drafts.get(activeConversationId) ?? "").trim().length > 0

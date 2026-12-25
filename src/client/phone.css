@@ -421,6 +421,10 @@
     padding: 0 16px 0 10px;
     border-radius: 22px;
   }
+  /* A cobot or a side chat has no mark: its name sits in the middle. */
+  .title-pill:not(:has(.bot-mark)) {
+    padding-inline-start: 16px;
+  }
   .title-pill .bot-mark {
     inline-size: 26px;
     block-size: 26px;

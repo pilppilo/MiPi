@@ -257,6 +257,20 @@ describe("native phone layers", () => {
     expect(document.querySelector(".bot-mark--face")?.getAttribute("data-mood")).toBe("idle");
   });
 
+  it("sleeps, not listens, when a chat with a draft is archived under the cursor (MIPI-225)", () => {
+    mockedSession.current = session({ holds: undefined });
+    const ui = rootMount(<ChatSession sessionId="archived-draft" />);
+    const mood = () => ui.host.querySelector(".title-pill .bot-mark")?.getAttribute("data-mood");
+    act(() => document.querySelector<HTMLTextAreaElement>("#prompt")!.focus());
+    expect(mood()).toBe("listening");
+    mockedSession.current = session({
+      holds: undefined,
+      conversations: [{ ...bot, archivedAt: 1 }, cobot],
+    });
+    ui.rerender(<ChatSession sessionId="archived-draft" />);
+    expect(mood()).toBe("asleep");
+  });
+
   it("honours missing capabilities and disables disconnected choices", () => {
     const s = session({ status: "failed", capabilities: new Set() });
     rootMount(
@@ -336,6 +350,17 @@ describe("native phone layers", () => {
     expect(mood()).toBe("idle");
     ui.rerender(header(session(), bot, new Map(), { typing: true }));
     expect(mood()).toBe("listening");
+    // Another bot has a face of its own, not the last one's still moving; a cobot or a side chat has none.
+    const mark = () => ui.host.querySelector(".title-pill .bot-mark");
+    const scout = mark();
+    ui.rerender(header(session(), bot));
+    expect(mark()).toBe(scout);
+    ui.rerender(header(session(), { ...bot, id: 9, name: "Money" }));
+    expect(mark()).not.toBe(scout);
+    ui.rerender(header(session(), cobot));
+    expect(mark()).toBeNull();
+    ui.rerender(header(session(), { id: 8, kind: "chat", name: "Gift ideas" }));
+    expect(mark()).toBeNull();
     const archived = { ...bot, archivedAt: 1 };
     ui.rerender(header(session(), archived));
     expect(ui.host.textContent).toContain("Archived: read-only");

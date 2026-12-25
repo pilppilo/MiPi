@@ -1,6 +1,6 @@
 /**
  * A bot's Appearance (MIPI-39, redrawn on MIPI-225): the owner picks the style of its mark in the web door, Face or
- * Legacy, then the shape, the letters a Legacy mark carries, and the colour. The mark at the top follows every change at
+ * Legacy, then the shape, the letters a Legacy mark carries, and the color. The mark at the top follows every change at
  * once. A pick saves at once, the hue when the slider is let go and the letters on Enter or leaving the field, so a drag
  * or typing never sends a command per step. Reset drops the bot's look, so it goes back to the default. There is no Save.
  */
@@ -16,7 +16,7 @@ import {
   isFaceShape,
   LEGACY_SHAPES,
 } from "../protocol.ts";
-import { ColourPicker, ShapePicker } from "./LookPicker.tsx";
+import { ColorPicker, ShapePicker } from "./LookPicker.tsx";
 import { BotMark, BotMarksContext, defaultLook } from "./marks.tsx";
 import { LookSync, sameLook, sameText } from "./look-sync.ts";
 
@@ -100,7 +100,7 @@ export function LookEditor({
     commitTyped();
   };
 
-  /** The slider's value, saved once it is let go, moved with keys, cancelled mid-touch or left: never twice. */
+  /** The slider's value, saved once it is let go, moved with keys, canceled mid-touch or left: never twice. */
   const commitHue = (): void => send(draft);
 
   const style = styleOf(draft.shape);
@@ -109,7 +109,11 @@ export function LookEditor({
     face: isFaceShape(fallback.shape) ? fallback.shape : "dip",
     legacy: "squircle",
   });
-  lastShape.current[style] = draft.shape;
+  const pickStyle = (next: Style): void => {
+    if (next === style) return;
+    lastShape.current[style] = draft.shape;
+    save({ ...draft, shape: lastShape.current[next] });
+  };
 
   const shuffle = (): void => {
     const shapes: readonly BotMarkShape[] = style === "face" ? FACE_SHAPES : LEGACY_SHAPES;
@@ -134,7 +138,7 @@ export function LookEditor({
         <button
           className="look-shuffle"
           type="button"
-          aria-label="Shuffle the shape and colour"
+          aria-label="Shuffle the shape and color"
           title="Shuffle"
           onClick={shuffle}
           disabled={disabled}
@@ -151,8 +155,8 @@ export function LookEditor({
         ]}
         value={style}
         disabled={disabled}
-        // Its colour stays, and so do its letters: a face doesn't show them, and Legacy has them back.
-        onChange={(next) => save({ ...draft, shape: lastShape.current[next] })}
+        // Its color stays, and so do its letters: a face doesn't show them, and Legacy has them back.
+        onChange={pickStyle}
       />
 
       <ShapePicker
@@ -206,7 +210,7 @@ export function LookEditor({
         </p>
       )}
 
-      <ColourPicker
+      <ColorPicker
         hue={draft.hue}
         disabled={disabled}
         onPick={(hue) => save({ ...draft, hue })}
