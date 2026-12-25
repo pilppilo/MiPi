@@ -39,7 +39,7 @@ Every PR in the redesign must preserve MiPi's enforced boundaries (`scripts/chec
 | Settings -> Models & Providers + composer thinking picker | `models.configure`                                                  | `SettingsPanel.tsx`, `SettingsModelsSection.tsx`, `Composer.tsx`   |
 | Settings -> Vault (+ optional providers)                  | `vault`                                                             | `SettingsPanel.tsx`, `SettingsVaultSection.tsx`                    |
 | Settings -> Diagnostics                                   | `diagnostics`                                                       | `SettingsPanel.tsx`, `DiagnosticsSection.tsx`                      |
-| Bot Look editor                                           | `bot.marks`                                                         | `LookEditor.tsx`, `ChatSession.tsx`                                |
+| Bot Look editor                                           | `bot.avatars`                                                       | `LookEditor.tsx`, `ChatSession.tsx`                                |
 | Stop & Steer controls (MIPI-71)                           | `run.control`                                                       | `Composer.tsx`, `Workbench.tsx`, `SessionClient`                   |
 | Strip of bots working for the open chat (MIPI-157)        | `workers`                                                           | `WorkerStatusBar.tsx`, `ChatSession.tsx`, `SessionClient`          |
 | Past message search (MIPI-132)                            | `history.search`                                                    | `Ctrl/Cmd+K` palette, `SessionClient`                              |
@@ -131,23 +131,23 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 
 ### Colours (light / dark)
 
-| Token / Role                             | Light                              | Dark                               | Notes                                                                                                                              |
-| ---------------------------------------- | ---------------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `--side` (flat sidebar)                  | `#f4f4f6`                          | `#161619`                          | Flat sidebar background                                                                                                            |
-| `--bg` (page / main surface)             | `#ffffff`                          | `#1d1d21`                          | Also `<meta name="theme-color">` (`#ffffff` / `#1d1d21`) and `manifest.webmanifest` `background_color` / `theme_color` (`#ffffff`) |
-| `--ink` (primary text)                   | `#1a1a1f`                          | `#ececf0`                          | Body and headings                                                                                                                  |
-| `--muted` (secondary text)               | `#65646e`                          | `#a2a1ab`                          | Labels, metadata, timestamps                                                                                                       |
-| `--line` (hairline border)               | `#e6e5ea`                          | `#303036`                          | Dividers, borders                                                                                                                  |
-| `--soft` (owner bubble)                  | `#f1f0f4`                          | `#27272c`                          | Owner message bubble; assistant replies have no bubble                                                                             |
-| `--sel` (hover / selected row)           | `#e7e6ec`                          | `#2e2e34`                          | Active and hovered sidebar/menu rows                                                                                               |
-| `--accent` (focus ring, activity dots)   | `#4a41c4`                          | `#8078ee`                          | Focus outlines and activity indicators                                                                                             |
-| `--accent-fill` (primary action buttons) | `#4a41c4`                          | `#5b50e8`                          | **Correction 1:** white on `#8078ee` is 3.6:1; `#5b50e8` gives 5.6:1 in dark for Send, Stop, and Allow (`#ffffff` ink)             |
-| `--link`                                 | `#4a41c4` (hover `#332b9e`)        | `#a9a2ff`                          | **Correction 2:** `#4a41c4` on `#1d1d21` is 2.3:1; keep baseline `#a9a2ff` in dark                                                 |
-| `--warn` (approval card surface)         | `#fdf6e7`                          | `#2b261a`                          | Approval cards                                                                                                                     |
-| `--warnline` (approval card border)      | `#ead9ac`                          | `#514526`                          | Approval card hairline                                                                                                             |
-| `--danger` (kept from baseline)          | `#b4261f`                          | `#ff8a80`                          | Not defined in artifact; retain baseline                                                                                           |
-| Connected dot                            | `#1a9a55`                          | `#1a9a55`                          | Same in light and dark                                                                                                             |
-| Bot marks                                | Existing `marks.tsx` / `bot.marks` | Existing `marks.tsx` / `bot.marks` | Artifact's `#4a41c4`, `#0f766e`, `#9a3412` are sample placeholders only                                                            |
+| Token / Role                             | Light                       | Dark                       | Notes                                                                                                                              |
+| ---------------------------------------- | --------------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `--side` (flat sidebar)                  | `#f4f4f6`                   | `#161619`                  | Flat sidebar background                                                                                                            |
+| `--bg` (page / main surface)             | `#ffffff`                   | `#1d1d21`                  | Also `<meta name="theme-color">` (`#ffffff` / `#1d1d21`) and `manifest.webmanifest` `background_color` / `theme_color` (`#ffffff`) |
+| `--ink` (primary text)                   | `#1a1a1f`                   | `#ececf0`                  | Body and headings                                                                                                                  |
+| `--muted` (secondary text)               | `#65646e`                   | `#a2a1ab`                  | Labels, metadata, timestamps                                                                                                       |
+| `--line` (hairline border)               | `#e6e5ea`                   | `#303036`                  | Dividers, borders                                                                                                                  |
+| `--soft` (owner bubble)                  | `#f1f0f4`                   | `#27272c`                  | Owner message bubble; assistant replies have no bubble                                                                             |
+| `--sel` (hover / selected row)           | `#e7e6ec`                   | `#2e2e34`                  | Active and hovered sidebar/menu rows                                                                                               |
+| `--accent` (focus ring, activity dots)   | `#4a41c4`                   | `#8078ee`                  | Focus outlines and activity indicators                                                                                             |
+| `--accent-fill` (primary action buttons) | `#4a41c4`                   | `#5b50e8`                  | **Correction 1:** white on `#8078ee` is 3.6:1; `#5b50e8` gives 5.6:1 in dark for Send, Stop, and Allow (`#ffffff` ink)             |
+| `--link`                                 | `#4a41c4` (hover `#332b9e`) | `#a9a2ff`                  | **Correction 2:** `#4a41c4` on `#1d1d21` is 2.3:1; keep baseline `#a9a2ff` in dark                                                 |
+| `--warn` (approval card surface)         | `#fdf6e7`                   | `#2b261a`                  | Approval cards                                                                                                                     |
+| `--warnline` (approval card border)      | `#ead9ac`                   | `#514526`                  | Approval card hairline                                                                                                             |
+| `--danger` (kept from baseline)          | `#b4261f`                   | `#ff8a80`                  | Not defined in artifact; retain baseline                                                                                           |
+| Connected dot                            | `#1a9a55`                   | `#1a9a55`                  | Same in light and dark                                                                                                             |
+| Bot marks                                | `bot-colors.ts` (MIPI-225)  | `bot-colors.ts` (MIPI-225) | Artifact's `#4a41c4`, `#0f766e`, `#9a3412` are sample placeholders only                                                            |
 
 ### Typography
 
@@ -162,7 +162,7 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 ### Layout geometry
 
 - **Wide / narrow breakpoint (kept from baseline `WIDE_LAYOUT`):** `44rem`.
-- **Sidebar:** `248px` wide, `12px` padding, collapses to `0`. Rows `34px` high (bot rows `36px` in prototype), `10px` side padding, `10px` gap. Bot mark `22px`, app mark `26px`, both `6px` radius. **Correction 6:** keep **Settings** in the sidebar footer (where Desktop artboard puts it); the theme switch goes inside Settings in MIPI-130.
+- **Sidebar:** `248px` wide, `12px` padding, collapses to `0`. Rows `34px` high (bot rows `36px` in prototype), `10px` side padding, `10px` gap. Bot mark `24px` (MIPI-225), app mark `26px` with a `6px` radius. **Correction 6:** keep **Settings** in the sidebar footer (where Desktop artboard puts it); the theme switch goes inside Settings in MIPI-130.
 - **Header:** `52px` high (`56px` on phone). Activity panel `260px` wide.
 - **Reading column & composer:** `max-width: 720px`, `24px` side gutters (`16px` on phone). Gap between turns `20px` (`16px` on phone), within a turn `10px`.
 - **Messages:** owner bubble max `80%` wide, `10px 16px` padding; assistant replies have no bubble.
@@ -280,9 +280,11 @@ Every row, pill and switch shows a visible `:focus-visible` ring (`2px --accent`
 
 A `--group` card, radius `16px`. Top: the waiting dot, "<Bot> wants to <action>" (`15px` `600`) and the expiry on the right. Then the content quoted (`16px`) and the reason (`13px` `--muted`). Under a divider: a "Details" row › (the arguments; the value names the tool and the chat), and a borderless note row ("Add a note for <Bot> (optional)"). Then **Deny** and **Approve** pills on the right (`32px`; on a phone, full-width halves at `44px`).
 
-#### Look panel (`bot.marks`)
+#### Look panel (`bot.avatars`, MIPI-225)
 
-A popover from the bot's name in the header: `380px`, `--bg`, radius `18px`, shadow `0 0 0 1px --line, 0 16px 40px rgb(0 0 0 / 16%)`, padding `16px`. At the top: the mark at `56px`, the name, "How <Bot> looks everywhere", and a round Shuffle button (`36px`). One group: **Shape** (the four real shapes as `34px` buttons: squircle, circle, rounded, hexagon; the chosen one ringed in `--accent-fill`); **Letters** (choice: first letter, two letters, none, "Two letters or an emoji…"); **Colour** (five swatches, `24px`, chosen one ringed, and the hue slider below). Footer: "Each pick saves at once." and a "Reset to default" link. No Save button.
+On a phone, Bot settings → **Appearance**; on a wide screen, the **Look** tab of the popover from the bot's name in the header (`380px`, `--bg`, radius `18px`, shadow `0 0 0 1px --line, 0 16px 40px rgb(0 0 0 / 16%)`, padding `16px`). From the top: the mark, `96px` wide, with a Shuffle button; a **Face** or **Legacy** switch; that style's shapes, four to a row; for Legacy its letters (first letter, none, or a field for two letters or an emoji); eight colors; and a slider for any other hue. Every button is `44px` high at least, and what is picked is ringed in `--ink`. Footer: "Each pick saves at once." and a "Reset to default" link. No Save button.
+
+**Bot marks.** A bot's mark is a **face** (dip, dome, peak, slope, crown, tabs, crest, flat) with moods, or a **Legacy** mark (squircle, circle, rounded, hexagon) with letters or an emoji. The shape alone says which. Both take their colors from the hue (`bot-colors.ts`). `resolveAvatarMood` (`avatar-mood.ts`) is the one place that picks a mood, and `face-motion.ts` draws every face from one frame loop. In an open chat only the header has one.
 
 #### Behaviour settled before the build
 
@@ -307,7 +309,7 @@ Decided during the build, where the drawings or this section left a choice:
 - **Pages within an edit page** (each a history entry that never asks on its own): a secret's Bots, Sites (with its approved sites), "How it's sent" (header, HTTP methods, paths, port) and Audit; a new secret's "More options" (expiry, methods, paths, port); a login's Bots, Approved sites, "How the site signs in" (every sign-in field, methods, paths, port and the note) and Audit; a provider's Connection, Available models and each model's page. They stay mounted, so the form still reads every field.
 - **Ask me** reads On first use, Every time, Only for changes, or No bot may use it; the list rows keep the long names.
 - **A provider's key** shows "In the Vault" or "Set for this lane" with Replace; with no key, the field itself.
-- **Look panel**: five swatches; the four emoji picks give way to "Two letters or an emoji…", which opens a field.
+- **Look panel**: redrawn on MIPI-225 (see "Look panel" above).
 - **Workbench**: a card's time counts from when the screen first saw the task (the graph carries no start time).
 - **Not rebuilt into rows**: the personal-vault move box and the login and missing-secret cards in chat take the new look (group fill, soft fields, pills) by style alone.
 

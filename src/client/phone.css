@@ -421,9 +421,17 @@
     padding: 0 16px 0 10px;
     border-radius: 22px;
   }
+  /* A cobot or a side chat has no mark: its name sits in the middle. */
+  .title-pill:not(:has(.bot-mark)) {
+    padding-inline-start: 16px;
+  }
   .title-pill .bot-mark {
     inline-size: 26px;
     block-size: 26px;
+  }
+  .title-pill .bot-mark--face {
+    inline-size: 32px;
+    block-size: 32px;
   }
   .title-pill .bot-mark-face {
     font-size: 13px;
@@ -481,6 +489,10 @@
   .transcript-start-mark .bot-mark--preview {
     inline-size: 60px;
     block-size: 60px;
+  }
+  .transcript-start-mark .bot-mark--preview.bot-mark--face {
+    inline-size: 76px;
+    block-size: 76px;
   }
   .transcript-start-mark .bot-mark--preview .bot-mark-face {
     font-size: 28px;
@@ -649,6 +661,12 @@
   .phone-identity .bot-mark--preview {
     inline-size: 76px;
     block-size: 76px;
+  }
+  /* A face is three quarters as tall as it is wide: wider than a Legacy mark, it looks as large. */
+  .phone-identity .bot-mark--preview.bot-mark--face {
+    inline-size: 92px;
+    block-size: 92px;
+    margin-block-end: -8px;
   }
   .phone-identity .bot-mark--preview .bot-mark-face {
     font-size: 35px;

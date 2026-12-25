@@ -114,7 +114,8 @@ describe("what holds MiPi, in the chat header (MIPI-82)", () => {
   });
 
   it("shows no meters, tokens, cache share or cost in the header or the bot's details", () => {
-    const html = render({ held: "spend-cap" });
+    // A face's picture is placed and tilted in percent: only what is written counts here.
+    const html = render({ held: "spend-cap" }).replace(/ style="[^"]*"/g, "");
     expect(html).toContain('class="runtime-information"');
     expect(html).not.toMatch(/\$\d|\d%|tokens|cached|4,500|rounds|role="meter"/);
     // This agent has no effort settings, so its effort stays, as text.

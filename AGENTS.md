@@ -85,6 +85,7 @@ Agents work in their own Linux VMs with GitHub and Plane connected; the owner ma
 
 ## Code style
 
+- Write American English ("color", "behavior", "gray") in everything the owner sees and in new code, comments, docs, Plane issues and PRs. Older British spelling stays until its line is changed anyway; never rename a stored or wire field only for its spelling.
 - Read files in full before wide-ranging edits, before changing files you haven't inspected, and when auditing. Don't rely on search snippets alone.
 - Before designing a fix, check how sibling modules (other doors, extensions, or scripts) handle the same concern and follow that pattern; if you deviate, explain why.
 - Check `node_modules` for external API types (especially `@earendil-works/*`) instead of guessing, then use Pi types through `src/agent/pi/` (never import `@earendil-works/*` directly outside `src/agent/pi/` and `test/`).

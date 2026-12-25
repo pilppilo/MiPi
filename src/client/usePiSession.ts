@@ -106,6 +106,8 @@ export interface PiSession {
       readonly name: string;
       readonly purpose: string;
       readonly profile: string;
+      /** Its look (MIPI-225), saved with it. Only for an agent with `bot.avatars`. */
+      readonly look?: BotLook;
     },
     onRefusal?: CreationRefusal,
   ): Promise<boolean>;

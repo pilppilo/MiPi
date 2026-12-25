@@ -353,9 +353,10 @@ textarea {
   text-decoration: none;
 }
 
-/* The logo (MIPI-227): the jade Dip and the outlined wordmark, which takes the text's colour. */
+/* The logo (MIPI-227): the jade Dip and the outlined wordmark, in the text's color even under the pointer. */
 .mipi-logo {
   display: flex;
+  color: var(--ink);
   align-items: center;
   gap: 0.5625rem;
 }
@@ -603,18 +604,46 @@ textarea {
 }
 
 /*
- * A bot's mark (MIPI-39): the outer box takes the bot's state (the glow follows the shape, so it is a drop shadow
- * here), the face its look: a gradient in its hue, cut to its shape by a mask, with its letters, emoji or logo.
+ * A bot's mark: a face (MIPI-225) or a Legacy mark (MIPI-39), both in a square box. A face fills the box's width and
+ * sits in its middle. Its picture has air around the body for the tilt and hop, so it is drawn past the box.
  */
 .bot-mark {
-  --bot-hue: 246;
-
+  position: relative;
   flex: none;
   display: block;
-  inline-size: 1.375rem;
-  block-size: 1.375rem;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
 }
 
+.bot-face {
+  position: absolute;
+  inset-block-start: -25.6%;
+  inset-inline-start: -21.9%;
+  inline-size: 143.75%;
+  block-size: 143.75%;
+  transform-origin: 50% 79%;
+}
+
+.bot-face-body {
+  position: absolute;
+  inset: 0;
+  background: url("./avatars.webp") 0 0 / 800% 800%;
+}
+
+.bot-face-eyes {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: visible;
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+}
+
+/* A Legacy mark: the box takes the bot's state (the glow follows the shape, so it is a drop shadow here), the face its
+ * look: a gradient of its color, cut to its shape by a mask, with its letters, emoji or logo. */
 .bot-mark-face {
   display: grid;
   place-items: center;
@@ -623,12 +652,12 @@ textarea {
   overflow: hidden;
   background: linear-gradient(
     135deg,
-    hsl(var(--bot-hue) 82% 60%),
-    hsl(calc(var(--bot-hue) + 22) 92% 72%)
+    var(--mark-action),
+    color-mix(in srgb, var(--mark-action) 55%, var(--mark-bubble))
   );
-  color: var(--bot-ink, #fff);
+  color: var(--mark-ink);
   font-family: var(--font-names);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 700;
   line-height: 1;
   mask: var(--mark-shape) center / 100% 100% no-repeat;
@@ -679,7 +708,7 @@ textarea {
   font-size: 3rem;
 }
 
-/* The logo's "Mi", on MiPi's own mark and beside the wordmark. */
+/* The "Mi" on MiPi's own Legacy mark. */
 .mi-glyph {
   display: block;
   inline-size: 100%;
@@ -691,16 +720,16 @@ textarea {
 }
 
 .bot-mark--waiting {
-  filter: drop-shadow(0 0 0.125rem hsl(var(--bot-hue) 86% 62% / 85%));
+  filter: drop-shadow(0 0 0.125rem var(--mark-action));
 }
 
 @keyframes bot-breathe {
   0%,
   100% {
-    filter: drop-shadow(0 0 0 hsl(var(--bot-hue) 86% 60% / 0%));
+    filter: drop-shadow(0 0 0 transparent);
   }
   50% {
-    filter: drop-shadow(0 0 0.375rem hsl(var(--bot-hue) 86% 60% / 75%));
+    filter: drop-shadow(0 0 0.375rem var(--mark-action));
   }
 }
 
@@ -809,6 +838,11 @@ textarea {
 
 .bot-profile > summary::-webkit-details-marker {
   display: none;
+}
+
+.bot-profile > summary .bot-mark--face {
+  inline-size: 2rem;
+  block-size: 2rem;
 }
 
 .bot-profile > summary h2 {
@@ -2828,118 +2862,123 @@ kbd {
   gap: 0.75rem;
 }
 
-/* The Look panel (MIPI-39, redrawn on MIPI-130): the mark, one group of Shape, Letters and Colour, then Reset. */
+/* A bot's Appearance (MIPI-225): its mark, Face or Legacy, shapes, a Legacy mark's letters, colors, then Reset. */
 .look-editor {
   display: grid;
-  gap: 14px;
+  /* Never wider than the page: the letters' field would push it out. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
 
+.look-editor > .ui-segmented {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  inline-size: 100%;
+}
+
+/* One height for both styles, so switching moves nothing below. A face's box is taller than it, all of it air. */
 .look-top {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.look-preview {
+  position: relative;
   display: grid;
-  flex: none;
-  place-items: center;
-  inline-size: 56px;
-  block-size: 56px;
+  place-content: center;
+  block-size: 96px;
 }
 
-.look-preview .bot-mark {
-  inline-size: 56px;
-  block-size: 56px;
+.look-top .bot-mark {
+  inline-size: 84px;
+  block-size: 84px;
 }
 
-.look-title {
-  display: grid;
-  flex: 1;
-  min-inline-size: 0;
-}
-
-.look-title strong {
-  overflow: hidden;
-  font-family: var(--font-names);
-  font-size: 16px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.look-title span {
-  color: var(--muted);
-  font-size: 13px;
+.look-top .bot-mark--face {
+  inline-size: 96px;
+  block-size: 96px;
 }
 
 .look-shuffle {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
   display: grid;
-  flex: none;
   place-items: center;
-  inline-size: 36px;
-  block-size: 36px;
+  inline-size: var(--touch);
+  block-size: var(--touch);
   min-block-size: 0;
   padding: 0;
   border-radius: 50%;
-  background: var(--group);
+  background: none;
+  color: var(--muted);
 }
 
-.look-group {
-  margin: 0;
+.look-rows {
+  display: grid;
+  gap: 5px;
 }
 
 .look-shapes {
-  display: flex;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
 }
 
 .look-shapes button {
   display: grid;
   place-items: center;
-  inline-size: 34px;
-  block-size: 34px;
+  block-size: 44px;
   min-block-size: 0;
   padding: 0;
-  border-radius: 10px;
-  background: none;
-}
-
-.look-shapes button[aria-pressed="true"] {
-  box-shadow: inset 0 0 0 2px var(--accent-fill);
+  border-radius: 12px;
+  background: var(--group);
 }
 
 .look-shapes .bot-mark {
-  inline-size: 22px;
-  block-size: 22px;
-  filter: none;
+  inline-size: 32px;
+  block-size: 32px;
 }
 
-.look-shapes button[aria-pressed="false"] .bot-mark {
-  opacity: 0.6;
+.look-shapes .bot-mark:not(.bot-mark--face) {
+  inline-size: 28px;
+  block-size: 28px;
 }
 
-.look-row .ui-field input,
-.look-row > input {
+.look-letters {
+  display: flex;
+  gap: 5px;
+}
+
+.look-letters > * {
+  block-size: 44px;
+  min-block-size: 0;
+  border: 0;
+  border-radius: 12px;
+  background: var(--group);
+  color: var(--ink);
+  font-size: 15px;
+}
+
+.look-letters > button {
+  flex: none;
+  min-inline-size: 44px;
+  padding: 0 14px;
+}
+
+.look-letters > input {
+  flex: 1;
+  min-inline-size: 0;
+  padding: 0 14px;
   font-family: var(--font-names);
-  font-weight: 600;
+  /* Never under 16px: an iPhone zooms into a smaller field. */
+  font-size: 16px;
 }
 
-.look-row input[aria-invalid="true"] {
+.look-letters > input[aria-invalid="true"] {
   color: var(--danger);
 }
 
-.ui-row.look-colour {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 10px;
-  padding-block: 12px;
-}
-
-.look-colour-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
+:is(.look-shapes, .look-letters) > :is([aria-pressed="true"], .is-picked) {
+  box-shadow:
+    0 0 0 2px var(--bg),
+    0 0 0 4px var(--ink);
 }
 
 .look-refusal {
@@ -2948,56 +2987,111 @@ kbd {
   font-size: 13px;
 }
 
-.look-hue-slider {
-  --bot-hue: 246;
-
-  inline-size: 100%;
-  block-size: 12px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  appearance: none;
-  background: linear-gradient(90deg in hsl longer hue, hsl(0 82% 60%), hsl(359 82% 60%));
+.look-colors {
+  container-type: inline-size;
 }
 
-.look-hue-slider::-webkit-slider-thumb {
-  inline-size: 22px;
-  block-size: 22px;
-  border: 3px solid #fff;
-  border-radius: 50%;
-  appearance: none;
-  background: hsl(var(--bot-hue) 82% 60%);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 30%);
-}
-
-.look-hue-slider::-moz-range-thumb {
-  inline-size: 16px;
-  block-size: 16px;
-  border: 3px solid #fff;
-  border-radius: 50%;
-  background: hsl(var(--bot-hue) 82% 60%);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 30%);
-}
-
+/* The dot is small, its target isn't. On a narrow phone the eight take two rows rather than shrink. */
 .look-swatches {
-  display: flex;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+
+@container (width < 340px) {
+  .look-swatches {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .look-swatches button {
-  inline-size: 24px;
-  block-size: 24px;
+  display: grid;
+  place-items: center;
+  block-size: 44px;
   min-block-size: 0;
   padding: 0;
-  border-radius: 50%;
-  background: hsl(var(--bot-hue) 70% 55%);
+  background: none;
 }
 
-.look-swatches button[aria-pressed="true"] {
+.look-swatches button::before {
+  inline-size: 28px;
+  block-size: 28px;
+  border-radius: 50%;
+  background: var(--swatch);
+  content: "";
+}
+
+.look-swatches button[aria-pressed="true"]::before {
   box-shadow:
     0 0 0 2px var(--bg),
-    0 0 0 4px var(--accent-fill);
+    0 0 0 4px var(--ink);
+}
+
+.look-hue-slider {
+  --track: linear-gradient(
+    90deg,
+    hsl(0 52% 68%),
+    hsl(15 59% 64%),
+    hsl(30 69% 65%),
+    hsl(45 80% 67%),
+    hsl(60 76% 66%),
+    hsl(75 71% 65%),
+    hsl(90 66% 64%),
+    hsl(105 61% 62%),
+    hsl(120 57% 61%),
+    hsl(135 52% 60%),
+    hsl(150 47% 58%),
+    hsl(165 44% 59%),
+    hsl(180 46% 62%),
+    hsl(195 48% 65%),
+    hsl(210 48% 68%),
+    hsl(225 47% 71%),
+    hsl(240 45% 74%),
+    hsl(270 45% 74%),
+    hsl(300 45% 74%),
+    hsl(330 45% 73%),
+    hsl(359 51% 68%)
+  );
+
+  display: block;
+  inline-size: 100%;
+  block-size: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  appearance: none;
+  background: none;
+}
+
+.look-hue-slider::-webkit-slider-runnable-track {
+  block-size: 14px;
+  border-radius: 7px;
+  background: var(--track);
+}
+
+.look-hue-slider::-moz-range-track {
+  block-size: 14px;
+  border-radius: 7px;
+  background: var(--track);
+}
+
+.look-hue-slider::-webkit-slider-thumb {
+  inline-size: 26px;
+  block-size: 26px;
+  margin-block-start: -6px;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  appearance: none;
+  background: var(--swatch);
+  box-shadow: 0 1px 6px rgb(0 0 0 / 40%);
+}
+
+.look-hue-slider::-moz-range-thumb {
+  inline-size: 20px;
+  block-size: 20px;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  background: var(--swatch);
+  box-shadow: 0 1px 6px rgb(0 0 0 / 40%);
 }
 
 .look-foot {
@@ -3013,17 +3107,15 @@ kbd {
   font-size: 13px;
 }
 
-@media (pointer: coarse), (width < 44rem) {
-  .look-shapes button,
-  .look-shuffle {
-    inline-size: var(--touch);
-    block-size: var(--touch);
-  }
+/* New bot on a wide screen: the face beside its shapes and colors. */
+.new-bot-look {
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+}
 
-  .look-swatches button {
-    inline-size: 32px;
-    block-size: 32px;
-  }
+.new-bot-look .look-rows {
+  inline-size: 100%;
 }
 
 /* Activity and Settings, together: no box of their own, so each keeps its place in the workspace grid. */

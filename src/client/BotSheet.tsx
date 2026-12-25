@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import {
-  BOT_MARKS_CAPABILITY,
+  BOT_AVATARS_CAPABILITY,
   type ConversationSummary,
   PERSONALITY_PRESET_INFO,
 } from "../protocol.ts";
@@ -91,7 +91,7 @@ export function BotSheet({
     Toolkit: summary.kind !== "main" && options?.profiles !== undefined,
     Context: configurable && providerAware !== undefined,
     Personality: mainOrBot && session.capabilities.has("bot.personality"),
-    Appearance: mainOrBot && !readOnly && session.capabilities.has(BOT_MARKS_CAPABILITY),
+    Appearance: mainOrBot && !readOnly && session.capabilities.has(BOT_AVATARS_CAPABILITY),
     Rename: !mainOrBot && !readOnly,
   };
   const page = requestedPage !== undefined && available[requestedPage] ? requestedPage : undefined;
@@ -157,7 +157,7 @@ export function BotSheet({
       begin: (target, x) =>
         x > 16 &&
         pushed() &&
-        target.closest("input, textarea, [data-own-drag], .look-shapes") === null &&
+        target.closest("input, textarea, [data-own-drag]") === null &&
         !window.getSelection()?.toString(),
       accept: (x) => {
         if (x <= 0) return false;
@@ -380,7 +380,10 @@ export function BotSheet({
               <SheetBar title="" onClose={() => close()} />
               <div className="phone-sheet-scroll bot-sheet-home">
                 <div className="phone-identity">
-                  <BotMark summary={summary} activity={undefined} size="preview" />
+                  {/* A cobot or a side chat has no mark, as in the sidebar. */}
+                  {mainOrBot ? (
+                    <BotMark summary={summary} activity={undefined} size="preview" />
+                  ) : null}
                   <h2>{name}</h2>
                   <p>{KINDS[summary.kind ?? "chat"]}</p>
                 </div>

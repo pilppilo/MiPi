@@ -17,7 +17,7 @@ import type {
   TransportEvent,
   TransportRequest,
 } from "../src/client/session/transport.ts";
-import type { ApprovalSummary, DiagEvent, DiagHealth } from "../src/protocol.ts";
+import type { ApprovalSummary, BotLook, DiagEvent, DiagHealth } from "../src/protocol.ts";
 
 /** One fake connection: what the client sent, and a way to play the agent's side. */
 class FakeTransport implements Transport {
@@ -267,6 +267,22 @@ describe("the session client's connection", () => {
     // A close the transport reports after it carries no reconnect.
     transport.emit({ type: "close", code: 1000, reason: "" });
     expect(client.getState().session.status).toBe("connected");
+  });
+
+  it("sends a new bot's look only to an agent that keeps one (MIPI-225)", () => {
+    const { client, transport } = setup();
+    const look: BotLook = { shape: "crest", hue: 17, text: { kind: "initial" } };
+    const bot = { name: "Travel", purpose: "Plan trips.", profile: "default" };
+    transport.connected();
+    transport.receive(snapshot([...ALL, "bot.marks", "bot.avatars"]));
+    void client.createBot({ ...bot, look });
+    expect(transport.sent.at(-1)).toMatchObject({ type: "bot.create", ...bot, look });
+    // An older agent answers after a reconnect, with New bot still open.
+    transport.drop();
+    transport.receive(snapshot([...ALL, "bot.marks"]));
+    void client.createBot({ ...bot, name: "Money", look });
+    expect(transport.sent.at(-1)).toMatchObject({ type: "bot.create", name: "Money" });
+    expect(transport.sent.at(-1)).not.toHaveProperty("look");
   });
 
   it("routes only the creation request's refusal to the form and preserves an unclaimed error", async () => {

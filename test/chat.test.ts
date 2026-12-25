@@ -1904,6 +1904,63 @@ describe("chat application", () => {
     againSocket.close(1000, "test complete");
   });
 
+  it("makes a bot with its look in one go, once, and refuses a look it can't read (MIPI-225)", async () => {
+    const sessionId = "look-with-new-bot";
+    await configureOfflineModel(sessionId);
+    const response = await openSession(sessionSocketUrl(sessionId, "Alice", "look-client"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    type Frame = {
+      type: string;
+      requestId?: string;
+      ok?: boolean;
+      conversationId?: number;
+      marks?: unknown;
+      session?: { conversations: Array<{ name?: string }> };
+    };
+    const look = { shape: "crest", hue: 100, text: { kind: "initial" } };
+    const create = {
+      type: "bot.create",
+      requestId: crypto.randomUUID(),
+      name: "Travel",
+      purpose: "Plan trips.",
+      profile: "default",
+      look,
+    };
+    socket.send(JSON.stringify(create));
+    // The look comes before the bot's name does, so no tab draws it with another one first.
+    const first = await messages.nextMatching<Frame>(
+      ({ type, session }) =>
+        type === "bot.marks" ||
+        session?.conversations.some(({ name }) => name === "Travel") === true,
+    );
+    expect(first.type).toBe("bot.marks");
+    const made = await messages.nextMatching<Frame>(
+      ({ requestId }) => requestId === create.requestId,
+    );
+    expect(made).toMatchObject({ type: "command.result", ok: true });
+    const marks = [{ conversationId: made.conversationId, look }];
+    expect(first.marks).toEqual(marks);
+
+    // Sent again after a lost answer: the same bot, with the same look.
+    socket.send(JSON.stringify(create));
+    expect(
+      await messages.nextMatching<Frame>(({ requestId }) => requestId === create.requestId),
+    ).toMatchObject({ ok: true, conversationId: made.conversationId });
+    socket.close(1000, "test complete");
+
+    await evictDurableObject(env.AGENT.getByName(sessionId));
+    const again = await openSession(sessionSocketUrl(sessionId, "Alice", "look-client-2"));
+    const againMessages = jsonMessages(again.webSocket!);
+    again.webSocket!.accept();
+    expect(
+      (await againMessages.nextMatching<Frame>(({ type }) => type === "bot.marks")).marks,
+    ).toEqual(marks);
+    again.webSocket!.close(1000, "test complete");
+  });
+
   it("archives and restores a bot and its cobot, and moves an open tab to MiPi", async () => {
     const sessionId = "archive-over-websocket";
     const main = await configureOfflineModel(sessionId);
@@ -2499,6 +2556,7 @@ describe("chat application", () => {
         capabilities: [
           "activity",
           "approvals",
+          "bot.avatars",
           "bot.marks",
           "bot.personality",
           "bot.toolGroups",

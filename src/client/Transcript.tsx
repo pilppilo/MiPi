@@ -12,7 +12,6 @@ import { useModalLayer } from "./modal-layer.ts";
 import { useMedia } from "./useMedia.ts";
 import { Markdown } from "./Markdown.tsx";
 import {
-  isPauseCall,
   type Options,
   parseScheduledInstruction,
   type Stamp,
@@ -27,6 +26,7 @@ import {
   PHONE_LAYOUT,
   QuoteIcon,
 } from "./marks.tsx";
+import { chatDoing } from "./chat-doing.ts";
 import { toolName } from "./names.ts";
 import { isNoSend } from "../lib/proactive-text.ts";
 import { seenEntry } from "./session/seen.ts";
@@ -187,16 +187,9 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
   const live = activeConversation?.live ?? null;
   // The failed reply's own line already says why, in the quiet chat.
   const failureInChat = !showSystem && activeConversation?.entries.at(-1)?.ended === "failed";
-  // On its way from here, and no run has begun yet: one is about to. Not a photo already queued, which an ended run or a
-  // hold can leave waiting.
-  const starting =
-    live?.active !== true && waiting.some((row) => row.kind === "own" && row.input === undefined);
-  const doing =
-    activeConversation === undefined || live?.retry !== undefined
-      ? undefined
-      : starting
-        ? "Thinking"
-        : activityLine(activeConversation, waiting.length > 0, session.options);
+  const doing = chatDoing(activeConversation, session.sending, session.options);
+  // A message is on its way and its run hasn't begun: what the last run failed with is over.
+  const starting = live?.active !== true && doing !== undefined;
 
   const stopAutoScroll = (): void => {
     if (autoScrollFrameRef.current !== undefined) cancelAnimationFrame(autoScrollFrameRef.current);
@@ -440,7 +433,7 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
         <>
           {phone && here !== undefined && (here.kind === "main" || here.kind === "bot") ? (
             <div className="transcript-start-mark">
-              <BotMark summary={here} activity="running" size="preview" />
+              <BotMark summary={here} activity={undefined} size="preview" />
             </div>
           ) : null}
           <p className="transcript-empty transcript-empty--start">
@@ -502,7 +495,7 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
       {doing === undefined ? null : (
         <p className="thinking" role="status">
           <span className="thinking-dot" aria-hidden="true" />
-          {doing}
+          {doing.kind === "thinking" ? "Thinking" : doing.names}
         </p>
       )}
 
@@ -605,28 +598,6 @@ function PendingMessage({
       {text.length === 0 ? null : <MessageText text={text} />}
     </article>
   );
-}
-
-/**
- * What the agent is doing, for the line under the chat (MIPI-157), or nothing when the chat already shows it: a reply as
- * it is written, or a running tool, whose own line has a dot and its name. That line is out of sight above messages
- * waiting `below` it, so the tool is named again there.
- */
-function activityLine(
-  { live, tools, partial }: ConversationSnapshot,
-  below: boolean,
-  options: Options | undefined,
-): string | undefined {
-  const names = (ids: readonly string[]): string =>
-    [...new Set(ids.map((id) => toolName(id, options)))].join(", ");
-  if (live?.active !== true) return undefined;
-  const running = tools.filter(({ status }) => status !== "done");
-  if (running.length > 0) return below ? names(running.map(({ name }) => name)) : undefined;
-  if (live.text.length > 0) return undefined;
-  const calling = (partial?.content ?? []).flatMap((part) =>
-    part.type === "toolCall" && !isPauseCall(part.id) ? [part.name] : [],
-  );
-  return names(calling) || "Thinking";
 }
 
 /** As long as its way out in `phone.css`. */

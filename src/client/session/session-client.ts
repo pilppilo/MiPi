@@ -8,7 +8,7 @@ import { MAX_FILES, MAX_UPLOAD, decodedLength, type Attachment } from "../../lib
 import {
   applyImmutable,
   BACKGROUND_CONTEXT,
-  BOT_MARKS_CAPABILITY,
+  BOT_AVATARS_CAPABILITY,
   ConversationTranscript,
   DEFAULT_DIAG_TAIL,
   MAX_ENTRY_PAGE,
@@ -1310,13 +1310,23 @@ export class SessionClient {
       readonly name: string;
       readonly purpose: string;
       readonly profile: string;
+      readonly look?: BotLook;
     },
     onRefusal?: CreationRefusal,
-  ): Promise<boolean> =>
-    this.#createConversation(
-      { type: "bot.create", requestId: this.#platform.randomId(), ...bot },
+  ): Promise<boolean> => {
+    const { look, ...made } = bot;
+    // An older agent may have answered since New bot opened: it makes the bot, with a look of its own.
+    const kept = look !== undefined && this.#capabilities.has(BOT_AVATARS_CAPABILITY);
+    return this.#createConversation(
+      {
+        type: "bot.create",
+        requestId: this.#platform.randomId(),
+        ...made,
+        ...(kept ? { look } : {}),
+      },
       onRefusal,
     );
+  };
 
   /** Opens a side chat of the owner's own, under no bot (MIPI-136). */
   readonly createSideChat = (name: string, onRefusal?: CreationRefusal): Promise<boolean> =>
@@ -1339,7 +1349,7 @@ export class SessionClient {
    * `bot.marks` brings every tab the result, and a refusal shows on the session's error line.
    */
   readonly setBotMark = (conversationId: number, look: BotLook | null): void => {
-    if (!this.#capabilities.has(BOT_MARKS_CAPABILITY)) return;
+    if (!this.#capabilities.has(BOT_AVATARS_CAPABILITY)) return;
     this.#send({ type: "bot.mark", requestId: this.#platform.randomId(), conversationId, look });
   };
 

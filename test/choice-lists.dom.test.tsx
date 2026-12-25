@@ -1,17 +1,17 @@
 /**
  * What each app menu offers (MIPI-138). The server-rendered tests see only a closed menu's current value; these open
  * the menus in a live DOM and read the lists: models grouped by provider, a model's own efforts, a bot's toolkits,
- * the Look editor's letters, and the Vault's sources. They also pick, and check the Vault forms' missing-choice error.
+ * and the Vault's sources. They also pick a bot's look, and check the Vault forms' missing-choice error.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConversationDetails } from "../src/client/ConversationDetails.tsx";
 import { LookEditor } from "../src/client/LookEditor.tsx";
-import { BotMarksContext } from "../src/client/marks.tsx";
+import { BotMarksContext, defaultLook } from "../src/client/marks.tsx";
 import type { ConversationSnapshot } from "../src/client/session/session-state.ts";
 import { type ModelsActions, SettingsModelsSection } from "../src/client/SettingsModelsSection.tsx";
 import { storeSetupApi } from "../src/client/vault-api.ts";
 import { VaultSecretForm } from "../src/client/VaultSecretForm.tsx";
-import type { ConversationSummary, VaultProviderInfo } from "../src/protocol.ts";
+import type { BotLook, ConversationSummary, VaultProviderInfo } from "../src/protocol.ts";
 import {
   choicesOf,
   choiceTrigger,
@@ -19,6 +19,7 @@ import {
   click,
   mount,
   pickChoice,
+  press,
   type,
 } from "./helpers/dom.tsx";
 import { modelOptionsFixture as options } from "./helpers/model-options.ts";
@@ -125,34 +126,59 @@ describe("a bot's details", () => {
   });
 });
 
-describe("the Look editor's letters", () => {
-  const look = (summary: ConversationSummary) =>
+describe("the Look editor's picks", () => {
+  const bot: ConversationSummary = { id: 6, kind: "bot", name: "Groceries" };
+  const legacy: BotLook = { shape: "hexagon", hue: 311, text: { kind: "letters", text: "WL" } };
+  const edit = (saved: BotLook | undefined, onSave = vi.fn()) => {
     mount(
-      <BotMarksContext value={new Map()}>
-        <LookEditor summary={summary} disabled={false} onSave={() => {}} />
+      <BotMarksContext value={new Map(saved === undefined ? [] : [[6, saved]])}>
+        <LookEditor summary={bot} disabled={false} onSave={onSave} />
       </BotMarksContext>,
     );
+    return onSave;
+  };
+  const named = (label: string): HTMLButtonElement =>
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent === label || button.getAttribute("aria-label") === label,
+    )!;
 
-  it("offers a bot's initials, the default letter, None and its own", () => {
-    look({ id: 6, kind: "bot", name: "Groceries" });
-    expect(choicesOf(choiceTrigger("Letters"))).toEqual([
-      "✓ First letter",
-      "Gr",
-      "None",
-      "Two letters or an emoji…",
-    ]);
+  it("keeps a Legacy mark's letters, color and shape through a switch to Face and back", () => {
+    const onSave = edit(legacy);
+    click(named("Face"));
+    // Id 6 has no look of its own to go back to: its default shape.
+    expect(onSave).toHaveBeenLastCalledWith({ ...legacy, shape: defaultLook(bot).shape });
+    expect(document.querySelector('[aria-label="Letters"]')).toBeNull();
+    click(named("Dip"));
+    expect(onSave).toHaveBeenLastCalledWith({ ...legacy, shape: "dip" });
+    click(named("Legacy"));
+    expect(onSave).toHaveBeenLastCalledWith(legacy);
+    expect(document.querySelector<HTMLInputElement>(".look-letters input")!.value).toBe("WL");
   });
 
-  it("calls MiPi's default its logo, and offers no initials that couldn't be a mark", () => {
-    look({ id: 4, kind: "main", name: "MiPi" });
-    expect(choicesOf(choiceTrigger("Letters"))[0]).toBe("✓ Mi logo");
-    cleanup();
-    look({ id: 9, kind: "bot", name: "🦊 Cook" });
-    expect(choicesOf(choiceTrigger("Letters"))).toEqual([
-      "✓ First letter",
-      "None",
-      "Two letters or an emoji…",
-    ]);
+  it("saves the first letter, none, or the owner's own, and says why it can't", () => {
+    const onSave = edit(legacy);
+    const field = document.querySelector<HTMLInputElement>(".look-letters input")!;
+    click(named("None"));
+    expect(onSave).toHaveBeenLastCalledWith({ ...legacy, text: { kind: "none" } });
+    click(named("First letter"));
+    expect(onSave).toHaveBeenLastCalledWith({ ...legacy, text: { kind: "initial" } });
+    type(field, "🥕");
+    press("Enter", field);
+    expect(onSave).toHaveBeenLastCalledWith({ ...legacy, text: { kind: "emoji", text: "🥕" } });
+    type(field, "abc");
+    press("Enter", field);
+    expect(onSave).toHaveBeenCalledTimes(3);
+    expect(document.querySelector('[role="alert"]')!.textContent).toBe(
+      "A mark holds at most two letters.",
+    );
+  });
+
+  it("saves a color at once, and Reset as no look at all", () => {
+    const onSave = edit(undefined);
+    click(named("Clay"));
+    expect(onSave).toHaveBeenLastCalledWith({ ...defaultLook(bot), hue: 17 });
+    click(named("Reset to default"));
+    expect(onSave).toHaveBeenLastCalledWith(null);
   });
 });
 

@@ -219,20 +219,17 @@ it("draws Settings as a gear with a hub and a continuous toothed outline", () =>
   expect(html).toMatch(/<path d="M10[.]3 2[.]5h3[.]4.*z"/);
 });
 
-it("marks MiPi with its logo and any other bot with its initial, in an ink that reads on its colour (COD-274)", () => {
-  const main = renderToStaticMarkup(
-    <BotMark summary={{ id: 4, kind: "main", name: "Mia" }} activity={undefined} />,
-  );
-  expect(main).toContain('class="mi-glyph"');
-  expect(main).not.toContain(">M<");
-
-  const bot = (id: number, name: string | undefined) =>
-    renderToStaticMarkup(<BotMark summary={{ id, kind: "bot", name }} activity={undefined} />);
-  expect(bot(6, "groceries")).toMatch(/>G<\/span><\/span>$/);
-  expect(bot(6, " Ünder")).toMatch(/>Ü<\/span><\/span>$/);
-  expect(bot(6, "👩‍🍳 Cook")).toContain(">👩‍🍳<");
-  expect(bot(6, undefined)).toMatch(/"><\/span><\/span>$/);
-  // Hue 63 (yellow) takes a dark ink of its own hue; hue 201 (blue) keeps white.
-  expect(bot(19, "yolk")).toContain("--bot-ink:hsl(63 90% 18%)");
-  expect(bot(13, "sky")).toContain("--bot-ink:#fff");
+it("marks a Legacy bot with its initial, whatever it starts with (COD-274)", () => {
+  const bot = (name: string | undefined) =>
+    renderToStaticMarkup(
+      <BotMark
+        summary={{ id: 6, kind: "bot", name }}
+        activity={undefined}
+        look={{ shape: "squircle", hue: 201, text: { kind: "initial" } }}
+      />,
+    );
+  expect(bot("groceries")).toMatch(/>G<\/span><\/span>$/);
+  expect(bot(" Ünder")).toMatch(/>Ü<\/span><\/span>$/);
+  expect(bot("👩‍🍳 Cook")).toContain(">👩‍🍳<");
+  expect(bot(undefined)).toMatch(/"><\/span><\/span>$/);
 });
