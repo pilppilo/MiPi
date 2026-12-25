@@ -80,3 +80,5 @@ MiPi is released under the [MIT License](LICENSE).
 ## Credits
 
 Seeded from [`earendil-works/pi-durable-cloudflare`](https://github.com/earendil-works/pi-durable-cloudflare) @ `b68bf92` (MIT, `LICENSES/pi-durable-cloudflare.txt`). Some code is adapted from [`TannerMidd/pi-pocket`](https://github.com/TannerMidd/pi-pocket) @ `2f060f2` (MIT, `LICENSES/pi-pocket.txt`); those files say so in their first line.
+
+The "MiPi" lettering in the logo is outlined from [Onest](https://github.com/googlefonts/onest) (SIL Open Font License 1.1). No font file is included.
