@@ -156,6 +156,11 @@ describe("addresses without a name (MIPI-216)", () => {
     );
   });
 
+  it("keep a line's end, in emphasis too", () => {
+    expect(renderInline("a\nb")).toBe("a\nb");
+    expect(renderInline("**a\nb**")).toBe("<b>a</b>\n<b>b</b>");
+  });
+
   it("keep the emphasis around them", () => {
     expect(renderInline("**https://x.dev/a** and ~~https://x.dev/b~~")).toBe(
       "<b>https://x.dev/a</b> and <s>https://x.dev/b</s>",

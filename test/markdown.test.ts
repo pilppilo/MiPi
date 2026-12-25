@@ -245,6 +245,7 @@ describe("what markdown-it is told to do otherwise (MIPI-221)", () => {
     for (const [value, bold, after] of [
       ["**Note:**text", "Note:", "text"],
       ['**"quoted"**text', '"quoted"', "text"],
+      ['**"quoted!"**text', '"quoted!"', "text"],
       ["**重要：**继续", "重要：", "继续"],
     ] as const) {
       expect(parseInline(value), value).toEqual([
@@ -309,6 +310,88 @@ describe("what markdown-it is told to do otherwise (MIPI-221)", () => {
     const blocks = parseMarkdown("- a\n  - b\n    ```\n    x\n    ```\n  - c\n- d");
     expect(blocks.map(({ type }) => type)).toEqual(["list", "code", "list", "list"]);
     expect(JSON.stringify(blocks)).toMatch(/"a".*"b".*"x".*"c".*"d"/);
+  });
+
+  it("keeps code under a list as written, wherever its fence stands", () => {
+    const fence = "```";
+    for (const [source, code] of [
+      [`- a\n${fence}md\n- b\n      - c\n${fence}`, "- b\n      - c"],
+      [`- a\n\n  ${fence}md\n  - b\n        - c\n  ${fence}\n- d`, "- b\n      - c"],
+      [`- ${fence}md\n  - b\n        - c\n  ${fence}`, "- b\n      - c"],
+      [
+        `- a\n      - b\n        ${fence}md\n          x\n        1. y\n        ${fence}\n- c`,
+        "  x\n1. y",
+      ],
+      [`- a\n\t\t- b\n\t\t  ${fence}md\n\t\t    x\n\t\t  ${fence}`, "  x"],
+      [`- a\n         ${fence}md\n           x\n         ${fence}`, "  x"],
+      [`> - a\n>       - b\n>         ${fence}md\n>           x\n>         ${fence}`, "  x"],
+    ] as const) {
+      const all = parseMarkdown(source).flatMap((block) =>
+        block.type === "quote" ? block.blocks : [block],
+      );
+      expect(
+        all.filter(({ type }) => type === "code"),
+        source,
+      ).toEqual([{ type: "code", language: "md", text: code }]);
+      expect(all[0]?.type, source).toBe(source.startsWith(`- ${fence}`) ? "code" : "list");
+    }
+  });
+
+  it("ends a list at a line no further in, and starts one at any number", () => {
+    const types = (source: string) => parseMarkdown(source).map(({ type }) => type);
+    expect(types("1. a\n2. b\nThat is all.")).toEqual(["list", "paragraph"]);
+    expect(types("- a\n| x | y |\n|---|---|\n| 1 | 2 |")).toEqual(["list", "table"]);
+    expect(types("1. a\n   - b\n   text")).toEqual(["list", "paragraph"]);
+    expect(parseMarkdown("Steps:\n    - a\n      - b\n    - c")).toEqual(
+      parseMarkdown("Steps:\n- a\n  - b\n- c"),
+    );
+    expect(parseMarkdown("Run:\n    ```sh\n      ls\n    ```\nDone")).toMatchObject([
+      { type: "paragraph" },
+      { type: "code", language: "sh", text: "  ls" },
+      { type: "paragraph" },
+    ]);
+    expect(parseMarkdown("Then:\n2. b\n3. c")).toMatchObject([
+      { type: "paragraph" },
+      { type: "list", start: 2, items: [{}, {}] },
+    ]);
+  });
+
+  it("splits a table's cells outside code only", () => {
+    const code = (value: string) => [{ type: "code", text: value }];
+    const row = (source: string) =>
+      parseMarkdown(`| a | b |\n|---|---|\n${source}`).flatMap((block) =>
+        block.type === "table" ? block.rows : [],
+      );
+    expect(row("| `x | ``a | b`` |")).toEqual([[[text("`x")], code("a | b")]]);
+    expect(row("| \\`foo | `bar` |")).toEqual([[[text("`foo")], code("bar")]]);
+    expect(row("| `a\\\\|` | b |")).toEqual([[code("a\\|"), [text("b")]]]);
+    // A text with every character there is still gets read.
+    const every = Array.from({ length: 0x10000 }, (_, unit) => String.fromCharCode(unit)).join("");
+    expect(parseMarkdown(every).length).toBeGreaterThan(0);
+  });
+
+  it("keeps a link without a name or an address as written", () => {
+    expect(parseInline("[](https://a.dev/x)")).toMatchObject([
+      { text: "[](" },
+      { type: "link", bare: true, href: "https://a.dev/x" },
+      { text: ")" },
+    ]);
+    for (const value of ['[x]( "title")', "[x](   )", "[x](<>)", '[x](ftp://a.dev "t")']) {
+      expect(parseInline(value), value).toEqual([text(value)]);
+    }
+  });
+
+  it("leaves a single * between numbers alone", () => {
+    for (const value of ["2*(3+4)*5", "a[i]*[j]*k"]) {
+      expect(parseInline(value), value).toEqual([text(value)]);
+    }
+  });
+
+  it("shows emphasis still open while a reply streams as text", () => {
+    expect(parseMarkdown("**a\nb")).toEqual([paragraph("**a", "b")]);
+    expect(parseMarkdown("see <https://a.dev/x")).toMatchObject([
+      { lines: [[{ text: "see <" }, { type: "link", bare: true }]] },
+    ]);
   });
 
   it("reads made-up text in time", () => {

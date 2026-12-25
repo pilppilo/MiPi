@@ -7,7 +7,7 @@ MIPI-221: markdown-it reads the markdown in replies, in place of MiPi's own pars
 **Changed**
 
 - **The parser.** `src/lib/markdown.ts` turns markdown-it's tokens into the tree the web and Telegram already draw, and never uses its HTML. It starts from the `zero` preset with only the rules a chat needs. Links still go to `http(s)://` only, and HTML still shows as text.
-- **Kept on purpose, against the standard rules:** a pipe inside code in a table stays in its cell, a table ends at a line without a pipe, sub-items may be indented by two spaces or by tabs, `**Note:**text` is bold, and a backslash stays before anything that marks nothing (`C:\new`).
+- **Kept on purpose, against the standard rules:** a pipe inside code in a table stays in its cell, a table ends at a line without a pipe, sub-items may be indented by two spaces or by tabs, a line or a table straight under a list ends it, `**Note:**text` is bold, and a backslash stays before anything that marks nothing (`C:\new`).
 
 **Fixed**
 

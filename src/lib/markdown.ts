@@ -138,6 +138,27 @@ function addressAt(
   }
 }
 
+/**
+ * Leaves a link without a name, or one that goes nowhere, as it was written: `[](https://…)`, `[x]()`, and
+ * `[Symbol.iterator]() {`. The link rule would drop what they hold.
+ */
+function plainBracket(state: StateInline, silent: boolean): boolean {
+  if (state.src[state.pos] !== "[") return false;
+  const { parseLinkLabel, parseLinkDestination } = state.md.helpers;
+  const end = parseLinkLabel(state, state.pos, true);
+  if (end < 0 || state.src[end + 1] !== "(") return false;
+  if (state.src.slice(state.pos + 1, end).trim() !== "") {
+    let at = end + 2;
+    while (at < state.posMax && /\s/.test(state.src[at]!)) at += 1;
+    const { ok, str } = parseLinkDestination(state.src, at, state.posMax);
+    if (ok && state.md.validateLink(state.md.normalizeLink(str))) return false;
+  }
+  if (!silent) state.pending += "[";
+  state.pos += 1;
+  return true;
+}
+markdown.inline.ruler.before("link", "plain_bracket", plainBracket);
+
 /** An address without a name. The text rule stops at its `:`, with the scheme already read as text. */
 function bareLink(state: StateInline, silent: boolean): boolean {
   if (state.linkLevel > 0 || !state.src.startsWith("://", state.pos)) return false;
@@ -150,6 +171,7 @@ function bareLink(state: StateInline, silent: boolean): boolean {
   const address = addressAt(state.src, start);
   if (address === undefined || address.end > state.posMax) return false;
   if (!silent) {
+    if (!state.pending.toLowerCase().endsWith(scheme)) return false;
     state.pending = state.pending.slice(0, -scheme.length);
     const open = state.push("link_open", "a", 1);
     open.attrs = [["href", address.href]];
@@ -164,17 +186,19 @@ markdown.inline.ruler.push("bare_link", bareLink);
 
 /**
  * `**Note:**text` and `text**(note)**`: CommonMark doesn't let a marker close after punctuation, or open before it,
- * with a letter on its other side, but models write both. `_` keeps the strict rule, for `snake_case`.
+ * with a letter on its other side, but models write both. `_` keeps the strict rule, for `snake_case`, and so does a
+ * single `*`, for `2*(3+4)*5`.
  */
 class ChatInline extends markdown.inline.State {
   override scanDelims(start: number, canSplitWord: boolean) {
     const scanned = super.scanDelims(start, canSplitWord);
-    if (!canSplitWord) return scanned;
+    if (!canSplitWord || scanned.length < 2) return scanned;
     const last = this.src[start - 1] ?? " ";
     const next = this.src[start + scanned.length] ?? " ";
     const opens = isWord(last) && "\"'“‘([{（「".includes(next);
     const closes = isWord(next) && !isWord(last) && !/[\s"'“‘([{（「*~_]/.test(last);
-    const closesQuote = isWord(next) && /["']/.test(last) && isWord(this.src[start - 2]);
+    const closesQuote =
+      isWord(next) && /["']/.test(last) && /[^\s([{]/.test(this.src[start - 2] ?? " ");
     return {
       ...scanned,
       can_open: scanned.can_open || opens,
@@ -184,59 +208,162 @@ class ChatInline extends markdown.inline.State {
 }
 markdown.inline.State = ChatInline;
 
+const textOf = (state: StateBlock, line: number): string =>
+  state.src.slice(state.bMarks[line]! + state.tShift[line]!, state.eMarks[line]);
+
 /** How wide a list line's marker is with the spaces after it (`- `, `1. `), or undefined for any other line. */
 function markerWidth(state: StateBlock, line: number): number | undefined {
-  const text = state.src.slice(state.bMarks[line]! + state.tShift[line]!, state.eMarks[line]);
+  const text = textOf(state, line);
   const marker = /^(?:[-*+]|\d{1,9}[.)])(?=(\s+))/.exec(text);
   if (marker === null) return undefined;
   const space = marker[1]!.length;
   return marker[0].length + (space > 4 ? 1 : space);
 }
 
-/** Moves a list line to `column`. The spaces before it are left out, since a line's text is cut by counting them. */
-function moveLine(state: StateBlock, line: number, column: number): void {
-  if (column < state.sCount[line]!) {
-    state.bMarks[line]! += state.tShift[line]!;
-    state.tShift[line] = 0;
-    state.bsCount[line] = 0;
+/**
+ * Takes up to `columns` of the space before a line's text, whole characters only, and gives how much it took. A line's
+ * text is cut by counting what is left; `bsCount` holds how far in a line starts, for its tabs.
+ */
+function takeSpace(state: StateBlock, line: number, columns: number): number {
+  let taken = 0;
+  while (state.tShift[line]! > 0) {
+    const start = state.bsCount[line]!;
+    const step = state.src[state.bMarks[line]!] === "\t" ? 4 - (start % 4) : 1;
+    if (taken + step > columns) break;
+    taken += step;
+    state.bsCount[line] = start + step;
+    state.bMarks[line]! += 1;
+    state.tShift[line]! -= 1;
+  }
+  return taken;
+}
+
+/** Moves a list item's line to `column` exactly. */
+function moveItem(state: StateBlock, line: number, column: number): void {
+  const written = state.sCount[line]!;
+  if (takeSpace(state, line, written - column) < written - column) {
+    // Part of a tab is left: all of the space goes, since the marker is found by its column.
+    takeSpace(state, line, Number.POSITIVE_INFINITY);
   }
   state.sCount[line] = column;
 }
 
+/** Moves any other line left. Where a tab can't be split it stays further in, as all lines of its code do. */
+function moveLeft(state: StateBlock, line: number, columns: number): void {
+  state.sCount[line]! -= takeSpace(state, line, columns);
+}
+
+/** The run of backticks or tildes that opens or closes a fence in `text`, and what follows it. */
+const fenceRun = (text: string): { readonly run: string; readonly rest: string } | undefined => {
+  const [, run = "", rest = ""] = /^(`{3,}|~{3,})(.*)$/.exec(text) ?? [];
+  return run === "" || (run[0] === "`" && rest.includes("`")) ? undefined : { run, rest };
+};
+
 /**
  * Reads a list's indentation as models write it: an item two or more further in than another goes under it. CommonMark
- * wants it under that item's text (three after `1. `), and takes four more for code. This only moves each item's line to
- * the column where the list rule expects it.
+ * wants it under that item's text (three after `1. `), and takes four more for code. This only moves lines to the column
+ * where the block rules expect them: an item's own, and with it what stands under it. What is inside a fence keeps its
+ * place in the fence.
  */
 function looseIndent(state: StateBlock, startLine: number, endLine: number): boolean {
   const width = markerWidth(state, startLine);
   if (width === undefined) return false;
+  const textAt = (line: number, skip = 0) => textOf(state, line).slice(skip);
+  const first = state.sCount[startLine]!;
+  const moved = first - state.blkIndent >= 4 ? state.blkIndent : first;
+  /** The fence open now, how far its lines move, and the column that ends it: that of the item it stands in. */
+  let fence: { readonly run: string; readonly shift: number; readonly end: number } | undefined;
+  const openFence = (text: string, shift: number, end: number): void => {
+    const run = fenceRun(text)?.run;
+    if (run !== undefined) fence = { run, shift, end };
+  };
+  openFence(textAt(startLine, width), first - moved, first);
+  moveItem(state, startLine, moved);
   /** The items a line could stand under, outermost first: the column as written, and as moved. */
-  const items = [{ written: state.sCount[startLine]!, moved: state.sCount[startLine]!, width }];
-  if (items[0]!.moved - state.blkIndent >= 4) {
-    items[0]!.moved = state.blkIndent;
-    moveLine(state, startLine, state.blkIndent);
-  }
+  const items = [{ written: first, moved, width }];
   for (let line = startLine + 1; line < endLine; line++) {
     if (state.isEmpty(line)) continue;
     const written = state.sCount[line]!;
     if (written < state.blkIndent) break;
+    if (fence !== undefined && written > fence.end) {
+      const { run = "", rest = "" } = fenceRun(textAt(line)) ?? {};
+      moveLeft(state, line, fence.shift);
+      if (run.startsWith(fence.run) && rest.trim() === "") fence = undefined;
+      continue;
+    }
+    fence = undefined;
     const ownWidth = markerWidth(state, line);
     if (ownWidth === undefined) {
-      if (written <= items[0]!.written && state.isEmpty(line - 1)) break;
+      if (written <= items[0]!.written) break;
+      const item = items.findLast((one) => one.written < written)!;
+      const text = item.moved + item.width;
+      const shift = Math.max(0, item.written - item.moved);
+      if (fenceRun(textAt(line)) === undefined) moveLeft(state, line, shift);
+      else {
+        // Four further in than the item's text is no code either, just a fence written far in.
+        const far = written - shift - text >= 4 ? written - text : shift;
+        openFence(textAt(line), far, item.written);
+        moveLeft(state, line, far);
+      }
       continue;
     }
     while (items.length > 1 && written < items.at(-1)!.written) items.pop();
     const last = items.at(-1)!;
     const under = written >= last.written + 2;
-    const moved = under ? last.moved + last.width : last.moved;
+    // On the first level one may stand further out than the last, so what is under it is counted from there.
+    const beside = items.length === 1 ? Math.min(last.moved, written) : last.moved;
+    const column = under ? last.moved + last.width : beside;
     if (!under) items.pop();
-    items.push({ written, moved, width: ownWidth });
-    moveLine(state, line, moved);
+    items.push({ written, moved: column, width: ownWidth });
+    openFence(textAt(line, ownWidth), written - column, written);
+    moveItem(state, line, column);
   }
   return false;
 }
 markdown.block.ruler.before("list", "loose_indent", looseIndent);
+
+/**
+ * Lets a list or a fence start four spaces in or more, under a line of text too: `Steps:` and then `    - one`. There is
+ * no indented code here for it to be.
+ */
+function looseStart(state: StateBlock, startLine: number, endLine: number): boolean {
+  for (let line = startLine; line < endLine && !state.isEmpty(line); line++) {
+    const far = state.sCount[line]! - state.blkIndent;
+    if (far < 0) break;
+    if (markerWidth(state, line) !== undefined) {
+      if (far >= 4) moveItem(state, line, state.blkIndent + 3);
+      break;
+    }
+    const open = fenceRun(textOf(state, line));
+    if (open === undefined) continue;
+    for (let inside = line; far >= 4 && inside < endLine; inside++) {
+      const { run = "", rest = "" } = fenceRun(textOf(state, inside)) ?? {};
+      moveLeft(state, inside, far);
+      if (inside > line && run.startsWith(open.run) && rest.trim() === "") break;
+    }
+    break;
+  }
+  return false;
+}
+markdown.block.ruler.before("table", "loose_start", looseStart);
+
+/**
+ * What ends a paragraph here but not in CommonMark: a list that starts at any number, and in a list a line that is no
+ * further in than its items. A model often writes its next sentence, or a table, straight under a list.
+ */
+const paragraphEnd = (
+  state: StateBlock,
+  line: number,
+  _endLine: number,
+  silent: boolean,
+): boolean =>
+  silent &&
+  state.parentType === "paragraph" &&
+  (markerWidth(state, line) !== undefined ||
+    (state.listIndent >= 0 &&
+      state.sCount[line]! < state.blkIndent &&
+      state.sCount[line]! <= state.listIndent));
+markdown.block.ruler.push("paragraph_end", paragraphEnd, { alt: ["paragraph"] });
 
 /** What is nested too deep, as one paragraph of text. */
 function tooDeep(state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean {
@@ -266,33 +393,41 @@ markdown.block.ruler.push("table_end", tableEnd, { alt: ["blockquote"] });
 
 /**
  * The pipes inside code spans, each swapped for a character the text doesn't hold while blocks are read, so the table
- * rule can't cut a cell at one: models write `string | null` in a table without a backslash. A lone backtick protects
- * nothing, and `\|` is the table rule's own.
+ * rule can't cut a cell at one: models write `string | null` in a table without a backslash. A run of backticks with no
+ * equal one after it protects nothing, nor does one after a backslash, and `\|` is the table rule's own.
  */
 function shieldPipes(line: string, shield: string): string {
   if (!line.includes("`") || !line.includes("|")) return line;
+  const runs = Array.from(line.matchAll(/`+/g), ({ 0: { length }, index }) => ({ index, length }));
+  /** Lengths no later run has. */
+  const alone = new Set<number>();
   let shielded = "";
-  for (let at = 0; at < line.length; at++) {
-    let end = at;
-    if (line[at] === "`") {
-      while (line[end + 1] === "`") end += 1;
-      const ticks = line.slice(at, end + 1);
-      const close = line.indexOf(ticks, end + 1);
-      if (close !== -1) {
-        shielded += line.slice(at, close + ticks.length).replaceAll(/(?<!\\)\|/g, shield);
-        at = close + ticks.length - 1;
-        continue;
-      }
+  let from = 0;
+  for (let at = 0; at < runs.length; at++) {
+    const escaped = line[runs[at]!.index - 1] === "\\" ? 1 : 0;
+    const start = runs[at]!.index + escaped;
+    const length = runs[at]!.length - escaped;
+    if (length === 0 || alone.has(length)) continue;
+    let close = at + 1;
+    while (close < runs.length && runs[close]!.length !== length) close += 1;
+    if (close === runs.length) {
+      alone.add(length);
+      continue;
     }
-    shielded += line.slice(at, end + 1);
-    at = end;
+    const end = runs[close]!.index + length;
+    shielded += line.slice(from, start);
+    shielded += line.slice(start, end).replaceAll(/(?<!\\)\|/g, shield);
+    from = end;
+    at = close;
   }
-  return shielded;
+  return shielded + line.slice(from);
 }
 markdown.core.ruler.before("block", "shield_pipes", (state) => {
-  if (state.inlineMode) return;
+  if (state.inlineMode || !state.src.includes("|") || !state.src.includes("`")) return;
+  // The private use area. A text that holds all of it goes without.
   let code = 0xe000;
-  while (state.src.includes(String.fromCharCode(code))) code += 1;
+  while (code <= 0xf8ff && state.src.includes(String.fromCharCode(code))) code += 1;
+  if (code > 0xf8ff) return;
   const shield = String.fromCharCode(code);
   state.env["shield"] = shield;
   state.src = state.src
@@ -335,9 +470,7 @@ function inlineLines(tokens: readonly Token[]): Inline[][] {
   };
   const close = () => {
     const { span, nodes } = open.pop()!;
-    if (span === undefined || nodes.length === 0) return;
-    if (span.type === "link" && span.href === "") nodes.forEach(add);
-    else add({ ...span, children: nodes });
+    if (span !== undefined && nodes.length > 0) add({ ...span, children: nodes });
   };
   const breakLine = () => {
     const spans = open.slice(1).map(({ span }) => span!);
@@ -349,18 +482,13 @@ function inlineLines(tokens: readonly Token[]): Inline[][] {
     const span = SPANS[token.type];
     if (span !== undefined) open.push({ span: { type: span }, nodes: [] });
     else if (token.type === "link_open") {
-      const href = String(token.attrGet("href") ?? "");
-      // `[x]()` goes nowhere, so it is what was written.
-      if (href === "") add({ type: "text", text: "[" });
+      const href = String(token.attrGet("href"));
       open.push({
         span: { type: "link", href, ...(token.info === "auto" ? { bare: true } : {}) },
         nodes: [],
       });
-    } else if (token.nesting === -1) {
-      const { span } = open.at(-1)!;
-      close();
-      if (span?.type === "link" && span.href === "") add({ type: "text", text: "]()" });
-    } else if (token.type === "softbreak" || token.type === "hardbreak") breakLine();
+    } else if (token.nesting === -1) close();
+    else if (token.type === "softbreak" || token.type === "hardbreak") breakLine();
     else add({ type: token.type === "code_inline" ? "code" : "text", text: token.content });
   }
   while (open.length > 1) close();
@@ -474,6 +602,8 @@ function listBlocks(node: Node, start: number = startOf(node)): Block[] {
       else hoisted.push(...blocksOf([one]));
     }
     if (hoisted.length > 0) {
+      // A bullet with nothing but a block in it would stand alone before that block.
+      if (!ordered && item.children.length === 0 && item.lists.length === 0) list.items.pop();
       flush();
       blocks.push(...hoisted);
       hoisted = [];
