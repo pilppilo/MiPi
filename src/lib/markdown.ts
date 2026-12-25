@@ -9,7 +9,7 @@
  * - No indented code, underlined headings, HTML, entities, images or reference links: they stay text, as written.
  * - A backslash hides only a character that marks something here, so a path or a regular expression keeps its own.
  * - Links go to `http(s)://` only, and an address without a name is one too. Any other scheme stays text.
- * - A list's indentation is read loosely (`looseIndent`), and the tree has two levels.
+ * - A list starts at any number, ends at a line no further in than its items, and the tree has two levels.
  * - A pipe inside code in a table is content, and a table ends at a line without a pipe.
  * - `**` may close after a punctuation mark with a letter right behind it.
  */
@@ -208,145 +208,6 @@ class ChatInline extends markdown.inline.State {
 }
 markdown.inline.State = ChatInline;
 
-const textOf = (state: StateBlock, line: number): string =>
-  state.src.slice(state.bMarks[line]! + state.tShift[line]!, state.eMarks[line]);
-
-/** How wide a list line's marker is with the spaces after it (`- `, `1. `), or undefined for any other line. */
-function markerWidth(state: StateBlock, line: number): number | undefined {
-  const text = textOf(state, line);
-  const marker = /^(?:[-*+]|\d{1,9}[.)])(?=(\s+))/.exec(text);
-  if (marker === null) return undefined;
-  const space = marker[1]!.length;
-  return marker[0].length + (space > 4 ? 1 : space);
-}
-
-/**
- * Takes up to `columns` of the space before a line's text, whole characters only, and gives how much it took. A line's
- * text is cut by counting what is left; `bsCount` holds how far in a line starts, for its tabs.
- */
-function takeSpace(state: StateBlock, line: number, columns: number): number {
-  let taken = 0;
-  while (state.tShift[line]! > 0) {
-    const start = state.bsCount[line]!;
-    const step = state.src[state.bMarks[line]!] === "\t" ? 4 - (start % 4) : 1;
-    if (taken + step > columns) break;
-    taken += step;
-    state.bsCount[line] = start + step;
-    state.bMarks[line]! += 1;
-    state.tShift[line]! -= 1;
-  }
-  return taken;
-}
-
-/** Moves a list item's line to `column` exactly. */
-function moveItem(state: StateBlock, line: number, column: number): void {
-  const written = state.sCount[line]!;
-  if (takeSpace(state, line, written - column) < written - column) {
-    // Part of a tab is left: all of the space goes, since the marker is found by its column.
-    takeSpace(state, line, Number.POSITIVE_INFINITY);
-  }
-  state.sCount[line] = column;
-}
-
-/** Moves any other line left. Where a tab can't be split it stays further in, as all lines of its code do. */
-function moveLeft(state: StateBlock, line: number, columns: number): void {
-  state.sCount[line]! -= takeSpace(state, line, columns);
-}
-
-/** The run of backticks or tildes that opens or closes a fence in `text`, and what follows it. */
-const fenceRun = (text: string): { readonly run: string; readonly rest: string } | undefined => {
-  const [, run = "", rest = ""] = /^(`{3,}|~{3,})(.*)$/.exec(text) ?? [];
-  return run === "" || (run[0] === "`" && rest.includes("`")) ? undefined : { run, rest };
-};
-
-/**
- * Reads a list's indentation as models write it: an item two or more further in than another goes under it. CommonMark
- * wants it under that item's text (three after `1. `), and takes four more for code. This only moves lines to the column
- * where the block rules expect them: an item's own, and with it what stands under it. What is inside a fence keeps its
- * place in the fence.
- */
-function looseIndent(state: StateBlock, startLine: number, endLine: number): boolean {
-  const width = markerWidth(state, startLine);
-  if (width === undefined) return false;
-  const textAt = (line: number, skip = 0) => textOf(state, line).slice(skip);
-  const first = state.sCount[startLine]!;
-  const moved = first - state.blkIndent >= 4 ? state.blkIndent : first;
-  /** The fence open now, how far its lines move, and the column that ends it: that of the item it stands in. */
-  let fence: { readonly run: string; readonly shift: number; readonly end: number } | undefined;
-  const openFence = (text: string, shift: number, end: number): void => {
-    const run = fenceRun(text)?.run;
-    if (run !== undefined) fence = { run, shift, end };
-  };
-  openFence(textAt(startLine, width), first - moved, first);
-  moveItem(state, startLine, moved);
-  /** The items a line could stand under, outermost first: the column as written, and as moved. */
-  const items = [{ written: first, moved, width }];
-  for (let line = startLine + 1; line < endLine; line++) {
-    if (state.isEmpty(line)) continue;
-    const written = state.sCount[line]!;
-    if (written < state.blkIndent) break;
-    if (fence !== undefined && written > fence.end) {
-      const { run = "", rest = "" } = fenceRun(textAt(line)) ?? {};
-      moveLeft(state, line, fence.shift);
-      if (run.startsWith(fence.run) && rest.trim() === "") fence = undefined;
-      continue;
-    }
-    fence = undefined;
-    const ownWidth = markerWidth(state, line);
-    if (ownWidth === undefined) {
-      if (written <= items[0]!.written) break;
-      const item = items.findLast((one) => one.written < written)!;
-      const text = item.moved + item.width;
-      const shift = Math.max(0, item.written - item.moved);
-      if (fenceRun(textAt(line)) === undefined) moveLeft(state, line, shift);
-      else {
-        // Four further in than the item's text is no code either, just a fence written far in.
-        const far = written - shift - text >= 4 ? written - text : shift;
-        openFence(textAt(line), far, item.written);
-        moveLeft(state, line, far);
-      }
-      continue;
-    }
-    while (items.length > 1 && written < items.at(-1)!.written) items.pop();
-    const last = items.at(-1)!;
-    const under = written >= last.written + 2;
-    // On the first level one may stand further out than the last, so what is under it is counted from there.
-    const beside = items.length === 1 ? Math.min(last.moved, written) : last.moved;
-    const column = under ? last.moved + last.width : beside;
-    if (!under) items.pop();
-    items.push({ written, moved: column, width: ownWidth });
-    openFence(textAt(line, ownWidth), written - column, written);
-    moveItem(state, line, column);
-  }
-  return false;
-}
-markdown.block.ruler.before("list", "loose_indent", looseIndent);
-
-/**
- * Lets a list or a fence start four spaces in or more, under a line of text too: `Steps:` and then `    - one`. There is
- * no indented code here for it to be.
- */
-function looseStart(state: StateBlock, startLine: number, endLine: number): boolean {
-  for (let line = startLine; line < endLine && !state.isEmpty(line); line++) {
-    const far = state.sCount[line]! - state.blkIndent;
-    if (far < 0) break;
-    if (markerWidth(state, line) !== undefined) {
-      if (far >= 4) moveItem(state, line, state.blkIndent + 3);
-      break;
-    }
-    const open = fenceRun(textOf(state, line));
-    if (open === undefined) continue;
-    for (let inside = line; far >= 4 && inside < endLine; inside++) {
-      const { run = "", rest = "" } = fenceRun(textOf(state, inside)) ?? {};
-      moveLeft(state, inside, far);
-      if (inside > line && run.startsWith(open.run) && rest.trim() === "") break;
-    }
-    break;
-  }
-  return false;
-}
-markdown.block.ruler.before("table", "loose_start", looseStart);
-
 /**
  * What ends a paragraph here but not in CommonMark: a list that starts at any number, and in a list a line that is no
  * further in than its items. A model often writes its next sentence, or a table, straight under a list.
@@ -359,7 +220,9 @@ const paragraphEnd = (
 ): boolean =>
   silent &&
   state.parentType === "paragraph" &&
-  (markerWidth(state, line) !== undefined ||
+  (/^(?:[-*+]|\d{1,9}[.)])\s/.test(
+    state.src.slice(state.bMarks[line]! + state.tShift[line]!, state.eMarks[line]),
+  ) ||
     (state.listIndent >= 0 &&
       state.sCount[line]! < state.blkIndent &&
       state.sCount[line]! <= state.listIndent));

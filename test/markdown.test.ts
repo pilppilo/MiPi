@@ -280,16 +280,18 @@ describe("what markdown-it is told to do otherwise (MIPI-221)", () => {
     ]);
   });
 
-  it("reads list indentation loosely: two spaces, six, or tabs", () => {
+  it("nests an item under the text of another, by spaces or tabs", () => {
     const nested = parseMarkdown("1. a\n   - b\n   - c\n2. d");
-    for (const source of [
-      "1. a\n  - b\n  - c\n2. d",
-      "1. a\n      - b\n      - c\n2. d",
-      "1. a\n\t- b\n\t\t- c\n2. d",
-      "1. a\n\n  - b\n\n  - c\n\n2. d",
-    ]) {
+    expect(nested).toMatchObject([{ items: [{ lists: [{ items: [{}, {}] }] }, {}] }]);
+    for (const source of ["1. a\n    - b\n    - c\n2. d", "1. a\n\t- b\n\t- c\n2. d"]) {
       expect(parseMarkdown(source), source).toEqual(nested);
     }
+    // Two spaces are too few under `1. ` (CommonMark): the item stands beside it, and the numbers go on.
+    expect(parseMarkdown("1. a\n  - b\n2. c")).toMatchObject([
+      { ordered: true, start: 1 },
+      { ordered: false },
+      { ordered: true, start: 2 },
+    ]);
   });
 
   it("keeps a second line in its item, and counts on after code in one", () => {
@@ -312,29 +314,21 @@ describe("what markdown-it is told to do otherwise (MIPI-221)", () => {
     expect(JSON.stringify(blocks)).toMatch(/"a".*"b".*"x".*"c".*"d"/);
   });
 
-  it("keeps code under a list as written, wherever its fence stands", () => {
+  it("keeps code under a list as written", () => {
     const fence = "```";
-    for (const [source, code] of [
-      [`- a\n${fence}md\n- b\n      - c\n${fence}`, "- b\n      - c"],
-      [`- a\n\n  ${fence}md\n  - b\n        - c\n  ${fence}\n- d`, "- b\n      - c"],
-      [`- ${fence}md\n  - b\n        - c\n  ${fence}`, "- b\n      - c"],
-      [
-        `- a\n      - b\n        ${fence}md\n          x\n        1. y\n        ${fence}\n- c`,
-        "  x\n1. y",
-      ],
-      [`- a\n\t\t- b\n\t\t  ${fence}md\n\t\t    x\n\t\t  ${fence}`, "  x"],
-      [`- a\n         ${fence}md\n           x\n         ${fence}`, "  x"],
-      [`> - a\n>       - b\n>         ${fence}md\n>           x\n>         ${fence}`, "  x"],
-    ] as const) {
-      const all = parseMarkdown(source).flatMap((block) =>
-        block.type === "quote" ? block.blocks : [block],
-      );
-      expect(
-        all.filter(({ type }) => type === "code"),
-        source,
-      ).toEqual([{ type: "code", language: "md", text: code }]);
-      expect(all[0]?.type, source).toBe(source.startsWith(`- ${fence}`) ? "code" : "list");
+    for (const source of [
+      `- a\n${fence}md\n- b\n      - c\n${fence}`,
+      `- a\n\n  ${fence}md\n  - b\n        - c\n  ${fence}\n- d`,
+      `1. a\n   - b\n     ${fence}md\n     - b\n           - c\n     ${fence}`,
+    ]) {
+      const code = parseMarkdown(source).filter(({ type }) => type === "code");
+      expect(code, source).toEqual([{ type: "code", language: "md", text: "- b\n      - c" }]);
     }
+    // A fence inside code ends it only when it stands less than four spaces in.
+    expect(parseMarkdown(`${fence}md\n    ${fence}\n${fence}\nDone`)).toEqual([
+      { type: "code", language: "md", text: `    ${fence}` },
+      paragraph("Done"),
+    ]);
   });
 
   it("ends a list at a line no further in, and starts one at any number", () => {
@@ -342,14 +336,6 @@ describe("what markdown-it is told to do otherwise (MIPI-221)", () => {
     expect(types("1. a\n2. b\nThat is all.")).toEqual(["list", "paragraph"]);
     expect(types("- a\n| x | y |\n|---|---|\n| 1 | 2 |")).toEqual(["list", "table"]);
     expect(types("1. a\n   - b\n   text")).toEqual(["list", "paragraph"]);
-    expect(parseMarkdown("Steps:\n    - a\n      - b\n    - c")).toEqual(
-      parseMarkdown("Steps:\n- a\n  - b\n- c"),
-    );
-    expect(parseMarkdown("Run:\n    ```sh\n      ls\n    ```\nDone")).toMatchObject([
-      { type: "paragraph" },
-      { type: "code", language: "sh", text: "  ls" },
-      { type: "paragraph" },
-    ]);
     expect(parseMarkdown("Then:\n2. b\n3. c")).toMatchObject([
       { type: "paragraph" },
       { type: "list", start: 2, items: [{}, {}] },
