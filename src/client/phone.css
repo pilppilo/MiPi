@@ -138,14 +138,8 @@
     margin-block: 0 8px;
     padding: 0 12px;
   }
-  .session-header .mipi-logo {
-    gap: 11px;
-  }
-  .session-header .mipi-mark {
-    inline-size: 28px;
-  }
   .session-header .mipi-wordmark {
-    block-size: 20px;
+    block-size: 26px;
   }
   .session-sidebar .side-row,
   .session-sidebar .bot-link {

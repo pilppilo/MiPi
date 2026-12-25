@@ -5,7 +5,7 @@ import { HoldAlerts } from "./HoldAlerts.tsx";
 import { resolveAvatarMood } from "./avatar-mood.ts";
 import {
   BotMark,
-  MiPiLogo,
+  MiPiWordmark,
   PlusIcon,
   SearchIcon,
   SettingsIcon,
@@ -247,7 +247,7 @@ export function Sidebar({
       <header className="session-header">
         <h1>
           <a className="product-link" href="/" aria-label="MiPi">
-            <MiPiLogo />
+            <MiPiWordmark />
           </a>
         </h1>
         <button
