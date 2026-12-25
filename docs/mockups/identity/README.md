@@ -10,6 +10,7 @@ Open `docs/mockups/identity/index.html` in a browser. No install or build. The p
 | --------------------------------------------------- | ------------------------------------------------------------------- |
 | `phones`                                            | Three phones side by side, dark and light. Start here.              |
 | `menu`, `chat`, `approval`, `new-bot`, `chat-light` | The phone app, on the real MIPI-168 layout                          |
+| `chat-plans`                                        | Later, not part of MIPI-223: the bar with MIPI-174's plans          |
 | `moods`                                             | Every mood, one button each                                         |
 | `family`                                            | The eight shapes and colours together                               |
 | `logo`                                              | The logo on light and dark, the app icon and the flat mark, by size |
@@ -68,6 +69,8 @@ A chat takes its bot's colour, in place of the violet accent.
 
 - Draw with one frame loop for the whole screen, never one per avatar, and only for avatars in view.
 - `run` in `face.js` clamps a negative first time step. Keep that: without it "Working" could look up a glance that doesn't exist, and the eyes vanish for good.
-- **One avatar in an open chat:** the small one in the header, with a body 32px wide. None beside messages, in the working line, on another bot's status line (a dot in that bot's colour, its name and what it's doing) or on an approval card. The owner found more than one bloated.
+- **One avatar in an open chat:** the small one in the header, with a body 32px wide. None beside messages, in the bar of working bots or on an approval card. The owner found more than one bloated.
+- **The bar of bots working for a chat stays `WorkerStatusBar`** (MIPI-157): above the message box, with the bot, its task, what it's doing now, Open and Stop. Restyle it only. What it says comes from the agent, never from made-up status text. The dot shows the state, as today (green working, amber waiting for the owner, grey queued), not the bot's colour.
+- `chat-plans` is for later: the same bar once MIPI-174 gives it a checklist. MIPI-174 decides what the cards hold; this shows only how they look. The progress bar and the current step take the open chat's `action` colour. A Helper (MIPI-175) has no avatar anywhere.
 - An avatar's box is square; the body fills the middle 70% of its width. In a list, size the body to 34 to 36px wide so it lines up with the text.
 - The CSP allows these files as they are (`img-src 'self'`). Serve the sheet from MiPi's own origin.

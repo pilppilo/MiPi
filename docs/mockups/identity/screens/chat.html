@@ -103,7 +103,7 @@
           >
             <div
               id="bhd"
-              data-mood="Working"
+              data-mood="Idle"
               data-shape="0"
               style="position: relative; width: 32px; height: 24.5px; flex: none"
             >
@@ -226,23 +226,80 @@
           >
             Perfect. Get Research to compare three quiet air purifiers for the bedroom.
           </p>
-          <div style="display: flex; flex-direction: column; gap: 14px">
-            <p style="margin: 0">
-              On it. Research is reading reviews now, and I’ll sum it up here.
-            </p>
-            <div style="display: flex; align-items: center; gap: 10px; font-size: 15px">
-              <span
-                aria-hidden="true"
-                style="width: 8px; height: 8px; border-radius: 50%; background: #7db4d2; flex: none"
+          <p style="margin: 0">On it. I’ve asked Research, and I’ll sum it up here.</p>
+        </div>
+        <div
+          style="
+            position: absolute;
+            z-index: 3;
+            left: 12px;
+            right: 12px;
+            bottom: 86px;
+            border-radius: 18px;
+            overflow: hidden;
+            background: #26262a;
+            font-size: 14px;
+          "
+        >
+          <div style="display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 14px">
+            <span
+              aria-hidden="true"
+              style="width: 8px; height: 8px; border-radius: 50%; background: #34c759; flex: none"
+            ></span
+            ><span style="flex: 1; min-width: 0; display: grid"
+              ><span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+                ><b style="font-weight: 600">Research</b> · Compare three quiet air purifiers</span
+              ><span
+                style="
+                  overflow: hidden;
+                  text-overflow: ellipsis;
+                  white-space: nowrap;
+                  font-size: 13px;
+                  color: #9a9aa2;
+                "
+                >Web pages</span
               ></span
-              ><span style="font-weight: 600">Research</span
-              ><span style="color: #9a9aa2">Comparing noise levels</span>
-            </div>
-            <div
-              style="display: flex; align-items: center; gap: 11px; color: #9a9aa2; font-size: 15px"
+            ><button
+              type="button"
+              aria-label="Open Research"
+              style="
+                height: 30px;
+                border: 0;
+                border-radius: 15px;
+                padding: 0 12px;
+                background: rgba(255, 255, 255, 0.1);
+                color: #f2f2f4;
+                font:
+                  500 13.5px Inter,
+                  system-ui,
+                  sans-serif;
+                white-space: nowrap;
+                flex: none;
+                cursor: pointer;
+              "
             >
-              Working on it
-            </div>
+              Open</button
+            ><button
+              type="button"
+              aria-label="Stop Research"
+              style="
+                height: 30px;
+                border: 0;
+                border-radius: 15px;
+                padding: 0 12px;
+                background: rgba(255, 255, 255, 0.1);
+                color: #f2f2f4;
+                font:
+                  500 13.5px Inter,
+                  system-ui,
+                  sans-serif;
+                white-space: nowrap;
+                flex: none;
+                cursor: pointer;
+              "
+            >
+              Stop
+            </button>
           </div>
         </div>
         <div
@@ -282,21 +339,41 @@
           ><span style="flex: 1">Message MiPi</span
           ><button
             type="button"
-            aria-label="Stop"
+            aria-label="Send"
             style="
               width: 40px;
               height: 40px;
+              box-sizing: border-box;
               border: 0;
+              padding: 0;
               border-radius: 50%;
               background: #63c2a0;
+              color: #062a20;
+              box-shadow:
+                inset 0 0 0 1px transparent,
+                0 4px 18px rgba(0, 0, 0, 0.08);
               display: flex;
               align-items: center;
               justify-content: center;
               flex: none;
               cursor: pointer;
+              text-decoration: none;
             "
           >
-            <span style="width: 13px; height: 13px; border-radius: 3px; background: #062a20"></span>
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.9"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              style="display: block; flex: none"
+              aria-hidden="true"
+            >
+              <path d="M12 19V5M5.500 11.500L12 5l6.500 6.500" />
+            </svg>
           </button>
         </div>
       </div>
