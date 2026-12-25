@@ -153,7 +153,17 @@ export type Block =
       readonly start: number;
       readonly items: readonly (readonly Inline[])[];
     }
-  | { readonly type: "rule" };
+  | { readonly type: "rule" }
+  | {
+      readonly type: "table";
+      /** Each column's alignment, from the delimiter row; `undefined` when it sets none. */
+      readonly align: readonly TableAlign[];
+      readonly header: readonly (readonly Inline[])[];
+      /** Every row has exactly one cell per column: short rows are padded, long ones cut (GFM). */
+      readonly rows: readonly (readonly (readonly Inline[])[])[];
+    };
+
+export type TableAlign = "left" | "center" | "right" | undefined;
 
 /** A closing run of `#` is dropped only after a space (CommonMark), so `## C#` keeps its `#`. */
 const HEADING = /^\s{0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/;
@@ -162,13 +172,69 @@ const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
 const QUOTE = /^\s{0,3}>\s?(.*)$/;
 
+/** A GFM delimiter row: cells of dashes with optional colons, at least one pipe (`---|---` or `| :-- |`). */
+const TABLE_DELIMITER = /^\s{0,3}\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+
+/**
+ * A table row's cells. A pipe inside a code span or escaped as `\|` is content, not a boundary; one leading and one
+ * trailing pipe are optional.
+ */
+export function tableCells(line: string): string[] {
+  const cells: string[] = [];
+  let cell = "";
+  const text = line.trim();
+  for (let at = 0; at < text.length; at++) {
+    const char = text[at]!;
+    const end = char === "`" ? text.indexOf("`", at + 1) : -1;
+    if (char === "\\" && text[at + 1] === "|") {
+      cell += "|";
+      at += 1;
+    } else if (end !== -1) {
+      // A closed code span is copied whole, but `\|` in it is still a pipe (GFM); a lone backtick protects nothing.
+      cell += text.slice(at, end + 1).replaceAll("\\|", "|");
+      at = end;
+    } else if (char === "|") {
+      cells.push(cell);
+      cell = "";
+    } else {
+      cell += char;
+    }
+  }
+  cells.push(cell);
+  if (text.startsWith("|")) cells.shift();
+  if (text.endsWith("|") && !text.endsWith("\\|") && cells.length > 0) cells.pop();
+  return cells.map((value) => value.trim());
+}
+
+/** Whether `header` and `delimiter` open a table: a delimiter row with a pipe, and as many cells as the header. */
+function opensTable(header: string, delimiter: string | undefined): boolean {
+  if (delimiter === undefined || !header.includes("|") || !delimiter.includes("|")) return false;
+  if (!TABLE_DELIMITER.test(delimiter)) return false;
+  return tableCells(header).length === tableCells(delimiter).length;
+}
+
+const alignOf = (cell: string): TableAlign => {
+  const left = cell.startsWith(":");
+  const right = cell.endsWith(":");
+  return left && right ? "center" : right ? "right" : left ? "left" : undefined;
+};
+
 /** Block quotes nested deeper than this are read as text, so `> > > …` can't recurse without end. */
 export const MAX_QUOTE_DEPTH = 8;
 
+/** Whether `line` starts a block that ends a paragraph or a table: a fence, heading, rule, quote or list item. */
+const startsBlock = (line: string, depth: number): boolean =>
+  OPEN_FENCE.test(line) ||
+  HEADING.test(line) ||
+  RULE.test(line) ||
+  (depth < MAX_QUOTE_DEPTH && QUOTE.test(line)) ||
+  BULLET.test(line) ||
+  NUMBERED.test(line);
+
 /**
  * A reply's markdown as blocks: fenced code, headings, rules, block quotes, bullet and numbered lists (flat: an
- * indented item joins the list), and paragraphs. A fence still open at the end (a reply still streaming) runs to the
- * end as code.
+ * indented item joins the list), GFM tables, and paragraphs. A fence still open at the end (a reply still streaming)
+ * runs to the end as code; a table shows once its delimiter row has arrived.
  */
 export function parseMarkdown(markdown: string, depth = 0): Block[] {
   const lines = markdown.replaceAll("\r\n", "\n").split("\n");
@@ -217,6 +283,32 @@ export function parseMarkdown(markdown: string, depth = 0): Block[] {
       blocks.push({ type: "quote", blocks: parseMarkdown(quoted.join("\n"), depth + 1) });
       continue;
     }
+    if (opensTable(line, lines[index + 1])) {
+      const header = tableCells(line);
+      const align = tableCells(lines[index + 1]!).map(alignOf);
+      const columns = header.length;
+      const fit = (cells: readonly string[]): Inline[][] =>
+        Array.from({ length: columns }, (_, column) => parseInline(cells[column] ?? ""));
+      const rows: Inline[][][] = [];
+      index += 2;
+      // The table ends at a line without a pipe or one that starts another block. GFM would take a plain line as a
+      // row too, but a model often writes its next sentence straight under a table.
+      while (
+        index < lines.length &&
+        lines[index]!.includes("|") &&
+        !startsBlock(lines[index]!, depth)
+      ) {
+        rows.push(fit(tableCells(lines[index]!)));
+        index += 1;
+      }
+      blocks.push({
+        type: "table",
+        align,
+        header: fit(header),
+        rows,
+      });
+      continue;
+    }
     const bullet = BULLET.exec(line);
     const numbered = bullet === null ? NUMBERED.exec(line) : null;
     if (bullet !== null || numbered !== null) {
@@ -242,12 +334,9 @@ export function parseMarkdown(markdown: string, depth = 0): Block[] {
       const next = lines[index]!;
       if (
         next.trim().length === 0 ||
-        OPEN_FENCE.test(next) ||
-        HEADING.test(next) ||
-        RULE.test(next) ||
-        (depth < MAX_QUOTE_DEPTH && QUOTE.test(next)) ||
-        BULLET.test(next) ||
-        NUMBERED.test(next)
+        startsBlock(next, depth) ||
+        // A table interrupts a paragraph (GFM), so "Workers:\n| a | b |\n|---|---|" is text, then a table.
+        opensTable(next, lines[index + 1])
       ) {
         break;
       }

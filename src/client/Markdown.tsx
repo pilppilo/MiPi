@@ -4,7 +4,16 @@
  * are http(s) only, open in a new tab, and carry no referrer.
  */
 import { Fragment, type ReactNode } from "react";
-import { type Block, type Inline, parseMarkdown } from "../lib/markdown.ts";
+import { type Block, type Inline, parseMarkdown, type TableAlign } from "../lib/markdown.ts";
+
+/**
+ * Inline code this short never wraps, so `-pc-servers` can't break at its hyphen; longer code may break anywhere and
+ * keeps its chip on each line (styles.css).
+ */
+export const SHORT_CODE = 24;
+
+const alignClass = (align: TableAlign): string | undefined =>
+  align === undefined ? undefined : `markdown-align-${align}`;
 
 function InlineNodes({ nodes }: { readonly nodes: readonly Inline[] }): ReactNode {
   return nodes.map((node, index) => {
@@ -12,7 +21,14 @@ function InlineNodes({ nodes }: { readonly nodes: readonly Inline[] }): ReactNod
       case "text":
         return <Fragment key={index}>{node.text}</Fragment>;
       case "code":
-        return <code key={index}>{node.text}</code>;
+        return (
+          <code
+            key={index}
+            className={node.text.length <= SHORT_CODE ? "markdown-code-short" : undefined}
+          >
+            {node.text}
+          </code>
+        );
       case "link":
         return (
           <a key={index} href={node.href} target="_blank" rel="noopener noreferrer">
@@ -94,6 +110,34 @@ function BlockNode({ block }: { readonly block: Block }): ReactNode {
     }
     case "rule":
       return <hr />;
+    case "table":
+      // The wrapper scrolls sideways, so a wide table never widens the transcript on a phone.
+      return (
+        <div className="markdown-table" role="region" aria-label="Table" tabIndex={0}>
+          <table>
+            <thead>
+              <tr>
+                {block.header.map((cell, column) => (
+                  <th key={column} scope="col" className={alignClass(block.align[column])}>
+                    <InlineNodes nodes={cell} />
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {block.rows.map((row, rowIndex) => (
+                <tr key={rowIndex}>
+                  {row.map((cell, column) => (
+                    <td key={column} className={alignClass(block.align[column])}>
+                      <InlineNodes nodes={cell} />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
     default: {
       const _: never = block;
       throw new Error("Unknown markdown block");

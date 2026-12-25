@@ -1832,6 +1832,67 @@ ul.diagnostics {
   font-size: 0.9em;
 }
 
+/* Inline code wraps only when it must: a short span stays whole, a long one breaks anywhere but keeps its chip. */
+.markdown :not(pre) > code {
+  overflow-wrap: anywhere;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.markdown code.markdown-code-short {
+  white-space: nowrap;
+}
+
+/* A table scrolls sideways inside the reply instead of widening the transcript. */
+.markdown-table {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 0.5rem;
+}
+
+/* The table fills the reply and wraps its cells first; it scrolls only when its words can't fit. */
+.markdown table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375em;
+  line-height: 1.4;
+  /* Cells wrap at spaces only, so a version or a date stays on one line. */
+  overflow-wrap: normal;
+}
+
+.markdown th,
+.markdown td {
+  padding: 0.4rem 0.65rem;
+  vertical-align: top;
+  text-align: start;
+}
+
+.markdown th {
+  font-weight: 600;
+  white-space: nowrap;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+
+.markdown tr + tr td,
+.markdown tbody tr:first-child td {
+  border-block-start: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.markdown .markdown-align-left {
+  text-align: start;
+}
+
+.markdown .markdown-align-center {
+  text-align: center;
+}
+
+.markdown .markdown-align-right {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
 .markdown pre {
   max-inline-size: 100%;
   overflow-x: auto;
