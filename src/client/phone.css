@@ -108,7 +108,7 @@
   .drawer-scroll {
     flex: 1;
     min-block-size: 0;
-    padding: calc(var(--safe-top) + 14px) 12px calc(110px + var(--safe-bottom))
+    padding: calc(var(--safe-top) + 6px) 12px calc(110px + var(--safe-bottom))
       calc(12px + var(--safe-left));
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -132,27 +132,33 @@
   .session-sidebar > .drawer-footer {
     display: contents;
   }
+  /* As high as the round buttons of the chat beside it. */
   .session-header {
-    padding: 0 12px 14px;
+    block-size: 44px;
+    margin-block: 0 8px;
+    padding: 0 12px;
+  }
+  .session-header .mipi-logo {
+    gap: 11px;
   }
   .session-header .mipi-mark {
-    inline-size: 41px;
+    inline-size: 28px;
   }
   .session-header .mipi-wordmark {
-    block-size: 26px;
+    block-size: 20px;
   }
   .session-sidebar .side-row,
   .session-sidebar .bot-link {
-    gap: 14px;
-    min-block-size: 48px;
+    gap: 11px;
+    min-block-size: 42px;
     padding: 0 12px;
-    border-radius: 14px;
-    font-size: 17px;
+    border-radius: 12px;
+    font-size: 16px;
   }
-  .session-sidebar .side-row > svg {
+  .session-sidebar :is(.side-row, .side-chats .bot-link) > svg {
     inline-size: 22px;
     block-size: 22px;
-    margin-inline: 4px;
+    margin-inline: -3.5px 9.5px;
     color: var(--muted);
   }
   .session-sidebar .side-row[aria-current="page"] > svg {
@@ -167,32 +173,35 @@
     transform: none;
   }
   .session-sidebar .bot-mark {
-    inline-size: 30px;
-    block-size: 30px;
+    inline-size: 28px;
+    block-size: 28px;
+  }
+  .session-sidebar .bot-mark:not(.bot-mark--face) {
+    inline-size: 24px;
+    block-size: 24px;
   }
   .session-sidebar .bot-mark-face {
-    font-size: 15px;
+    font-size: 12px;
   }
   .session-sidebar .side-heading {
-    margin-block: 18px 4px;
+    min-block-size: 0;
+    margin-block: 14px 3px;
     padding-inline: 12px;
   }
   .session-sidebar .side-heading h2 {
-    font-size: 15px;
+    font-size: 13px;
     font-weight: 400;
   }
   .conversation-list ul {
     gap: 0;
   }
   .conversation-list .bot-cobots {
-    margin: 0;
-    padding: 0;
-    border: 0;
+    --branch: 26px;
   }
   .session-sidebar .bot-cobots .bot-link {
-    min-block-size: 44px;
-    padding-inline-start: 56px;
-    font-size: 16px;
+    min-block-size: 36px;
+    padding-inline-start: 51px;
+    font-size: 15px;
   }
   .session-sidebar :is(.bot-cobots, .side-chats) .bot-link {
     color: var(--ink);
