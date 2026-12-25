@@ -150,6 +150,27 @@ describe("markdown tables", () => {
   it("keeps pipes inside code spans and escaped pipes as content", () => {
     expect(tableCells("| `a|b` | x \\| y | `lone |")).toEqual(["`a|b`", "x | y", "`lone"]);
     expect(tableCells("a | b")).toEqual(["a", "b"]);
+    // GFM splits cells before it reads code, so models escape a pipe in code too; the backslash must not show.
+    expect(tableCells("| `string \\| null` | `ls \\| grep foo` |")).toEqual([
+      "`string | null`",
+      "`ls | grep foo`",
+    ]);
+  });
+
+  it("reads a table inside a block quote", () => {
+    expect(parseMarkdown("> | a | b |\n> |---|---|\n> | c | d |")).toEqual([
+      {
+        type: "quote",
+        blocks: [
+          {
+            type: "table",
+            align: [undefined, undefined],
+            header: [text("a"), text("b")],
+            rows: [[text("c"), text("d")]],
+          },
+        ],
+      },
+    ]);
   });
 
   it("is not a table without a delimiter row with a pipe, or when the column counts differ", () => {

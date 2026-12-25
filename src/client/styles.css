@@ -1864,7 +1864,6 @@ ul.diagnostics {
 
 .markdown th,
 .markdown td {
-  min-inline-size: 5.5rem;
   padding: 0.4rem 0.65rem;
   vertical-align: top;
   text-align: start;
@@ -1879,6 +1878,10 @@ ul.diagnostics {
 .markdown tr + tr td,
 .markdown tbody tr:first-child td {
   border-block-start: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.markdown .markdown-align-left {
+  text-align: start;
 }
 
 .markdown .markdown-align-center {

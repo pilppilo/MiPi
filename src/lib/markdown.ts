@@ -190,8 +190,8 @@ export function tableCells(line: string): string[] {
       cell += "|";
       at += 1;
     } else if (end !== -1) {
-      // A closed code span is copied whole; a lone backtick is plain text and protects nothing.
-      cell += text.slice(at, end + 1);
+      // A closed code span is copied whole, but `\|` in it is still a pipe (GFM); a lone backtick protects nothing.
+      cell += text.slice(at, end + 1).replaceAll("\\|", "|");
       at = end;
     } else if (char === "|") {
       cells.push(cell);

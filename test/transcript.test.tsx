@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { SHORT_CODE } from "../src/client/Markdown.tsx";
 import { quietAnswers, TranscriptList } from "../src/client/Transcript.tsx";
 import type { TranscriptEntry, ToolProgress } from "../src/client/session/session-state.ts";
 
@@ -256,6 +257,13 @@ describe("formatted replies (COD-190)", () => {
     );
     expect(html).toContain(`<code>${long}</code>`);
     expect(html).not.toContain("|---|");
+  });
+
+  it("keeps inline code of up to SHORT_CODE characters whole, and lets one more wrap", () => {
+    const short = "a".repeat(SHORT_CODE);
+    const html = render([entry(1, "assistant", `\`${short}\` and \`${short}b\``)], []);
+    expect(html).toContain(`<code class="markdown-code-short">${short}</code>`);
+    expect(html).toContain(`<code>${short}b</code>`);
   });
 
   it("keeps HTML and other link schemes in a reply as text", () => {

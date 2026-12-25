@@ -20,4 +20,4 @@ MIPI-212: replies read better in the web door, above all on a phone. Markdown ta
 
 **Migration**
 
-- None. Telegram still shows a table as text (follow-up on MIPI-212).
+- None. Telegram still shows a table as text.
