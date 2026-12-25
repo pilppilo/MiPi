@@ -66,11 +66,12 @@ export async function setBotMark(
   return true;
 }
 
-const storedLook = ({ shape, hue, text }: BotLook): StoredLook => ({
+const storedLook = ({ shape, hue, text, chatColor }: BotLook): StoredLook => ({
   shape,
   hue,
   text:
     text.kind === "letters" || text.kind === "emoji"
       ? { kind: text.kind, text: text.text }
       : { kind: text.kind },
+  ...(chatColor === undefined ? {} : { chatColor }),
 });

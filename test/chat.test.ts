@@ -1814,7 +1814,12 @@ describe("chat application", () => {
       profile: "default",
     })) as Result & { conversationId: number };
     const groceries = created.conversationId;
-    const carrot = { shape: "circle", hue: 28, text: { kind: "emoji", text: "🥕" } };
+    const carrot = {
+      shape: "circle",
+      hue: 28,
+      text: { kind: "emoji", text: "🥕" },
+      chatColor: "mipi",
+    };
     const hexagon = { shape: "hexagon", hue: 120, text: { kind: "letters", text: "Mi" } };
 
     // A second tab hears every change at once, so the owner's other devices redraw the mark.

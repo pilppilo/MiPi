@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
+import { useBotColors } from "./chat-colors.ts";
 import { useModalLayer } from "./modal-layer.ts";
 import { useMedia } from "./useMedia.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -632,6 +633,7 @@ function HeldMessage({
   const previewRef = useRef<HTMLElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [notice, setNotice] = useState<string>();
+  const botColors = useBotColors();
   const leaving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const backdropPressed = useRef(false);
   const noticed = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -709,6 +711,7 @@ function HeldMessage({
     <div
       ref={ref}
       className="held-message-layer"
+      {...botColors}
       role="dialog"
       aria-modal="true"
       aria-label="Message actions"

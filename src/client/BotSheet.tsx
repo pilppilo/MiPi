@@ -13,6 +13,7 @@ import {
 } from "../protocol.ts";
 import { ContextPage, PersonalityPage, PickRow } from "./BotSheetPages.tsx";
 import { BotTools, ConversationModelPicker } from "./ConversationDetails.tsx";
+import { mipiHue } from "./chat-colors.ts";
 import { LookEditor } from "./LookEditor.tsx";
 import { BotMark } from "./marks.tsx";
 import { ModelPane, runningModel } from "./ModelSheet.tsx";
@@ -288,6 +289,7 @@ export function BotSheet({
           <LookEditor
             summary={summary}
             disabled={disabled}
+            mipiHue={mipiHue(session.conversations, session.marks)}
             onSave={(look) => session.setBotMark(summary.id, look)}
           />
         );

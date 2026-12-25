@@ -12,6 +12,7 @@ import { PHONE_LAYOUT } from "./marks.tsx";
 import { NameForm } from "./NameForm.tsx";
 import { ConversationDetails } from "./ConversationDetails.tsx";
 import { HoldAlerts } from "./HoldAlerts.tsx";
+import { mipiHue } from "./chat-colors.ts";
 import { LookEditor } from "./LookEditor.tsx";
 import { BotMark, botStatusLabel, MenuIcon, PanelIcon, SpaceIcon } from "./marks.tsx";
 import { conversationLabel } from "./names.ts";
@@ -262,6 +263,7 @@ export function ChatHeader({
                     key={activeSummary.id}
                     summary={activeSummary}
                     disabled={!isConnected}
+                    mipiHue={mipiHue(session.conversations, session.marks)}
                     onSave={(look) => session.setBotMark(activeSummary.id, look)}
                   />
                 </div>

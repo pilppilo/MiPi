@@ -16,7 +16,7 @@ const mipi: ConversationSummary = { id: 4, kind: "main", name: "MiPi" };
 const render = (summary: ConversationSummary, looks: ReadonlyMap<number, BotLook> = new Map()) =>
   renderToStaticMarkup(
     <BotMarksContext value={looks}>
-      <LookEditor summary={summary} disabled={false} onSave={() => {}} />
+      <LookEditor summary={summary} disabled={false} mipiHue={159} onSave={() => {}} />
     </BotMarksContext>,
   );
 
@@ -36,6 +36,9 @@ describe("the Look editor (MIPI-39, MIPI-225)", () => {
       expect(html.match(/data-own-drag="true"/g)).toHaveLength(2);
     }
     expect(render(mipi)).toMatch(/aria-pressed="true" aria-label="Dip"/);
+    // MiPi's chat has MiPi's color, so only another bot has the choice (MIPI-226).
+    expect(render(groceries)).toContain("Chat color");
+    expect(render(mipi)).not.toContain("Chat color");
   });
 
   it("opens a look saved before faces on Legacy, with its shape, letters and hue", () => {

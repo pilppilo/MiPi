@@ -248,8 +248,8 @@
   block-size: 6px;
   padding-inline: 11px;
   border-radius: 3px;
-  background: linear-gradient(var(--accent-fill) 0 0) 0 / calc(14px + var(--at) * (100% - 28px))
-    100% no-repeat light-dark(rgb(0 0 0 / 10%), rgb(255 255 255 / 13%));
+  background: linear-gradient(var(--accent) 0 0) 0 / calc(14px + var(--at) * (100% - 28px)) 100%
+    no-repeat light-dark(rgb(0 0 0 / 10%), rgb(255 255 255 / 13%));
   transition: background-size 0.35s var(--spring);
 }
 

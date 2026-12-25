@@ -40,4 +40,14 @@ describe("what the Look editor sent and what the agent will hold (PR #97 review)
     expect(sync.heard(undefined)).toBe("theirs");
     expect(sync.send(null)).toBe(false);
   });
+
+  it("sends a chat color change alone, and hears one from another tab (MIPI-226)", () => {
+    const mipis: BotLook = { ...look(10), chatColor: "mipi" };
+    const sync = new LookSync(look(10));
+    expect(sync.send(mipis)).toBe(true);
+    expect(sync.send(mipis)).toBe(false);
+    expect(sync.heard(mipis)).toBe("ours");
+    expect(sync.heard(look(10))).toBe("theirs");
+    expect(sync.send(look(10))).toBe(false);
+  });
 });

@@ -1010,6 +1010,8 @@ export interface BotLook {
   readonly hue: number;
   /** What a Legacy mark carries. A face shows none, but keeps it for a switch back to Legacy. */
   readonly text: BotMarkText;
+  /** The bot's chat takes MiPi's color (MIPI-226); left out, the bot's own. Its mark keeps its color either way. */
+  readonly chatColor?: "mipi";
 }
 
 export interface BotMark {
@@ -1071,7 +1073,15 @@ export function parseBotLook(value: unknown): BotLook {
   if (typeof hue !== "number" || !Number.isInteger(hue) || hue < 0 || hue > 359) {
     throw new Error("A mark's hue is a whole number from 0 to 359");
   }
-  return { shape: shape as BotMarkShape, hue, text: parseBotMarkText(value.text) };
+  if (value.chatColor !== undefined && value.chatColor !== "mipi") {
+    throw new Error("A mark's chat color is MiPi's, or left out");
+  }
+  return {
+    shape: shape as BotMarkShape,
+    hue,
+    text: parseBotMarkText(value.text),
+    ...(value.chatColor === undefined ? {} : { chatColor: value.chatColor }),
+  };
 }
 
 function parseBotMarkText(value: Record<string, unknown>): BotMarkText {

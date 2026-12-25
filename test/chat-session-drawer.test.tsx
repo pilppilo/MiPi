@@ -96,7 +96,7 @@ describe("the spaces drawer on the page (COD-244)", () => {
     expect(html).toMatch(
       /<button[^>]*class="icon-button drawer-toggle"[^>]*aria-controls="spaces-drawer" aria-expanded="false"/,
     );
-    expect(html).not.toMatch(/<main class="conversation-view" inert/);
+    expect(html).not.toMatch(/<main class="conversation-view"[^>]* inert/);
   });
 
   it("marks the closed toggle and links to a waiting bot in the drawer", () => {
@@ -114,7 +114,7 @@ describe("the spaces drawer on the page (COD-244)", () => {
     const html = render({ open: true, focus: "drawer" });
     expect(html).toContain('class="session-workspace session-workspace--drawer-open"');
     expect(html).toMatch(/aria-controls="spaces-drawer" aria-expanded="true"/);
-    expect(html).toMatch(/<main class="conversation-view" inert="">/);
+    expect(html).toMatch(/<main class="conversation-view"[^>]* inert="">/);
     expect(html).toMatch(
       /<button class="drawer-scrim" type="button" tabindex="-1" aria-hidden="true">/,
     );

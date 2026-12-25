@@ -10,6 +10,7 @@ export type StoredLook = {
   shape: string;
   hue: number;
   text: { kind: string; text?: string };
+  chatColor?: string;
 };
 
 export type WebMarksState = {

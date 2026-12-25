@@ -131,23 +131,30 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 
 ### Colours (light / dark)
 
-| Token / Role                             | Light                       | Dark                       | Notes                                                                                                                                                              |
-| ---------------------------------------- | --------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--side` (flat sidebar)                  | `#f4f4f6`                   | `#161619`                  | Flat sidebar background                                                                                                                                            |
-| `--bg` (page / main surface)             | `#ffffff`                   | `#1d1d21`                  | Also `<meta name="theme-color">` (`#ffffff` / `#1d1d21`) and, for the phone's dark `#151517`, `manifest.webmanifest` `background_color` / `theme_color` (MIPI-230) |
-| `--ink` (primary text)                   | `#1a1a1f`                   | `#ececf0`                  | Body and headings                                                                                                                                                  |
-| `--muted` (secondary text)               | `#65646e`                   | `#a2a1ab`                  | Labels, metadata, timestamps                                                                                                                                       |
-| `--line` (hairline border)               | `#e6e5ea`                   | `#303036`                  | Dividers, borders                                                                                                                                                  |
-| `--soft` (owner bubble)                  | `#f1f0f4`                   | `#27272c`                  | Owner message bubble; assistant replies have no bubble                                                                                                             |
-| `--sel` (hover / selected row)           | `#e7e6ec`                   | `#2e2e34`                  | Active and hovered sidebar/menu rows                                                                                                                               |
-| `--accent` (focus ring, activity dots)   | `#4a41c4`                   | `#8078ee`                  | Focus outlines and activity indicators                                                                                                                             |
-| `--accent-fill` (primary action buttons) | `#4a41c4`                   | `#5b50e8`                  | **Correction 1:** white on `#8078ee` is 3.6:1; `#5b50e8` gives 5.6:1 in dark for Send, Stop, and Allow (`#ffffff` ink)                                             |
-| `--link`                                 | `#4a41c4` (hover `#332b9e`) | `#a9a2ff`                  | **Correction 2:** `#4a41c4` on `#1d1d21` is 2.3:1; keep baseline `#a9a2ff` in dark                                                                                 |
-| `--warn` (approval card surface)         | `#fdf6e7`                   | `#2b261a`                  | Approval cards                                                                                                                                                     |
-| `--warnline` (approval card border)      | `#ead9ac`                   | `#514526`                  | Approval card hairline                                                                                                                                             |
-| `--danger` (kept from baseline)          | `#b4261f`                   | `#ff8a80`                  | Not defined in artifact; retain baseline                                                                                                                           |
-| Connected dot                            | `#1a9a55`                   | `#1a9a55`                  | Same in light and dark                                                                                                                                             |
-| Bot marks                                | `bot-colors.ts` (MIPI-225)  | `bot-colors.ts` (MIPI-225) | Artifact's `#4a41c4`, `#0f766e`, `#9a3412` are sample placeholders only                                                                                            |
+| Token / Role                             | Light                      | Dark                       | Notes                                                                                                                                                              |
+| ---------------------------------------- | -------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--side` (flat sidebar)                  | `#f4f4f6`                  | `#161619`                  | Flat sidebar background                                                                                                                                            |
+| `--bg` (page / main surface)             | `#ffffff`                  | `#1d1d21`                  | Also `<meta name="theme-color">` (`#ffffff` / `#1d1d21`) and, for the phone's dark `#151517`, `manifest.webmanifest` `background_color` / `theme_color` (MIPI-230) |
+| `--ink` (primary text)                   | `#1a1a1f`                  | `#ececf0`                  | Body and headings                                                                                                                                                  |
+| `--muted` (secondary text)               | `#65646e`                  | `#a2a1ab`                  | Labels, metadata, timestamps                                                                                                                                       |
+| `--line` (hairline border)               | `#e6e5ea`                  | `#303036`                  | Dividers, borders                                                                                                                                                  |
+| `--soft` (soft fill)                     | `#f1f0f4`                  | `#27272c`                  | Buttons and chips. The owner's messages are `--bot-bubble` since MIPI-226                                                                                          |
+| `--sel` (hover / selected row)           | `#e7e6ec`                  | `#2e2e34`                  | Active and hovered sidebar/menu rows                                                                                                                               |
+| `--accent` (focus ring, activity dots)   | `--bot-text-on-light`      | `--bot-action`             | Focus outlines and activity indicators, from the bot's color (MIPI-226, below)                                                                                     |
+| `--accent-fill` (primary action buttons) | `--bot-action`             | `--bot-action`             | Send, Stop and Allow, with `--bot-ink` on them                                                                                                                     |
+| `--link`                                 | `--accent`                 | `--accent`                 | Hover is mixed 30% towards `--ink`                                                                                                                                 |
+| `--warn` (approval card surface)         | `#fdf6e7`                  | `#2b261a`                  | Approval cards                                                                                                                                                     |
+| `--warnline` (approval card border)      | `#ead9ac`                  | `#514526`                  | Approval card hairline                                                                                                                                             |
+| `--danger` (kept from baseline)          | `#b4261f`                  | `#ff8a80`                  | Not defined in artifact; retain baseline                                                                                                                           |
+| Connected dot                            | `#1a9a55`                  | `#1a9a55`                  | Same in light and dark                                                                                                                                             |
+| Bot marks                                | `bot-colors.ts` (MIPI-225) | `bot-colors.ts` (MIPI-225) | Artifact's `#4a41c4`, `#0f766e`, `#9a3412` are sample placeholders only                                                                                            |
+
+**A chat's color (MIPI-226).** Four variables, `--bot-bubble`, `--bot-action`, `--bot-ink` and `--bot-text-on-light`, come from a hue (`bot-colors.ts`), and `styles.css` makes the accents from them. `chat-colors.ts` puts them on the page in MiPi's color (jade until the session loads) and on the open chat in its bot's:
+
+- A cobot's chat, and a helper's, follow the bot they work for. A side chat has MiPi's color.
+- The owner can give a purpose bot's chat MiPi's color instead (Appearance → Chat color, `chatColor: "mipi"` on its look). The mark keeps its own.
+- What a chat draws on `document.body` (a sheet, a menu, a held message) doesn't inherit from it: spread `useBotColors()` on its outermost element.
+- `--bot-action` is too faint on a light page for text or the only mark of a control: use `--accent` there.
 
 ### Typography
 
@@ -375,7 +382,7 @@ Below `44rem` only. Desktop keeps its layout, components and look.
 | `--soft` (bubble) / `--sel`      | `#f1f1f4` / `#e6e6ea` | `#26262a` / `#323237` |
 | `--sheet` / `--group` on a sheet | `#f2f2f5` / `#ffffff` | `#1b1b1e` / `#28282c` |
 
-The violet accents, `--danger` and the warning colours stay as they are, used for what acts. `--bg` differs from desktop's in the dark, so `THEME_COLORS` and the theme-color metas must answer for the screen shown. Text is `17px`, in the device's own font first (`-apple-system`), then Inter; names keep Manrope.
+The accents (MIPI-226), `--danger` and the warning colours stay as they are, used for what acts. `--bg` differs from desktop's in the dark, so `THEME_COLORS` and the theme-color metas must answer for the screen shown. Text is `17px`, in the device's own font first (`-apple-system`), then Inter; names keep Manrope.
 
 #### Motion
 
