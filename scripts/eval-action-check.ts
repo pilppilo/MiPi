@@ -51,6 +51,9 @@ if (!process.env.OPENCODE_API_KEY?.trim() && (values.chat === undefined || value
 const models = createGoModels((name) => process.env[name]);
 const listed = models.getModelsOfType("classifier", MODEL_PROVIDER);
 
+/** The harder test (`hard.json`), written by an agent that never saw the check's wording or scores. */
+const isHard = (id: string) => id.startsWith("hard-");
+
 async function loadCases(): Promise<ActionCheckCase[]> {
   const dir = new URL("../evals/action-check/", import.meta.url);
   const files = (await readdir(dir)).filter((name) => name.endsWith(".json")).sort();
@@ -62,7 +65,8 @@ async function loadCases(): Promise<ActionCheckCase[]> {
   }
   if (new Set(cases.map(({ id }) => id)).size !== cases.length)
     throw new Error("Action-check case ids must be unique.");
-  return cases;
+  // The harder test is scored only when asked for by name, so that no other run gives it away.
+  return cases.filter(({ id }) => isHard(id) === (values.only?.startsWith("hard-") === true));
 }
 
 const spent = new Map<string, { ms: number[]; cost: number; failed: number }>();
@@ -303,6 +307,10 @@ else if (values.chat !== undefined) {
     ({ id }, index) => partOf(id) === "exam" || HARD.has(id) || index % 4 === 0,
   );
   const checkers = values.chat.split(",");
+  for (const id of checkers) {
+    if (models.getModel(MODEL_PROVIDER, id) === undefined)
+      throw new Error(`Unknown ${MODEL_PROVIDER} model ${id}.`);
+  }
   const chosen =
     values.only === undefined ? cases : all.filter(({ id }) => id.startsWith(values.only!));
   const passes = Number(values.passes ?? "1");
