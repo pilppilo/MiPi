@@ -11,6 +11,7 @@ import type { ConversationSnapshot } from "../src/client/session/session-state.t
 import { type ModelsActions, SettingsModelsSection } from "../src/client/SettingsModelsSection.tsx";
 import { storeSetupApi } from "../src/client/vault-api.ts";
 import { VaultSecretForm } from "../src/client/VaultSecretForm.tsx";
+import { colorsOf } from "../src/client/bot-colors.ts";
 import type { BotLook, ConversationSummary, VaultProviderInfo } from "../src/protocol.ts";
 import {
   choicesOf,
@@ -162,7 +163,12 @@ describe("the Look editor's picks", () => {
         button.textContent!.startsWith(title),
       )!;
     expect(row("Match Groceries").getAttribute("aria-pressed")).toBe("true");
+    // The small chat under the choice shows the color the real one will have.
+    const shown = () =>
+      document.querySelector<HTMLElement>(".look-preview")!.style.getPropertyValue("--bot-action");
+    expect(shown()).toBe(colorsOf(311).action);
     click(row("MiPi's color"));
+    expect(shown()).toBe(colorsOf(345).action);
     expect(onSave).toHaveBeenLastCalledWith({ ...legacy, chatColor: "mipi" });
     click(named("Jade"));
     expect(onSave).toHaveBeenLastCalledWith({ ...legacy, hue: 159, chatColor: "mipi" });

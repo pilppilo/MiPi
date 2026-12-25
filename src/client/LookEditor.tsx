@@ -18,8 +18,9 @@ import {
 } from "../protocol.ts";
 import { colorsOf } from "./bot-colors.ts";
 import { PickRow } from "./BotSheetPages.tsx";
+import { botColorProps } from "./chat-colors.ts";
 import { ColorPicker, ShapePicker } from "./LookPicker.tsx";
-import { BotMark, BotMarksContext, defaultLook } from "./marks.tsx";
+import { BotMark, BotMarksContext, defaultLook, SendIcon } from "./marks.tsx";
 import { conversationLabel } from "./names.ts";
 import { LookSync, sameLook, sameText } from "./look-sync.ts";
 
@@ -252,6 +253,21 @@ export function LookEditor({
           </Group>
         </div>
       )}
+
+      {/* On a phone the page covers the chat, so a small one shows the color as it is picked. */}
+      <div
+        className="look-preview"
+        aria-hidden="true"
+        {...botColorProps(draft.chatColor === "mipi" ? mipiHue : draft.hue)}
+      >
+        <p>Find me a quiet air purifier</p>
+        <div>
+          Under 200 dollars
+          <span>
+            <SendIcon />
+          </span>
+        </div>
+      </div>
 
       <footer className="look-foot">
         <span>Each pick saves at once.</span>
