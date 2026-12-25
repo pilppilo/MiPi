@@ -201,7 +201,7 @@ it("puts the cobot approval above the composer and marks it and its parent", () 
   open.waiting = true;
   try {
     const html = renderToStaticMarkup(createElement(ChatSession, { sessionId: "test" }));
-    expect(html.match(/aria-label="Needs your approval"/g)).toHaveLength(2);
+    expect(html.match(/class="bot-needs-you">Needs you</g)).toHaveLength(2);
     expect(html).toMatch(
       /<ul class="bot-cobots"[^>]*><li><a[^>]*aria-current="page"[^>]*>.*?Dinner/,
     );

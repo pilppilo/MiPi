@@ -79,14 +79,17 @@ const render = (): string => {
   return renderToStaticMarkup(createElement(ChatSession, { sessionId: "test" }));
 };
 
-it("shows a bot's tools and toolkit by plain name, with the ids only in titles", () => {
+it("shows a bot's tools and toolkit by plain name, grouped by what they let it do (MIPI-228)", () => {
   const html = render();
   const details = html.match(/<section class="runtime-information"[^>]*>(.*?)<\/section>/)?.[1];
   expect(details).toBeDefined();
-  expect(details).toMatch(/<li title="Set reminders and repeating tasks">Reminders<\/li>/);
-  expect(details).toMatch(/<li title="Open and read a web page">Web pages<\/li>/);
+  expect(details).toContain("<small>Web, reminders, other tools</small>");
+  expect(details).toMatch(/<li title="schedule"><strong>Reminders<\/strong>/);
+  expect(details).toMatch(/<li title="web_fetch"><strong>Web pages<\/strong>/);
   // A tool this client has no name for reads as words, with its id as the title.
-  expect(details).toMatch(/<li title="brand_new_tool">Brand new tool<\/li>/);
+  expect(details).toMatch(
+    /Other tools<small>.*<li title="brand_new_tool"><strong>Brand new tool<\/strong>/,
+  );
   expect(details).toMatch(/class="choice-value">Everyday<\/span>/);
   expect(details).toContain("Everyday tools: scheduling, history search, memory and web pages");
   expect(details).toMatch(/class="choice-value">DeepSeek V4.1 Flash/);

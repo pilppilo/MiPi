@@ -21,10 +21,8 @@ import {
 import type { DecisionResult } from "./session/session-client.ts";
 import { vaultApi } from "./vault-api.ts";
 import { accessLabel } from "./vault-forms.ts";
-
-/** Whether a host has an international (punycode) label, which deserves a second look. */
-const isPunycode = (host: string): boolean =>
-  host.split(".").some((label) => label.startsWith("xn--"));
+import { CardError, CardHead, CardRow, CardWarning, isPunycode } from "./ApprovalCardParts.tsx";
+import { Pill } from "./settings-ui.tsx";
 
 export function LoginRequestCard({
   approval,
@@ -110,175 +108,159 @@ export function LoginRequestCard({
 
   return (
     <article className="approval-card login-request-card" aria-labelledby={heading}>
-      <header>
-        <h3 id={heading}>Login needed</h3>
-        <span className="approval-tool">{botName}</span>
-      </header>
-      {where === undefined ? null : <p className="approval-reason">{where}</p>}
-      <p className="login-request-site">
-        <span className="approval-reason">Sign in to</span>
+      <CardHead id={heading} title={`${botName} needs a login`} expiry={expiry}>
+        <p className="approval-summary">{request.purpose}</p>
+      </CardHead>
+      {where === undefined ? null : <CardRow label="Asked in">{where}</CardRow>}
+      <CardRow label="Site">
         <code translate="no">{request.site}</code>
-      </p>
+      </CardRow>
       {request.readPaths === undefined ? null : (
-        <div className="login-request-paths">
-          <span className="approval-reason">Allowed read paths</span>
-          <ul>
-            {request.readPaths.map((path) => (
-              <li key={path}>
-                <code translate="no">{path}</code>
-              </li>
-            ))}
-          </ul>
-        </div>
+        <CardRow label="Allowed read paths">
+          {request.readPaths.map((path) => (
+            <code key={path} translate="no">
+              {path}
+            </code>
+          ))}
+        </CardRow>
       )}
       {isPunycode(request.site) ? (
-        <p className="vault-warning">
+        <CardWarning>
           This address uses international characters, shown in their plain form (xn--). Check that
           it is the site you expect.
-        </p>
+        </CardWarning>
       ) : null}
       {request.untrustedRun ? (
-        <p className="vault-warning" role="note">
+        <CardWarning>
           This chat read outside content, such as a web page, before asking, and the bot can still
           see it until a fresh chat. A page can try to trick a bot into asking for a password. Enter
           it only if you expected this sign-in.
-        </p>
+        </CardWarning>
       ) : null}
       {request.notFromOwner ? (
-        <p className="vault-warning" role="note">
+        <CardWarning>
           This request didn't start with a message from you: it came from a reminder, the relay or
           another bot.
-        </p>
+        </CardWarning>
       ) : null}
-      <p className="approval-summary">{request.purpose}</p>
-      {expiry === undefined ? null : <p className="approval-expiry">{expiry}</p>}
       <form
         method="post"
         action={`/api/vault/approvals/${encodeURIComponent(approval.id)}`}
         onSubmit={(event) => void signIn(event)}
       >
-        <fieldset className="vault-fields" disabled={disabled || busy}>
-          <div className="vault-field-grid">
-            <label>
-              Username
-              <input
-                name="username"
-                required
-                autoComplete="off"
-                autoCapitalize="off"
-                spellCheck={false}
-                maxLength={256}
-              />
-            </label>
-            <label>
-              Password
-              <input
-                name="password"
-                type="password"
-                required
-                autoComplete="new-password"
-                spellCheck={false}
-                maxLength={MAX_SECRET_LENGTH}
-              />
-            </label>
-          </div>
-          <label className="vault-check">
+        <fieldset className="approval-fields" disabled={disabled || busy}>
+          <label className="approval-row">
+            <span className="approval-row-title">Username</span>
+            <input
+              name="username"
+              placeholder="Required"
+              required
+              autoComplete="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              maxLength={256}
+            />
+          </label>
+          <label className="approval-row">
+            <span className="approval-row-title">Password</span>
+            <input
+              name="password"
+              type="password"
+              placeholder="Required"
+              required
+              autoComplete="new-password"
+              spellCheck={false}
+              maxLength={MAX_SECRET_LENGTH}
+            />
+          </label>
+          <label className="approval-row approval-check">
+            <span className="approval-row-title">Save to Vault</span>
             <input
               type="checkbox"
               name="save"
               checked={save}
               onChange={(event) => setSave(event.currentTarget.checked)}
             />
-            Save to vault
           </label>
           {save ? (
             <>
-              <label>
-                Name
+              <label className="approval-row">
+                <span className="approval-row-title">Name</span>
                 <input
                   name="name"
                   defaultValue={(request.name ?? request.site).slice(0, 80)}
                   maxLength={80}
                   required
                 />
-                <span className="vault-muted">
-                  What bots see, never the username. A second login for this site needs a name of
-                  its own, such as &ldquo;{request.site} (work)&rdquo;.
-                </span>
               </label>
-              <details className="vault-advanced">
-                <summary>Advanced</summary>
-                <label>
-                  When MiPi asks you
-                  <ChoiceMenu
-                    aria-label="When MiPi asks you"
-                    variant="field"
-                    name="access"
-                    defaultValue="first-use"
-                    options={[
-                      { value: "first-use", label: accessLabel["first-use"] },
-                      { value: "approve", label: accessLabel.approve },
-                    ]}
-                  />
-                </label>
-              </details>
+              <p className="approval-reason">
+                What bots see, never the username. A second login for this site needs a name of its
+                own, such as &ldquo;{request.site} (work)&rdquo;.
+              </p>
+              <div className="approval-row">
+                <span className="approval-row-title">MiPi asks</span>
+                <ChoiceMenu
+                  aria-label="When MiPi asks you"
+                  name="access"
+                  defaultValue="first-use"
+                  options={[
+                    { value: "first-use", label: accessLabel["first-use"] },
+                    { value: "approve", label: accessLabel.approve },
+                  ]}
+                />
+              </div>
             </>
           ) : null}
-          {askedWrites.length === 0 ? null : (
-            <fieldset className="vault-choices">
-              <legend>Changes it may ask for</legend>
-              {askedWrites.map((method) => (
-                <label key={method} className="vault-check">
-                  <input
-                    type="checkbox"
-                    checked={writes.includes(method)}
-                    onChange={(event) => {
-                      const ticked = event.currentTarget.checked;
-                      setWrites(
-                        askedWrites.filter((candidate) =>
-                          candidate === method ? ticked : writes.includes(candidate),
-                        ),
-                      );
-                    }}
-                  />
-                  {method}
-                </label>
-              ))}
-            </fieldset>
-          )}
-          <p className="vault-muted">
+          {askedWrites.map((method) => (
+            <label key={method} className="approval-row approval-check">
+              <span className="approval-row-title">May ask to make changes ({method})</span>
+              <input
+                type="checkbox"
+                checked={writes.includes(method)}
+                onChange={(event) => {
+                  const ticked = event.currentTarget.checked;
+                  setWrites(
+                    askedWrites.filter((candidate) =>
+                      candidate === method ? ticked : writes.includes(candidate),
+                    ),
+                  );
+                }}
+              />
+            </label>
+          ))}
+          {/* A warned card approves no read: at full strength, with the warnings it follows from. */}
+          {warned && reads.length > 0 ? (
+            <CardWarning>
+              Because of this, signing in here approves no read: every read and every change asks
+              you first.
+            </CardWarning>
+          ) : null}
+          <p className="approval-reason">
             {`It asks to use the login for ${methods.length === 0 ? "nothing" : methods.join(", ")}`}
             {writes.length === 0 ? "." : `; ${writes.join(", ")} always asks you first.`}{" "}
             {save
               ? `MiPi adds a new login to the Vault for ${botName} with these methods and never replaces one.`
-              : `Not saved: MiPi keeps it encrypted for this task only, at most ${minutes} minutes.`}{" "}
+              : `Not saved: MiPi keeps it encrypted for this task only, at most ${minutes} minutes.`}
             {reads.length === 0
-              ? "It can't read with this login. Every change asks you first."
+              ? " It can't read with this login. Every change asks you first."
               : warned
-                ? "Because of the warning above, signing in here approves no read: every read and every change asks you first."
+                ? ""
                 : request.readPaths !== undefined
-                  ? "Signing in here lets the bot read the paths above (a path ending in /* includes everything under it) for this task, until it reads anything else. Any other read and every change asks you first."
-                  : "Signing in here approves the bot's first read on this site. Each later read and every change asks you first."}
+                  ? " Signing in here lets the bot read the paths above (a path ending in /* includes everything under it) for this task, until it reads anything else. Any other read and every change asks you first."
+                  : " Signing in here approves the bot's first read on this site. Each later read and every change asks you first."}
+            {request.notFromOwner
+              ? ""
+              : " It also lets MiPi sign in once with this login in the browser on this site during this task, even if it has already read a page."}
           </p>
-          {!request.notFromOwner && (
-            <p className="vault-muted">
-              Submitting also lets MiPi sign in once with this login in the browser on this site
-              during this task, even if it has already read a page.
-            </p>
-          )}
+          <CardError>{error}</CardError>
           <div className="approval-actions">
-            <button type="submit">Sign in</button>
-            <button className="approval-deny" type="button" onClick={() => void deny()}>
-              Deny
-            </button>
+            <Pill onClick={() => void deny()}>Deny</Pill>
+            <Pill primary type="submit">
+              Sign in
+            </Pill>
           </div>
         </fieldset>
       </form>
-      {error === undefined ? null : (
-        <p className="approval-error" role="alert">
-          {error}
-        </p>
-      )}
     </article>
   );
 }

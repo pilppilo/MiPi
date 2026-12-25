@@ -208,6 +208,164 @@
   color: var(--accent);
 }
 
+/*
+ * The model panel (MIPI-228): over the chat, on top of the message box. Its height comes from the room there is
+ * (`ModelPanel`), and the models scroll in it.
+ */
+.model-panel {
+  position: absolute;
+  inset: auto 0 calc(100% + 8px);
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  max-block-size: 60dvh;
+  padding: 14px 8px 8px;
+  border-radius: 27px;
+  background: light-dark(#ffffff, #242428);
+  box-shadow:
+    inset 0 0 0 0.5px var(--glass-line),
+    0 18px 50px rgb(0 0 0 / 30%);
+  font-size: 16px;
+  animation: model-panel-in 0.32s var(--spring);
+}
+
+@keyframes model-panel-in {
+  from {
+    opacity: 0;
+    translate: 0 12px;
+  }
+}
+
+/* What it covers would show around a short panel. */
+:is(.worker-strip, .browser-line, .approval-cards):has(~ .prompt-bar.is-choosing) {
+  visibility: hidden;
+}
+
+.model-panel h3 {
+  margin: 0;
+  padding: 0 12px 7px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+}
+
+.model-panel-list section + section > h3 {
+  padding-block-start: 14px;
+}
+
+.model-panel button {
+  background: none;
+  text-align: start;
+}
+
+.model-panel-levels {
+  display: flex;
+  flex: none;
+  margin: 0 4px 16px;
+  padding: 3px;
+  overflow-x: auto;
+  border-radius: 17px;
+  background: light-dark(rgb(0 0 0 / 5%), rgb(255 255 255 / 8%));
+  scrollbar-width: none;
+}
+
+.model-panel-levels button {
+  position: relative;
+  flex: 1 0 auto;
+  min-block-size: 38px;
+  padding: 0 7px;
+  border-radius: 14px;
+  color: var(--muted);
+  font-size: 15px;
+  text-align: center;
+}
+
+.model-panel-levels [aria-checked="true"],
+.model-panel-levels [aria-checked="true"]:hover:not(:disabled) {
+  background: var(--bot-bubble);
+  color: var(--bot-ink);
+  font-weight: 600;
+}
+
+.model-panel-list {
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.model-panel-list button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  inline-size: 100%;
+  min-block-size: 46px;
+  padding: 4px 12px;
+  border-radius: 19px;
+}
+
+.model-panel-list [aria-checked="true"],
+.model-panel-list [aria-checked="true"]:hover:not(:disabled) {
+  background: light-dark(rgb(0 0 0 / 5%), rgb(255 255 255 / 8%));
+  font-weight: 600;
+}
+
+.model-panel-name {
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+
+.model-panel small {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.model-panel-name > small {
+  display: block;
+}
+
+.model-panel-list svg {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+  color: var(--accent);
+}
+
+.model-panel-list [aria-checked="false"] svg {
+  visibility: hidden;
+}
+
+.model-panel-note {
+  margin: 0;
+  padding: 0 12px 14px;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+.model-panel-note--danger {
+  color: var(--danger);
+}
+
+.prompt-bar.prompt-bar--phone.is-choosing .model-pill {
+  background: var(--bot-bubble);
+  color: var(--bot-ink);
+}
+
+.is-choosing .model-pill em {
+  color: inherit;
+  opacity: 0.7;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-panel {
+    animation: none;
+  }
+}
+
 .thinking-choice {
   flex: none;
   padding: 14px 22px calc(16px + var(--safe-bottom) * 0.4);

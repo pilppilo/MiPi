@@ -18,14 +18,8 @@ import {
   modelOptions,
   parseModelKey,
 } from "./models-settings.ts";
-import {
-  modelName,
-  profileName,
-  profileSummary,
-  thinkingName,
-  toolName,
-  toolSummary,
-} from "./names.ts";
+import { modelName, profileName, profileSummary, thinkingName } from "./names.ts";
+import { BotCapabilities, type OffCapability } from "./BotCapabilities.tsx";
 import type { ConversationChange, MutationResult } from "./session/session-client.ts";
 import type { ConversationSnapshot } from "./session/session-state.ts";
 import {
@@ -143,7 +137,10 @@ export function ConversationDetails({
   onConfigure,
   fixedProfile,
   personality,
+  off,
 }: {
+  /** What the owner has off for this bot, named under what it can do. */
+  readonly off?: readonly OffCapability[];
   readonly conversation: ConversationSnapshot;
   /**
    * MiPi's or a purpose bot's personality (MIPI-147), on an agent with `bot.personality`; absent elsewhere, and the
@@ -272,7 +269,7 @@ export function ConversationDetails({
         />
       ) : null}
 
-      <BotTools conversation={conversation} options={options} />
+      <BotCapabilities conversation={conversation} options={options} off={off} />
 
       {/* An agent without effort settings: its effort as text, since there is no picker for it above. */}
       {configurable && providerAware !== undefined ? null : (
@@ -550,44 +547,4 @@ export function ownCompaction(
     ...(keepRecentTokens === undefined ? {} : { keepRecentTokens }),
     ...(backgroundTokens === undefined ? {} : { backgroundTokens }),
   };
-}
-
-export function BotTools({
-  conversation,
-  options,
-  heading = true,
-}: {
-  readonly conversation: ConversationSnapshot;
-  readonly options: Options | undefined;
-  /** False under a heading of its own. */
-  readonly heading?: boolean;
-}) {
-  const agent = conversation.agent;
-  // What the bot can use right now, by plain name (`names.ts`); the ids stay in each chip's title.
-  const tools =
-    agent?.tools === undefined ? undefined : Array.isArray(agent.tools) ? agent.tools : undefined;
-  const removed =
-    agent?.tools !== undefined && !Array.isArray(agent.tools) ? agent.tools.remove : undefined;
-  return (
-    <div className="detail-tools">
-      {heading ? <h3 className="section-label">It can use</h3> : null}
-      {tools === undefined ? (
-        <p className="detail-note">
-          {removed === undefined
-            ? "The usual tools"
-            : `The usual tools, except ${removed.map((id) => toolName(id, options)).join(", ")}`}
-        </p>
-      ) : tools.length === 0 ? (
-        <p className="detail-note">Nothing but chat</p>
-      ) : (
-        <ul className="tool-chips">
-          {tools.map((id) => (
-            <li key={id} title={toolSummary(id, options) ?? id}>
-              {toolName(id, options)}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
 }

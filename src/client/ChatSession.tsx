@@ -487,6 +487,14 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     requestAnimationFrame(() => settingsCloseRef.current?.focus({ preventScroll: true }));
   };
 
+  /** What is off for a bot leads here (MIPI-228): Settings opens on Computers, where the bot's switch is. */
+  const openComputersSettings = (): void => {
+    if (detailsRef.current !== null) detailsRef.current.open = false;
+    if (settingsOpen) return;
+    setComputersLink({ code: "" });
+    toggleSettings();
+  };
+
   /**
    * Closes Settings and takes its history entries off, its pages' and its own (MIPI-130 review); `then` runs on the
    * entry Settings was opened over, so a link it pushes or replaces is the conversation's, not a Settings page's.
@@ -898,6 +906,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
               onShowSystem={setShowSystem}
               onToggleActivity={toggleActivity}
               onPickSpace={pickSpace}
+              onOpenComputers={openComputersSettings}
               detailsRef={detailsRef}
             />
 
