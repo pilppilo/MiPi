@@ -146,8 +146,9 @@ counts as your approval of the plug's address, so a secret that lists no sites d
 you approved that address when you connected the plug. Any other use
 asks in a turn that came from a
 reminder, the relay or another bot, or in a chat where MiPi can still see untrusted content: a web page, or the
-response to an earlier secret request, read in this turn or an earlier one. That lasts until a fresh chat (`/new`), not
-just until the turn ends, and compaction doesn't clear it, since the summary is written from that content. So with
+response to an earlier secret request, read in this turn or an earlier one. In a bot's chat, MiPi's own included, that doesn't end:
+compaction doesn't clear it, since the summary is written from that content. A new side chat (`/new`) starts without it,
+but can't use the Vault. So with
 **Allow reads without asking** or an approved site, the first read in a chat goes without asking and later reads in that
 chat ask. If you deny a request or
 leave it unanswered for 24 hours, MiPi skips it. MiPi checks the current settings again after you approve. An optional
@@ -219,8 +220,8 @@ without asking. For a secret that lists no sites, a site you haven't approved fo
 ## When a chat holds private data
 
 Once a chat has read a response through a secret or a login (a saved one, or one entered on a card), MiPi remembers
-which sites that data came from, for as long as the assistant can see it: across turns and compaction, until a fresh
-chat (`/new`). While it does, MiPi guards everything that could carry the data somewhere else (MIPI-119).
+which sites that data came from, for as long as that chat goes on, across turns and compaction. In a bot's chat, MiPi's
+own included, that doesn't end; a new side chat (`/new`) starts without it. While a chat holds such data, MiPi guards everything that could carry the data somewhere else (MIPI-119).
 
 It never asks you about a web page. An address can hold data, so a bot may open only **an address MiPi has already
 seen** (MIPI-202): one from your own message or a reminder, a search result, a page it read, or the answer of a plug or
@@ -249,9 +250,9 @@ chat holds private data.
 
 They do ask when **the same turn** read outside content, such as a web page, a search or a plug's answer. Making a bot,
 connecting a door and archiving a bot are refused in such a turn; ask again in a new message, after the answer, and it
-works. A page or an answer read in an earlier turn doesn't count, so no reset is needed. It is still in the bot's
+works. A page or an answer read in an earlier turn doesn't count. It is still in the bot's
 context, though, and could steer a later turn into a reminder, a lesson or a message to a bot that you didn't ask for.
-You can delete a reminder or a lesson again. Web addresses, plug changes, the Vault and your computers keep their own rules.
+You can delete a lesson again and archive a bot, but a reminder can't be canceled yet (MIPI-192). Web addresses, plug changes, the Vault and your computers keep their own rules.
 
 The data travels with the text: a bot you message holds what the sending chat holds, a bot's answer brings back what
 its chat holds (and whether it read a web page, which then counts as one read in the receiving chat), a history search

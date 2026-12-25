@@ -148,8 +148,8 @@ export function MissingSecretCard({
       {request.untrustedRun ? (
         <p className="vault-warning" role="note">
           This chat read outside content, such as a web page, before asking, and the bot can still
-          see it until a fresh chat. A page can try to trick a bot into asking for a key. Enter it
-          only if you expected this request.
+          see it. A page can try to trick a bot into asking for a key. Enter it only if you expected
+          this request.
         </p>
       ) : null}
       {request.notFromOwner ? (

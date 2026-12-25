@@ -140,8 +140,8 @@ export function LoginRequestCard({
       {request.untrustedRun ? (
         <p className="vault-warning" role="note">
           This chat read outside content, such as a web page, before asking, and the bot can still
-          see it until a fresh chat. A page can try to trick a bot into asking for a password. Enter
-          it only if you expected this sign-in.
+          see it. A page can try to trick a bot into asking for a password. Enter it only if you
+          expected this sign-in.
         </p>
       ) : null}
       {request.notFromOwner ? (

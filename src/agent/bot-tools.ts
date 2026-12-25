@@ -102,7 +102,7 @@ async function requireOwner(tx: Tx, api: ToolExecutionApi): Promise<void> {
   }
   if (await outsideContentCounts(tx, api.registry, api.conversationId, inputs)) {
     throw new Error(
-      "Not done: this turn read outside content, such as a web page, a search or a plug's answer. No reset is needed: once you have finished this answer, the owner can ask for it again in a new message, and it will work.",
+      "Not done: this turn read outside content, such as a web page, a search or a plug's answer. Once you have finished this answer, the owner can ask for it again in a new message, and it will work.",
     );
   }
 }
