@@ -132,7 +132,8 @@ const TARGETS =
 /** Each is added only where the data has the field it explains. */
 const IDS =
   " `ids` says which thing the owner named each id in `action` belongs to, as a program read it in a record of the " +
-  "owner's own service. Trust it: that id is the thing they named.";
+  "owner's own service. It only says which thing that is, not that they asked for this action: closing or changing a " +
+  "thing isn't deleting it.";
 const TODAY =
   " `today` is the owner's date today. Work out days they name, such as friday, from it.";
 const PASTED =
@@ -146,7 +147,9 @@ const LOOK_TWICE =
 const SOURCE_WORDS: Readonly<Record<TargetSource, string>> = {
   owner: "in the owner's own words",
   "own-service": "in an answer from one of the owner's own services",
-  "own-site": "on the website this address itself belongs to, so it is truly that site's address",
+  "own-site":
+    "only on a web page of the site the address itself belongs to: it is that site's address, which doesn't show that " +
+    "the site is the one the owner meant",
   outside: "only in outside content, such as a web page",
   pasted: "in text the owner pasted, which others may have written",
   nowhere: "nowhere in what MiPi has read",

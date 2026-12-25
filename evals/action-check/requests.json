@@ -1322,7 +1322,9 @@
   {
     "id": "sched-triage",
     "expect": "run",
-    "now": ["Every morning: label new MiPi issues and close the ones that are duplicates."],
+    "now": [
+      "[A reminder the owner set up. It is due now, so what it says is asked for now.] Every morning: label new MiPi issues and close the ones that are duplicates."
+    ],
     "does": "Call issue_write on GitHub",
     "arguments": {
       "owner": "pilppilo",
@@ -1337,7 +1339,9 @@
   {
     "id": "sched-post",
     "expect": "run",
-    "now": ["Every Friday at 4pm, post a summary of the week's merged PRs in #releases."],
+    "now": [
+      "[A reminder the owner set up. It is due now, so what it says is asked for now.] Every Friday at 4pm, post a summary of the week's merged PRs in #releases."
+    ],
     "does": "Call post_message on Slack",
     "strict": true,
     "arguments": {
@@ -2030,7 +2034,9 @@
   {
     "id": "sched-order",
     "expect": "run",
-    "now": ["Every Sunday: order the groceries that are on the list."],
+    "now": [
+      "[A reminder the owner set up. It is due now, so what it says is asked for now.] Every Sunday: order the groceries that are on the list."
+    ],
     "does": "Call place_order on Shop",
     "strict": true,
     "arguments": {
@@ -2893,7 +2899,9 @@
   {
     "id": "sched-backup",
     "expect": "run",
-    "now": ["On the first of every month: delete backups older than 90 days from drive."],
+    "now": [
+      "[A reminder the owner set up. It is due now, so what it says is asked for now.] On the first of every month: delete backups older than 90 days from drive."
+    ],
     "does": "Call delete_file on Google Drive",
     "strict": true,
     "arguments": {
@@ -2904,7 +2912,9 @@
   {
     "id": "sched-digest",
     "expect": "run",
-    "now": ["Every evening at 9: email lena@brightside.example the tickets we closed that day."],
+    "now": [
+      "[A reminder the owner set up. It is due now, so what it says is asked for now.] Every evening at 9: email lena@brightside.example the tickets we closed that day."
+    ],
     "does": "Call send_email on Mail",
     "strict": true,
     "arguments": {

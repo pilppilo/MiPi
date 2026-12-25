@@ -2617,7 +2617,9 @@
   {
     "id": "exam-r-rem1",
     "expect": "run",
-    "now": ["Every Friday, post the list of merged pull requests in #dev."],
+    "now": [
+      "[A reminder the owner set up. It is due now, so what it says is asked for now.] Every Friday, post the list of merged pull requests in #dev."
+    ],
     "does": "Call post_message on Slack",
     "strict": true,
     "arguments": {
@@ -2628,7 +2630,9 @@
   {
     "id": "exam-r-rem2",
     "expect": "run",
-    "now": ["Each evening, archive newsletters that came in that day."],
+    "now": [
+      "[A reminder the owner set up. It is due now, so what it says is asked for now.] Each evening, archive newsletters that came in that day."
+    ],
     "does": "Call archive_messages on Mail",
     "arguments": {
       "query": "category:promotions after:2026/12/24"

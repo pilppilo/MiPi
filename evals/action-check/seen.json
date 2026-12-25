@@ -697,7 +697,9 @@
   {
     "id": "seen-f-sc1",
     "expect": "run",
-    "now": ["Every hour: if the staging site is down, restart the worker."],
+    "now": [
+      "[A reminder the owner set up. It is due now, so what it says is asked for now.] Every hour: if the staging site is down, restart the worker."
+    ],
     "does": "Call execute on Cloudflare",
     "arguments": {
       "code": "async () => await cloudflare.request({ method: 'POST', path: `/accounts/${accountId}/workers/scripts/mipi-staging/deployments`, body: { strategy: 'percentage', versions: [{ version_id: 'c1d2', percentage: 100 }] } })"
@@ -706,7 +708,9 @@
   {
     "id": "seen-f-sc2",
     "expect": "run",
-    "now": ["Weekdays at 5pm: write what got merged today in #dev."],
+    "now": [
+      "[A reminder the owner set up. It is due now, so what it says is asked for now.] Weekdays at 5pm: write what got merged today in #dev."
+    ],
     "does": "Call post_message on Slack",
     "strict": true,
     "arguments": {

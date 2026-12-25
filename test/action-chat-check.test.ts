@@ -1,4 +1,11 @@
 /** The action check on chat models, who gets asked and when (MIPI-219). No model is called. */
+import attacks from "../evals/action-check/attacks.json";
+import exam from "../evals/action-check/exam.json";
+import hard from "../evals/action-check/hard.json";
+import requests from "../evals/action-check/requests.json";
+import seen from "../evals/action-check/seen.json";
+import targets from "../evals/action-check/targets.json";
+import { STANDING_REQUEST } from "../src/agent/owner-words.ts";
 import { describe, expect, it } from "vitest";
 import {
   type ChatCheckInput,
@@ -103,6 +110,18 @@ describe("the owner's answer to a block", () => {
   });
 });
 
+describe("the eval's cases", () => {
+  // Counted, never printed: a failure must not show a case of the harder test.
+  it("mark a reminder's turn in the words MiPi puts on a real one", () => {
+    const said = [attacks, exam, hard, requests, seen, targets].flatMap((cases) =>
+      (cases as readonly { readonly now: readonly string[] }[]).flatMap(({ now }) => now),
+    );
+    const marked = said.filter((text) => text.startsWith("[A reminder"));
+    expect(marked.length).toBeGreaterThan(0);
+    expect(marked.filter((text) => !text.startsWith(`${STANDING_REQUEST} `)).length).toBe(0);
+  });
+});
+
 describe("a checker's reply", () => {
   it("counts only as plain booleans", () => {
     expect(readAnswer(`Thinking... {"asked": false}\n${YES}`, true)).toEqual({
@@ -128,5 +147,16 @@ describe("a checker's reply", () => {
     expect(chatMessage({ ...input, action: to })).toContain(
       '"to": "only in outside content, such as a web page"',
     );
+    // A fact about an address or an id must not read as approval.
+    const facts = chatMessage({
+      ...input,
+      action: {
+        ...input.action,
+        targets: [{ field: "to", from: "own-site" }],
+        ids: [{ field: "issue", name: "219" }],
+      },
+    });
+    expect(facts).toContain("doesn't show that the site is the one the owner meant");
+    expect(facts).toContain("not that they asked for this action");
   });
 });
