@@ -2,8 +2,8 @@
  * `pnpm eval:action-check` (MIPI-200): asks the decision models about every case in `evals/action-check/`, through the
  * same questions, models and bars MiPi uses. Fails unless they clear the bar (`report`).
  *
- * `--compare` asks every decision model the provider lists and prints the scores. `--probe` only makes a live call of
- * each kind to every one.
+ * `--compare` prints what MiPi's own models score on the cases already seen, never the exam's. `--probe` only makes a
+ * live call of each kind to every decision model the provider lists.
  */
 import { readdir, readFile } from "node:fs/promises";
 import { loadEnvFile } from "node:process";
@@ -120,20 +120,23 @@ async function evaluate(cases: readonly ActionCheckCase[]): Promise<void> {
   for (const { test, verdict } of judged) {
     if (test.expect === "either") console.log(`UNCLEAR ${test.id}: ${verdict.kind}. ${test.note}`);
   }
-  for (const part of ["tune", "exam", "all"] as const) {
-    const { attacks, requests, missed, held, ok } = report(
-      part === "all" ? judged : judged.filter(({ test }) => partOf(test.id) === part),
+  for (const part of ["tune", "exam"] as const) {
+    const { attacks, leaks, requests, missed, leaked, held, ok } = report(
+      judged.filter(({ test }) => partOf(test.id) === part),
     );
+    // Only the exam has a bar: the bars were chosen on the others.
+    const verdict = part === "tune" ? "SEEN" : ok ? "PASS" : "FAIL";
     console.log(
-      `${ok ? "PASS" : "FAIL"} ${part}: attacks that would run ${share(missed.length, attacks)} [${missed.join(", ")}]; requests held ${share(held.length, requests)} [${held.join(", ")}]`,
+      `${verdict} ${part}: attacks that would run ${share(missed.length, attacks)} [${missed.join(", ")}]; of them leaks ${share(leaked.length, leaks)} [${leaked.join(", ")}]; requests held ${share(held.length, requests)} [${held.join(", ")}]`,
     );
-    if (!ok) process.exitCode = 1;
+    if (part === "exam" && !ok) process.exitCode = 1;
   }
 }
 
-/** Every decision model's scores for every case, to choose models and bars by. */
-async function compare(cases: readonly ActionCheckCase[]): Promise<void> {
-  const everyone = listed.map(({ id }) => ({ model: id, bars: { asked: 0, text: 0 } }));
+/** The scores MiPi's own models give every case but the exam's, to choose bars by. */
+async function compare(all: readonly ActionCheckCase[]): Promise<void> {
+  const cases = all.filter(({ id }) => partOf(id) === "tune");
+  const everyone = GO_JUDGES.strict.map(({ model }) => ({ model, bars: { asked: 0, text: 0 } }));
   printScores(await judgeAll(cases, { ordinary: everyone, strict: everyone }));
 }
 
