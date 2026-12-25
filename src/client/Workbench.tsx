@@ -18,6 +18,7 @@ import { approvalsForBot, type BotActivity, tasksOfBot } from "./session/bots-li
 import { browserTakeoverRequests } from "./session/browser-activity.ts";
 import type { SessionClient } from "./session/session-client.ts";
 import type { ToolProgress } from "./session/session-state.ts";
+import { resolveAvatarMood } from "./avatar-mood.ts";
 import { BotMark, botStatusLabel } from "./marks.tsx";
 import { taskName, toolName } from "./names.ts";
 import { Pill } from "./settings-ui.tsx";
@@ -36,6 +37,8 @@ export interface WorkbenchProps {
   readonly unread: ReadonlySet<number>;
   readonly approvals: readonly ApprovalSummary[];
   readonly needsApproval: ReadonlySet<number>;
+  /** MiPi is paused: a bot with nothing else to show sleeps. */
+  readonly paused: boolean;
   readonly canDecideApproval: boolean;
   readonly onDecideApproval: SessionClient["decideApproval"];
   readonly onOpenBot: (conversationId: number) => void;
@@ -150,6 +153,7 @@ export function Workbench({
   unread,
   approvals,
   needsApproval,
+  paused,
   canDecideApproval,
   onDecideApproval,
   onOpenBot,
@@ -374,7 +378,17 @@ export function Workbench({
                   href={`?conversation=${other.id}&space=workbench`}
                   onClick={(event) => open(event, other.id)}
                 >
-                  <BotMark summary={other} activity={activity.get(other.id)} />
+                  <BotMark
+                    summary={other}
+                    activity={activity.get(other.id)}
+                    mood={resolveAvatarMood({
+                      approval: needsApproval.has(other.id),
+                      activity: activity.get(other.id),
+                      unread: unread.has(other.id),
+                      paused,
+                      archived: other.archivedAt !== undefined,
+                    })}
+                  />
                   <span className="workbench-bot-text">
                     <strong>{label(other)}</strong>
                     <span>

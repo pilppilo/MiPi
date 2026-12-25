@@ -1,10 +1,12 @@
 import { type Ref, type RefObject, useEffect, useState } from "react";
 import {
-  BOT_MARKS_CAPABILITY,
+  BOT_AVATARS_CAPABILITY,
   type ConversationSummary,
   type CoreCapability,
 } from "../protocol.ts";
+import { resolveAvatarMood } from "./avatar-mood.ts";
 import { BotSheet } from "./BotSheet.tsx";
+import { chatDoing } from "./chat-doing.ts";
 import { useMedia } from "./useMedia.ts";
 import { PHONE_LAYOUT } from "./marks.tsx";
 import { NameForm } from "./NameForm.tsx";
@@ -25,6 +27,10 @@ interface ChatHeaderProps {
   readonly session: PiSession;
   readonly activeSummary: ConversationSummary | undefined;
   readonly activity: ReadonlyMap<number, BotActivity>;
+  /** This chat, or a cobot's under it, waits for an approval. */
+  readonly approvalHere: boolean;
+  /** The owner is typing a message here (MIPI-225): the bot's face listens. */
+  readonly typing: boolean;
   /** Another chat waits for an approval: the drawer's toggle says so. */
   readonly approvalElsewhere: boolean;
   readonly drawerOpen: boolean;
@@ -62,6 +68,8 @@ export function ChatHeader({
   session,
   activeSummary,
   activity,
+  approvalHere,
+  typing,
   approvalElsewhere,
   drawerOpen,
   space,
@@ -89,15 +97,15 @@ export function ChatHeader({
   }, [phone, sheetFor, activeSummary?.id]);
   const { activeConversation } = session;
   const isConnected = session.status === "connected";
-  const hasMarks = session.capabilities.has(BOT_MARKS_CAPABILITY);
+  const hasAvatars = session.capabilities.has(BOT_AVATARS_CAPABILITY);
   // An archived conversation opens read-only (COD-201): the agent refuses its messages too.
   const readOnly = activeSummary?.archivedAt !== undefined;
   const restoreHint = restoreHintFor(activeSummary, session.conversations);
   const archiveQuestion = archivePrompt(activeSummary, session.conversations);
-  // The bot panel's Look tab (MIPI-39): a live main bot or purpose bot, when the agent keeps looks. It remembers which
-  // bot it was opened on, so another bot (or the panel closed) opens on Details again.
+  // The bot panel's Look tab (MIPI-39): a live main bot or purpose bot, when the agent takes the shapes it offers
+  // (MIPI-225). It remembers which bot it was opened on, so another bot (or the panel closed) opens on Details again.
   const canLook =
-    hasMarks && !readOnly && (activeSummary?.kind === "main" || activeSummary?.kind === "bot");
+    hasAvatars && !readOnly && (activeSummary?.kind === "main" || activeSummary?.kind === "bot");
   const showLook = canLook && lookFor === activeSummary?.id;
   // A cobot or a side chat is renamed here (MIPI-136); a bot keeps the name it was made with.
   const renameLabel =
@@ -111,6 +119,14 @@ export function ChatHeader({
   const botActivity =
     (activeSummary === undefined ? undefined : activity.get(activeSummary.id)) ??
     (activeConversation?.live?.active === true ? "running" : undefined);
+  const mood = resolveAvatarMood({
+    approval: approvalHere,
+    activity: botActivity,
+    thinking: chatDoing(activeConversation, session.sending, session.options)?.kind === "thinking",
+    typing,
+    paused: session.holds?.held === "paused",
+    archived: readOnly,
+  });
   const state = isConnected
     ? readOnly
       ? "Archived"
@@ -169,7 +185,7 @@ export function ChatHeader({
                 onClick={() => setSheetFor(activeSummary?.id)}
               >
                 {activeSummary === undefined ? null : (
-                  <BotMark summary={activeSummary} activity={botActivity} />
+                  <BotMark summary={activeSummary} activity={botActivity} mood={mood} />
                 )}
                 <span className="title-name">
                   {activeSummary === undefined ? "Conversation" : conversationLabel(activeSummary)}
@@ -207,7 +223,7 @@ export function ChatHeader({
           >
             <summary aria-label="Bot details">
               {activeSummary === undefined ? null : (
-                <BotMark summary={activeSummary} activity={botActivity} />
+                <BotMark summary={activeSummary} activity={botActivity} mood={mood} />
               )}
               <h2 ref={headingRef} id="transcript-heading" tabIndex={-1}>
                 {activeSummary === undefined ? "Conversation" : conversationLabel(activeSummary)}
@@ -234,7 +250,7 @@ export function ChatHeader({
                     aria-controls="bot-profile-look"
                     onClick={() => setLookFor(activeSummary.id)}
                   >
-                    <BotMark summary={activeSummary} activity="waiting" />
+                    <BotMark summary={activeSummary} activity={undefined} />
                     Look
                   </button>
                 </div>

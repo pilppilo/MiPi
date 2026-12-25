@@ -1,11 +1,27 @@
 /**
- * The Spaces shell's small marks (COD-244, D · Spaces): a bot's mark, a shape in its own colour that glows while the
- * bot works and fades while it sleeps (MiPi's own carries the logo, any other its initial, unless the owner gave it a
- * look of its own, MIPI-39), the logo, and the shell's line icons.
+ * The Spaces shell's small marks (COD-244): a bot's mark, the logo, and the shell's line icons. A bot's mark is a face
+ * with moods (MIPI-225), or a Legacy mark, a shape with the bot's letters or an emoji (MIPI-39), whichever the owner
+ * gave it.
  */
 import type { SpaceId } from "./spaces.ts";
-import { createContext, type CSSProperties, useContext } from "react";
-import type { BotLook, ConversationSummary } from "../protocol.ts";
+import {
+  createContext,
+  type CSSProperties,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  type BotLook,
+  type ConversationSummary,
+  FACE_SHAPES,
+  type FaceShape,
+  isFaceShape,
+} from "../protocol.ts";
+import type { AvatarMood } from "./avatar-mood.ts";
+import { BOT_COLOURS, coloursOf, JADE } from "./bot-colours.ts";
+import { FACE_VIEW_BOX, type FaceHandle, faceStage, sheetRow, stillFace } from "./face-motion.ts";
 import type { BotActivity } from "./session/bots-list.ts";
 
 /** Wide enough for the sidebar beside the chat: below it, the drawer slides in from the left. */
@@ -14,13 +30,6 @@ export const WIDE_LAYOUT = "(width >= 44rem)";
 /** A phone, or a window as narrow as one: the native look of MIPI-168. */
 export const PHONE_LAYOUT = "(width < 44rem)";
 
-/** MiPi's own hue, the indigo of the mock; any other bot's comes from its id, so it stays the same everywhere. */
-export const MAIN_HUE = 246;
-
-/** A bot's hue when it has no look of its own (MIPI-39). */
-export const botHue = (summary: Pick<ConversationSummary, "id" | "kind">): number =>
-  summary.kind === "main" ? MAIN_HUE : (summary.id * 97 + 20) % 360;
-
 /** What a bot is doing, in words: it works, waits on something, or sleeps until it's needed. */
 export const botStatusLabel = (activity: BotActivity | undefined): string =>
   activity === "running" ? "Working" : activity === "waiting" ? "Waiting" : "Asleep";
@@ -28,57 +37,149 @@ export const botStatusLabel = (activity: BotActivity | undefined): string =>
 /** Each bot's look in the web door (MIPI-39), by conversation id: every `BotMark` below reads it. */
 export const BotMarksContext = createContext<ReadonlyMap<number, BotLook>>(new Map());
 
-/** The look a bot has when the owner chose none: its hue, its first letter ("Mi" for MiPi), a squircle. */
-export const defaultLook = (summary: Pick<ConversationSummary, "id" | "kind">): BotLook => ({
-  shape: "squircle",
-  hue: botHue(summary),
-  text: { kind: "initial" },
-});
+/**
+ * The look a bot has when the owner chose none. MiPi is the jade Dip. Any other bot's shape and colour come from its
+ * id, so they stay the same everywhere, and are never MiPi's.
+ */
+export const defaultLook = ({ id, kind }: Pick<ConversationSummary, "id" | "kind">): BotLook =>
+  kind === "main"
+    ? { shape: "dip", hue: JADE, text: { kind: "initial" } }
+    : {
+        shape: FACE_SHAPES[1 + (id % 7)]!,
+        hue: BOT_COLOURS[1 + ((id + Math.floor(id / 7)) % 7)]!.hue,
+        text: { kind: "initial" },
+      };
 
+/** In a list or the header, large on a page of its own, or a choice in the look pickers, which shows no eyes. */
+type MarkSize = "small" | "preview" | "swatch";
+
+/** Decoration only: the name and state are always written beside it. */
 export function BotMark({
   summary,
   activity,
+  mood = "idle",
   size = "small",
   look,
 }: {
   readonly summary: ConversationSummary;
+  /** Makes a Legacy mark glow. A face shows its `mood` instead. */
   readonly activity: BotActivity | undefined;
-  readonly size?: "small" | "preview";
-  /** Draws this look instead of the bot's own: the Look editor's preview of what isn't saved yet. */
+  readonly mood?: AvatarMood;
+  readonly size?: MarkSize;
+  /** Draws this look instead of the bot's own: the pickers' preview of what isn't saved yet. */
   readonly look?: BotLook;
 }) {
   const saved = useContext(BotMarksContext).get(summary.id);
   const shown = look ?? saved ?? defaultLook(summary);
-  const state = activity === "running" ? "awake" : activity === "waiting" ? "waiting" : "asleep";
-  const ink = botInk(shown.hue);
-  const text = markContent(summary, shown);
-  const face = ["bot-mark-face", `bot-mark-face--${shown.shape}`];
-  if (text.kind === "letters" && graphemeCount(text.text) > 1) face.push("bot-mark-face--pair");
-  if (text.kind === "emoji") face.push("bot-mark-face--emoji");
+  return isFaceShape(shown.shape) ? (
+    <FaceMark shape={shown.shape} hue={shown.hue} mood={mood} size={size} />
+  ) : (
+    <LegacyMark summary={summary} look={shown} activity={activity} size={size} />
+  );
+}
+
+function FaceMark({
+  shape,
+  hue,
+  mood,
+  size,
+}: {
+  readonly shape: FaceShape;
+  readonly hue: number;
+  readonly mood: AvatarMood;
+  readonly size: MarkSize;
+}) {
+  const { ink, layers } = coloursOf(hue);
+  const root = useRef<HTMLSpanElement>(null);
+  const body = useRef<HTMLSpanElement>(null);
+  const left = useRef<SVGPathElement>(null);
+  const right = useRef<SVGPathElement>(null);
+  const face = useRef<FaceHandle | undefined>(undefined);
+  // Drawn once by React; from then on the stage moves the same elements, so React must never write them again.
+  const [first] = useState(() => stillFace(shape, mood));
+  const hasEyes = size !== "swatch";
+  useLayoutEffect(() => {
+    if (!hasEyes) return;
+    const handle = faceStage().add(
+      { root: root.current!, body: body.current!, eyes: [left.current!, right.current!] },
+      shape,
+      mood,
+    );
+    face.current = handle;
+    return () => {
+      face.current = undefined;
+      handle.remove();
+    };
+    // Its first shape and mood; the effect below brings every later one.
+  }, [hasEyes]);
+  useLayoutEffect(() => face.current?.show(shape, mood), [shape, mood]);
   return (
     <span
-      className={`bot-mark bot-mark--${size} bot-mark--${state}`}
-      style={{ "--bot-hue": shown.hue, "--bot-ink": ink } as CSSProperties}
+      ref={root}
+      className={`bot-mark bot-mark--${size} bot-mark--face`}
+      data-shape={shape}
+      data-mood={hasEyes ? mood : undefined}
       aria-hidden="true"
     >
-      <span className={face.join(" ")}>
-        {text.kind === "logo" ? (
-          <MiGlyph dot={shown.hue === MAIN_HUE ? LOGO_DOT : glyphDot(shown.hue, ink)} />
-        ) : text.kind === "none" ? null : (
-          text.text
+      <span ref={body} className="bot-face" style={{ transform: first.transform }}>
+        {layers.map(({ column, turn, opacity }, index) => (
+          <span
+            key={index}
+            className="bot-face-body"
+            style={{
+              backgroundPosition: `${((column / 7) * 100).toFixed(3)}% ${((sheetRow(shape) / 7) * 100).toFixed(3)}%`,
+              ...(turn === 0 ? {} : { filter: `hue-rotate(${turn}deg)` }),
+              ...(opacity === 1 ? {} : { opacity }),
+            }}
+          />
+        ))}
+        {!hasEyes ? null : (
+          <svg className="bot-face-eyes" viewBox={FACE_VIEW_BOX} style={{ color: ink }}>
+            <path ref={left} d={first.eyes[0]} />
+            <path ref={right} d={first.eyes[1]} />
+          </svg>
         )}
       </span>
     </span>
   );
 }
 
-/** White reads on most marks; the light yellows and greens take a dark ink of their own hue instead. */
-export const botInk = (hue: number): string =>
-  hue >= 40 && hue <= 170 ? `hsl(${hue} 90% 18%)` : "#fff";
-
-/** The logo's dot on a hue of the owner's: a light tint under white ink, a deeper shade under dark ink. */
-const glyphDot = (hue: number, ink: string): string =>
-  ink === "#fff" ? `hsl(${(hue + 22) % 360} 92% 86%)` : `hsl(${hue} 90% 30%)`;
+/** The earlier marks (MIPI-39), in the faces' colours. No moods: it glows while the bot works. */
+function LegacyMark({
+  summary,
+  look,
+  activity,
+  size,
+}: {
+  readonly summary: ConversationSummary;
+  readonly look: BotLook;
+  readonly activity: BotActivity | undefined;
+  readonly size: MarkSize;
+}) {
+  const state = activity === "running" ? "awake" : activity === "waiting" ? "waiting" : "asleep";
+  const { bubble, action, ink } = coloursOf(look.hue);
+  const text = markContent(summary, look);
+  const face = ["bot-mark-face", `bot-mark-face--${look.shape}`];
+  if (text.kind === "letters" && graphemeCount(text.text) > 1) face.push("bot-mark-face--pair");
+  if (text.kind === "emoji") face.push("bot-mark-face--emoji");
+  return (
+    <span
+      className={`bot-mark bot-mark--${size} bot-mark--${state}`}
+      style={
+        {
+          "--mark-action": action,
+          "--mark-bubble": bubble,
+          "--mark-ink": ink,
+        } as CSSProperties
+      }
+      aria-hidden="true"
+    >
+      <span className={face.join(" ")}>
+        {text.kind === "logo" ? <MiGlyph /> : text.kind === "none" ? null : text.text}
+      </span>
+    </span>
+  );
+}
 
 const LOGO_DOT = "#d4ccff";
 
@@ -126,7 +227,7 @@ const botInitial = ({ name, title }: ConversationSummary): string | null => {
  * whose squircle spans 32–480, so the view box below fills the mark edge to edge. The strokes take the mark's ink
  * (`currentColor`), so they read on a light hue too (MIPI-39).
  */
-function MiGlyph({ dot = LOGO_DOT }: { readonly dot?: string }) {
+function MiGlyph({ dot = "currentColor" }: { readonly dot?: string }) {
   return (
     <svg className="mi-glyph" viewBox="32 32 448 448" aria-hidden="true" focusable="false">
       <g
@@ -149,7 +250,7 @@ function MiGlyph({ dot = LOGO_DOT }: { readonly dot?: string }) {
 export function MiPiLogo() {
   return (
     <span className="mipi-logo" aria-hidden="true">
-      <MiGlyph />
+      <MiGlyph dot={LOGO_DOT} />
     </span>
   );
 }

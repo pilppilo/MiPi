@@ -6,6 +6,7 @@
  */
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import type { ConversationSummary } from "../protocol.ts";
+import { resolveAvatarMood } from "./avatar-mood.ts";
 import { BotMark, CloseIcon, PHONE_LAYOUT } from "./marks.tsx";
 import { createPortal } from "react-dom";
 import { useModalLayer } from "./modal-layer.ts";
@@ -33,6 +34,8 @@ interface QuickSwitcherProps {
   readonly activity: ReadonlyMap<number, BotActivity>;
   readonly unread: ReadonlySet<number>;
   readonly needsApproval: ReadonlySet<number>;
+  /** MiPi is paused: a bot with nothing else to show sleeps. */
+  readonly paused: boolean;
   readonly onPick: (conversationId: number) => void;
   readonly onClose: () => void;
   /** Message search (MIPI-132): only when the agent advertises `history.search`. */
@@ -56,6 +59,7 @@ export function QuickSwitcher({
   activity,
   unread,
   needsApproval,
+  paused,
   onPick,
   onClose,
   messages,
@@ -260,6 +264,7 @@ export function QuickSwitcher({
                         activity={activity.get(item.id)}
                         unread={unread.has(item.id)}
                         approval={needsApproval.has(item.id)}
+                        paused={paused}
                       />
                     ) : item.kind === "search" ? (
                       <SearchRow query={item.query} busy={item.busy} />
@@ -358,17 +363,29 @@ function SwitcherRow({
   activity,
   unread,
   approval,
+  paused,
 }: {
   readonly item: ConversationItem;
   readonly activity: BotActivity | undefined;
   readonly unread: boolean;
   readonly approval: boolean;
+  readonly paused: boolean;
 }) {
   const { summary } = item;
   return (
     <>
       {summary.kind === "main" || summary.kind === "bot" ? (
-        <BotMark summary={summary} activity={activity} />
+        <BotMark
+          summary={summary}
+          activity={activity}
+          mood={resolveAvatarMood({
+            approval,
+            activity,
+            unread,
+            paused,
+            archived: item.archived,
+          })}
+        />
       ) : (
         <span className="switcher-mark-space" aria-hidden="true" />
       )}

@@ -25,6 +25,9 @@ interface ComposerProps {
   /** The open conversation is archived: nothing can be sent. */
   readonly readOnly: boolean;
   readonly promptRef: Ref<HTMLTextAreaElement>;
+  /** The owner is in the message box. Kept by the chat, whose header shows the bot listening (MIPI-225). */
+  readonly typingHere: boolean;
+  readonly onTypingHere: (typingHere: boolean) => void;
 }
 
 const TYPING_IDLE_MS = 1_500;
@@ -44,13 +47,19 @@ const typingLabel = (usernames: readonly string[]): string => {
  * On a phone (MIPI-168) it is one line at rest, and opens while it is typed in or holds something. Its model and
  * thinking are one pill, which opens a sheet.
  */
-export function Composer({ session, name, readOnly, promptRef }: ComposerProps) {
+export function Composer({
+  session,
+  name,
+  readOnly,
+  promptRef,
+  typingHere,
+  onTypingHere: setTypingHere,
+}: ComposerProps) {
   const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const typingConversationRef = useRef<number | undefined>(undefined);
   const { activeConversation, activeConversationId, options } = session;
   const touch = useMedia(TOUCH_INPUT);
   const phone = useMedia(PHONE_LAYOUT);
-  const [typingHere, setTypingHere] = useState(false);
   const [choosingFor, setChoosingFor] = useState<number>();
   const formRef = useRef<HTMLFormElement>(null);
   /** The box had focus as the sheet opened, and gets it back: it must be open then, or the pill can't take it. */

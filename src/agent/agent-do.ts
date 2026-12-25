@@ -3292,9 +3292,15 @@ export class MipiAgent extends DurableObject<Env> {
             },
             this.#composition!.profiles,
           );
+          // Its look in the web door goes in the same commit (MIPI-225): no bot without the look the owner picked.
+          if (command.look !== undefined) await setBotMark(tx, id, command.look);
           doc.receipt = { command: command.type, conversationId: id, name: command.name };
           return id;
         }, BACKGROUND_CONTEXT);
+        // The look first, so no tab draws the new bot with its default one for a moment.
+        if (command.look !== undefined) {
+          this.#broadcast({ type: "bot.marks", marks: await readBotMarks(this.#harness) });
+        }
         await this.#watchConversation(socket, conversationId);
         await this.#broadcastSessionSnapshot();
         this.#send(socket, {

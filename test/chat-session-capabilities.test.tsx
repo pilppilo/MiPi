@@ -3,7 +3,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatSession } from "../src/client/ChatSession.tsx";
 import type { PiSession } from "../src/client/usePiSession.ts";
-import { BOT_MARKS_CAPABILITY, CORE_CAPABILITIES } from "../src/protocol.ts";
+import {
+  BOT_AVATARS_CAPABILITY,
+  BOT_MARKS_CAPABILITY,
+  CORE_CAPABILITIES,
+} from "../src/protocol.ts";
 
 /**
  * COD-246: the web door shows an optional panel only when the agent advertises its capability. Chat itself (the bots
@@ -170,8 +174,8 @@ describe("capability-gated panels (COD-246)", () => {
     });
   }
 
-  it("offers the bot panel's Look tab only when the agent keeps looks, opening on Details (MIPI-39)", () => {
-    const html = render([...CORE_CAPABILITIES, BOT_MARKS_CAPABILITY]);
+  it("offers the bot panel's Look tab only when the agent takes the faces, opening on Details (MIPI-39, MIPI-225)", () => {
+    const html = render([...CORE_CAPABILITIES, BOT_MARKS_CAPABILITY, BOT_AVATARS_CAPABILITY]);
     expect(html).toMatch(/role="tablist" aria-label="Bot panel"/);
     expect(html).toMatch(
       /role="tab" aria-selected="true" aria-controls="bot-profile-details">Details</,
@@ -182,8 +186,10 @@ describe("capability-gated panels (COD-246)", () => {
     expect(html).toMatch(/id="bot-profile-details" role="tabpanel"/);
     expect(html).not.toContain('class="look-editor"');
 
-    const older = render(CORE_CAPABILITIES);
+    // An agent with the earlier marks alone would refuse a face: the marks still draw, with no way to pick one.
+    const older = render([...CORE_CAPABILITIES, BOT_MARKS_CAPABILITY]);
     expect(older).not.toContain('role="tablist"');
+    expect(older).toContain("bot-mark--face");
     expect(older).toMatch(/class="bot-profile-details" id="bot-profile-details">/);
   });
 

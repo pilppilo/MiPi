@@ -121,7 +121,7 @@ describe("the spaces drawer on the page (COD-244)", () => {
     // The drawer holds the bots, each with its mark, and Settings at its foot.
     expect(html).toMatch(/<aside[^>]*id="spaces-drawer"[^>]*tabindex="-1"/);
     expect(html).toMatch(
-      /class="bot-mark bot-mark--small bot-mark--asleep"[^>]*style="--bot-hue:246;--bot-ink:#fff"[^>]*><span class="bot-mark-face bot-mark-face--squircle"><svg class="mi-glyph"/,
+      /class="bot-mark bot-mark--small bot-mark--face" data-shape="dip" data-mood="idle" aria-hidden="true"/,
     );
     expect(html).toMatch(
       /class="drawer-footer">.*Settings<\/button>.*Connected<\/p><\/div><\/aside>/,

@@ -1,82 +1,28 @@
 /**
- * The Look tab of a bot's panel (MIPI-39, redrawn on MIPI-130): the owner picks the shape, letters and hue of the bot's
- * mark in the web door. The mark at the top follows every change at once. A pick saves at once, the hue when the
- * slider is let go and the letters on Enter or leaving the field, so a drag or typing never sends a command per step.
- * Reset drops the bot's look, so it goes back to the default (MiPi's logo too). There is no Save.
+ * A bot's Appearance (MIPI-39, redrawn on MIPI-225): the owner picks the style of its mark in the web door, Face or
+ * Legacy, then the shape, the letters a Legacy mark carries, and the colour. The mark at the top follows every change at
+ * once. A pick saves at once, the hue when the slider is let go and the letters on Enter or leaving the field, so a drag
+ * or typing never sends a command per step. Reset drops the bot's look, so it goes back to the default. There is no Save.
  */
-import { type CSSProperties, type KeyboardEvent, useContext, useId, useRef, useState } from "react";
-import { ChoiceRow } from "./settings-ui.tsx";
+import { type KeyboardEvent, useContext, useId, useRef, useState } from "react";
+import { Segmented } from "./settings-ui.tsx";
 import {
-  BOT_MARK_SHAPES,
   type BotLook,
   type BotMarkShape,
   type BotMarkText,
   botMarkText,
   type ConversationSummary,
+  FACE_SHAPES,
+  isFaceShape,
+  LEGACY_SHAPES,
 } from "../protocol.ts";
-import { BotMark, BotMarksContext, defaultLook, MAIN_HUE } from "./marks.tsx";
+import { ColourPicker, ShapePicker } from "./LookPicker.tsx";
+import { BotMark, BotMarksContext, defaultLook } from "./marks.tsx";
 import { LookSync, sameLook, sameText } from "./look-sync.ts";
 
-const SHAPE_NAMES: Readonly<Record<BotMarkShape, string>> = {
-  squircle: "Squircle",
-  circle: "Circle",
-  rounded: "Rounded",
-  hexagon: "Hexagon",
-};
+type Style = "face" | "legacy";
 
-/** Five quick hues around the wheel, MiPi's indigo first; the slider takes any other. */
-const SWATCHES = [MAIN_HUE, 340, 28, 117, 190] as const;
-
-/** The Letters choice: the default, two letters from the name, none, or the owner's own. */
-type LettersChoice = "initial" | "initials" | "none" | "own";
-
-const lettersChoice = (text: BotMarkText, initials: string | undefined): LettersChoice => {
-  switch (text.kind) {
-    case "initial":
-      return "initial";
-    case "none":
-      return "none";
-    case "letters":
-      return text.text === initials ? "initials" : "own";
-    case "emoji":
-      return "own";
-    default: {
-      const _: never = text;
-      return _;
-    }
-  }
-};
-
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-const firstOf = (text: string): string =>
-  graphemes.segment(text)[Symbol.iterator]().next().value?.segment ?? "";
-
-/**
- * Two letters for a name: the first of its first two words, its two capitals ("MiPi" → "MP"), or its first two. Only
- * what `botMarkText` takes as letters: a name that starts with an emoji or an invisible character, or whose letter
- * grows when capitalised ("ß" → "SS"), offers no initials chip rather than one the agent would refuse.
- */
-export function nameInitials(name: string): string | undefined {
-  const candidate = initialsOf(name);
-  if (candidate === undefined) return undefined;
-  const text = botMarkText(candidate);
-  return typeof text !== "string" && text.kind === "letters" && text.text === candidate
-    ? candidate
-    : undefined;
-}
-
-function initialsOf(name: string): string | undefined {
-  const words = name
-    .trim()
-    .split(/\s+/u)
-    .filter((word) => word.length > 0);
-  if (words.length >= 2) return (firstOf(words[0]!) + firstOf(words[1]!)).toLocaleUpperCase();
-  const capitals = [...(words[0] ?? "").matchAll(/\p{Lu}/gu)].map(([capital]) => capital);
-  if (capitals.length >= 2) return capitals.slice(0, 2).join("");
-  const characters = [...graphemes.segment(words[0] ?? "")].map(({ segment }) => segment);
-  if (characters.length < 2) return undefined;
-  return characters[0]!.toLocaleUpperCase() + characters[1]!;
-}
+const styleOf = (shape: BotMarkShape): Style => (isFaceShape(shape) ? "face" : "legacy");
 
 export function LookEditor({
   summary,
@@ -96,8 +42,6 @@ export function LookEditor({
   const [draft, setDraft] = useState<BotLook>(saved ?? fallback);
   const [typed, setTyped] = useState<string>(textField(saved?.text));
   const [refusal, setRefusal] = useState<string | undefined>();
-  const fieldId = useId();
-  const hueId = useId();
   const hintId = useId();
 
   // What was sent and not echoed yet: judged against that, not against `saved`, which lags a round trip behind.
@@ -134,13 +78,9 @@ export function LookEditor({
     save({ ...draft, text });
   };
 
-  // "Two letters or an emoji…" picked: its field shows, even before anything is typed in it.
-  const [ownOpen, setOwnOpen] = useState(false);
-
   const commitTyped = (): void => {
     if (typed.trim().length === 0) {
-      // Emptied: back to the first letter, and the choice says so instead of "Two letters or an emoji…".
-      setOwnOpen(false);
+      // Emptied: back to the first letter.
       if (draft.text.kind === "letters" || draft.text.kind === "emoji")
         pickText({ kind: "initial" });
       return;
@@ -163,8 +103,17 @@ export function LookEditor({
   /** The slider's value, saved once it is let go, moved with keys, cancelled mid-touch or left: never twice. */
   const commitHue = (): void => send(draft);
 
+  const style = styleOf(draft.shape);
+  // The shape says the style, so the other style's shape isn't stored: this remembers it while the editor is open.
+  const lastShape = useRef<Record<Style, BotMarkShape>>({
+    face: isFaceShape(fallback.shape) ? fallback.shape : "dip",
+    legacy: "squircle",
+  });
+  lastShape.current[style] = draft.shape;
+
   const shuffle = (): void => {
-    const shape = BOT_MARK_SHAPES[Math.floor(random() * BOT_MARK_SHAPES.length)]!;
+    const shapes: readonly BotMarkShape[] = style === "face" ? FACE_SHAPES : LEGACY_SHAPES;
+    const shape = shapes[Math.floor(random() * shapes.length)]!;
     save({ ...draft, shape, hue: Math.floor(random() * 360) });
   };
 
@@ -175,21 +124,13 @@ export function LookEditor({
     send(null);
   };
 
-  const initials = nameInitials(summary.name ?? summary.title ?? "");
-  const name = summary.name ?? summary.title ?? "This bot";
-  const letters = ownOpen ? "own" : lettersChoice(draft.text, initials);
   const unchanged = sync.current.held === null && sameLook(draft, fallback);
+  const own = draft.text.kind === "letters" || draft.text.kind === "emoji";
 
   return (
     <section className="look-editor" aria-label="Look">
       <header className="look-top">
-        <span className="look-preview" style={{ "--bot-hue": draft.hue } as CSSProperties}>
-          <BotMark summary={summary} activity="running" size="preview" look={draft} />
-        </span>
-        <span className="look-title">
-          <strong>{name}</strong>
-          <span>How {name} looks everywhere</span>
-        </span>
+        <BotMark summary={summary} activity={undefined} size="preview" look={draft} />
         <button
           className="look-shuffle"
           type="button"
@@ -202,127 +143,80 @@ export function LookEditor({
         </button>
       </header>
 
-      <div className="ui-group look-group" role="group" aria-label="Look">
-        <div className="ui-row ui-row--plain look-row">
-          <span className="ui-row-title">Shape</span>
-          <span className="look-shapes" role="group" aria-label="Shape">
-            {BOT_MARK_SHAPES.map((shape) => (
-              <button
-                key={shape}
-                type="button"
-                aria-pressed={draft.shape === shape}
-                aria-label={SHAPE_NAMES[shape]}
-                title={SHAPE_NAMES[shape]}
-                onClick={() => save({ ...draft, shape })}
-                disabled={disabled}
-              >
-                <BotMark
-                  summary={summary}
-                  activity="waiting"
-                  look={{ ...draft, shape, text: { kind: "none" } }}
-                />
-              </button>
-            ))}
-          </span>
-        </div>
+      <Segmented
+        label="Style"
+        options={[
+          { id: "face", label: "Face" },
+          { id: "legacy", label: "Legacy" },
+        ]}
+        value={style}
+        disabled={disabled}
+        // Its colour stays, and so do its letters: a face doesn't show them, and Legacy has them back.
+        onChange={(next) => save({ ...draft, shape: lastShape.current[next] })}
+      />
 
-        <ChoiceRow
-          title="Letters"
-          className="look-row"
-          value={letters}
-          disabled={disabled}
-          onChange={(choiceValue) => {
-            const next = choiceValue as LettersChoice;
-            setOwnOpen(next === "own");
-            if (next === "initial") pickText({ kind: "initial" });
-            else if (next === "none") pickText({ kind: "none" });
-            else if (next === "initials" && initials !== undefined)
-              pickText({ kind: "letters", text: initials });
-          }}
-          options={[
-            { value: "initial", label: summary.kind === "main" ? "Mi logo" : "First letter" },
-            ...(initials === undefined ? [] : [{ value: "initials", label: initials }]),
-            { value: "none", label: "None" },
-            { value: "own", label: "Two letters or an emoji…" },
-          ]}
-        />
-        {letters !== "own" ? null : (
-          <label className="ui-row ui-row--plain ui-field look-row" htmlFor={fieldId}>
-            <span className="ui-key">Your own</span>
-            <input
-              id={fieldId}
-              value={typed}
-              placeholder="Two letters or an emoji"
-              aria-label="Your own letters or emoji"
-              autoComplete="off"
-              spellCheck={false}
-              aria-invalid={refusal !== undefined}
-              aria-describedby={refusal === undefined ? undefined : hintId}
-              onChange={(event) => {
-                setTyped(event.currentTarget.value);
-                setRefusal(undefined);
-              }}
-              onKeyDown={onFieldKey}
-              onBlur={commitTyped}
-              disabled={disabled}
-            />
-          </label>
-        )}
+      <ShapePicker
+        summary={summary}
+        shapes={style === "face" ? FACE_SHAPES : LEGACY_SHAPES}
+        look={draft}
+        disabled={disabled}
+        onPick={(shape) => save({ ...draft, shape })}
+      />
 
-        <div className="ui-row ui-row--plain look-row look-colour">
-          <span className="look-colour-head">
-            <span className="ui-row-title">Colour</span>
-            <span className="look-swatches" role="group" aria-label="Quick colours">
-              {SWATCHES.map((hue) => (
-                <button
-                  key={hue}
-                  type="button"
-                  aria-label={`Hue ${hue}`}
-                  aria-pressed={draft.hue === hue}
-                  style={{ "--bot-hue": hue } as CSSProperties}
-                  onClick={() => save({ ...draft, hue })}
-                  disabled={disabled}
-                />
-              ))}
-            </span>
-          </span>
-          <label className="visually-hidden" htmlFor={hueId}>
-            Colour
-          </label>
+      {style === "face" ? null : (
+        <div className="look-letters" role="group" aria-label="Letters">
+          <button
+            type="button"
+            aria-pressed={draft.text.kind === "initial"}
+            onClick={() => pickText({ kind: "initial" })}
+            disabled={disabled}
+          >
+            {summary.kind === "main" ? "Mi logo" : "First letter"}
+          </button>
+          <button
+            type="button"
+            aria-pressed={draft.text.kind === "none"}
+            onClick={() => pickText({ kind: "none" })}
+            disabled={disabled}
+          >
+            None
+          </button>
           <input
-            id={hueId}
-            className="look-hue-slider"
-            type="range"
-            min={0}
-            max={359}
-            step={1}
-            value={draft.hue}
-            style={{ "--bot-hue": draft.hue } as CSSProperties}
-            onChange={(event) => setDraft({ ...draft, hue: Number(event.currentTarget.value) })}
-            onPointerUp={commitHue}
-            onPointerCancel={commitHue}
-            onKeyUp={commitHue}
-            onBlur={commitHue}
+            className={own ? "is-picked" : undefined}
+            value={typed}
+            placeholder="Your own"
+            aria-label="Your own: two letters or an emoji"
+            autoComplete="off"
+            spellCheck={false}
+            aria-invalid={refusal !== undefined}
+            aria-describedby={refusal === undefined ? undefined : hintId}
+            onChange={(event) => {
+              setTyped(event.currentTarget.value);
+              setRefusal(undefined);
+            }}
+            onKeyDown={onFieldKey}
+            onBlur={commitTyped}
             disabled={disabled}
           />
         </div>
-      </div>
+      )}
       {refusal === undefined ? null : (
         <p className="look-refusal" id={hintId} role="alert">
           {refusal}
         </p>
       )}
+
+      <ColourPicker
+        hue={draft.hue}
+        disabled={disabled}
+        onPick={(hue) => save({ ...draft, hue })}
+        onSlide={(hue) => setDraft({ ...draft, hue })}
+        onSlid={commitHue}
+      />
+
       <footer className="look-foot">
         <span>Each pick saves at once.</span>
-        <button
-          className="ui-link"
-          type="button"
-          onClick={() => {
-            setOwnOpen(false);
-            reset();
-          }}
-          disabled={disabled || unchanged}
-        >
+        <button className="ui-link" type="button" onClick={reset} disabled={disabled || unchanged}>
           Reset to default
         </button>
       </footer>

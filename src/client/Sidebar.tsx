@@ -2,6 +2,7 @@ import { type MouseEvent, type Ref, useEffect, useLayoutEffect, useRef, useState
 import type { ApprovalSummary, ConversationSummary } from "../protocol.ts";
 import { NameForm } from "./NameForm.tsx";
 import { HoldAlerts } from "./HoldAlerts.tsx";
+import { resolveAvatarMood } from "./avatar-mood.ts";
 import {
   BotMark,
   MiPiLogo,
@@ -178,7 +179,17 @@ export function Sidebar({
         onClick={(event) => onFollowLink(event, summary.id)}
       >
         {summary.kind === "main" || summary.kind === "bot" ? (
-          <BotMark summary={summary} activity={activity.get(summary.id)} />
+          <BotMark
+            summary={summary}
+            activity={activity.get(summary.id)}
+            mood={resolveAvatarMood({
+              approval: needsApproval.has(summary.id),
+              activity: activity.get(summary.id),
+              unread: unread.has(summary.id),
+              paused: session.holds?.held === "paused",
+              archived: summary.archivedAt !== undefined,
+            })}
+          />
         ) : null}
         <span className="bot-name">{conversationLabel(summary)}</span>
         {here || (session.drafts.get(summary.id) ?? "").trim().length === 0 ? null : (

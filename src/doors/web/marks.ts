@@ -7,11 +7,20 @@ import { BACKGROUND_CONTEXT } from "../../agent/pi/context.ts";
 import type { ConversationId, Harness, Tx } from "../../agent/pi/durable.ts";
 import { ConversationMeta } from "../../agent/conversations.ts";
 import { archivedRefusal } from "../../agent/archive.ts";
-import { BOT_MARKS_CAPABILITY, type BotLook, type BotMark, parseBotLook } from "../../protocol.ts";
+import {
+  BOT_AVATARS_CAPABILITY,
+  BOT_MARKS_CAPABILITY,
+  type BotLook,
+  type BotMark,
+  parseBotLook,
+} from "../../protocol.ts";
 import { type StoredLook, WebMarks } from "./state.ts";
 
 /** What the web door adds to the session's capabilities. */
-export const WEB_DOOR_CAPABILITIES: readonly string[] = [BOT_MARKS_CAPABILITY];
+export const WEB_DOOR_CAPABILITIES: readonly string[] = [
+  BOT_MARKS_CAPABILITY,
+  BOT_AVATARS_CAPABILITY,
+];
 
 export const NOT_A_BOT_MARK = "Only a bot has a look of its own: a cobot or a chat has none.";
 

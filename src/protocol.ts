@@ -961,14 +961,41 @@ export const capabilityList = (ids: Iterable<string>): readonly string[] =>
 
 /**
  * The web door's look for a bot's mark: how the web draws it, not part of the bot. The web door keeps it (its own
- * document, `src/doors/web/`), so every device shows the same look; a bot with none keeps the default (its hue from its
- * id, its first letter, a squircle). Only a main bot or a purpose bot has one; a cobot or side chat never shows a mark
+ * document, `src/doors/web/`), so every device shows the same look; a bot with none keeps the default (a face whose
+ * shape and colour come from its id). Only a main bot or a purpose bot has one; a cobot or side chat never shows a mark
  * of its own.
  */
 export const BOT_MARKS_CAPABILITY = "bot.marks";
 
-export const BOT_MARK_SHAPES = ["squircle", "circle", "rounded", "hexagon"] as const;
+/**
+ * MIPI-225: the agent takes the face shapes, and a look with `bot.create`. An older one has `bot.marks` alone and would
+ * refuse them, so the client then draws the faces but offers no way to pick one.
+ */
+export const BOT_AVATARS_CAPABILITY = "bot.avatars";
+
+/** The faces (MIPI-225), in the row order of `src/client/avatars.webp`. */
+export const FACE_SHAPES = [
+  "dip",
+  "dome",
+  "peak",
+  "slope",
+  "crown",
+  "tabs",
+  "crest",
+  "flat",
+] as const;
+export type FaceShape = (typeof FACE_SHAPES)[number];
+
+/** The Legacy marks, with their letters or emoji. */
+export const LEGACY_SHAPES = ["squircle", "circle", "rounded", "hexagon"] as const;
+export type LegacyShape = (typeof LEGACY_SHAPES)[number];
+
+/** The shape says the style, Face or Legacy: nothing else is stored for it. */
+export const BOT_MARK_SHAPES = [...FACE_SHAPES, ...LEGACY_SHAPES] as const;
 export type BotMarkShape = (typeof BOT_MARK_SHAPES)[number];
+
+export const isFaceShape = (shape: BotMarkShape): shape is FaceShape =>
+  (FACE_SHAPES as readonly string[]).includes(shape);
 
 /** What a mark carries: the bot's first letter ("Mi" for MiPi), up to two letters of the owner's, one emoji, or nothing. */
 export type BotMarkText =
@@ -979,8 +1006,9 @@ export type BotMarkText =
 
 export interface BotLook {
   readonly shape: BotMarkShape;
-  /** 0 to 359: saturation, lightness and the ink follow from it, so a mark reads in light and dark. */
+  /** 0 to 359: the mark's colours all follow from it (`src/client/bot-colours.ts`). */
   readonly hue: number;
+  /** What a Legacy mark carries. A face shows none, but keeps it for a switch back to Legacy. */
   readonly text: BotMarkText;
 }
 
@@ -1165,6 +1193,8 @@ export type ClientCommand =
       readonly name: string;
       readonly purpose: string;
       readonly profile: string;
+      /** Its look in the web door (MIPI-225), saved with it. Only with `bot.avatars`; left out, the default. */
+      readonly look?: BotLook;
     }
   | {
       /**
@@ -2362,6 +2392,15 @@ const parseCapChange = (value: unknown): NonNullable<DailyCapsChange["dailySpend
   }
 };
 
+/** A look in a command: one that doesn't read is a bad frame. */
+const commandLook = (value: unknown): BotLook => {
+  try {
+    return parseBotLook(value);
+  } catch (error) {
+    throw new InvalidClientCommand(error instanceof Error ? error.message : "look is invalid");
+  }
+};
+
 const commandTypes = new Set<ClientCommandType>([
   "conversation.open",
   "conversation.entries",
@@ -3014,6 +3053,7 @@ export function parseClientCommand(message: string): ClientCommand {
         name: botText(value.name, "name", MAX_BOT_NAME_CHARACTERS),
         purpose: botText(value.purpose, "purpose", MAX_BOT_PURPOSE_CHARACTERS),
         profile,
+        ...(value.look === undefined ? {} : { look: commandLook(value.look) }),
       };
     }
     case "chat.create":
@@ -3043,24 +3083,13 @@ export function parseClientCommand(message: string): ClientCommand {
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
       };
-    case "bot.mark": {
-      let look: BotLook | null = null;
-      if (value.look !== null) {
-        try {
-          look = parseBotLook(value.look);
-        } catch (error) {
-          throw new InvalidClientCommand(
-            error instanceof Error ? error.message : "look is invalid",
-          );
-        }
-      }
+    case "bot.mark":
       return {
         type: value.type,
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
-        look,
+        look: value.look === null ? null : commandLook(value.look),
       };
-    }
     case "conversation.fork":
       return {
         type: value.type,

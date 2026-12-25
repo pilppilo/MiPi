@@ -8,7 +8,7 @@ import { MAX_FILES, MAX_UPLOAD, decodedLength, type Attachment } from "../../lib
 import {
   applyImmutable,
   BACKGROUND_CONTEXT,
-  BOT_MARKS_CAPABILITY,
+  BOT_AVATARS_CAPABILITY,
   ConversationTranscript,
   DEFAULT_DIAG_TAIL,
   MAX_ENTRY_PAGE,
@@ -1310,6 +1310,7 @@ export class SessionClient {
       readonly name: string;
       readonly purpose: string;
       readonly profile: string;
+      readonly look?: BotLook;
     },
     onRefusal?: CreationRefusal,
   ): Promise<boolean> =>
@@ -1339,7 +1340,7 @@ export class SessionClient {
    * `bot.marks` brings every tab the result, and a refusal shows on the session's error line.
    */
   readonly setBotMark = (conversationId: number, look: BotLook | null): void => {
-    if (!this.#capabilities.has(BOT_MARKS_CAPABILITY)) return;
+    if (!this.#capabilities.has(BOT_AVATARS_CAPABILITY)) return;
     this.#send({ type: "bot.mark", requestId: this.#platform.randomId(), conversationId, look });
   };
 

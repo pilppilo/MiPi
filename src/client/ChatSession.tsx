@@ -7,7 +7,11 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { type ConversationSummary, mainConversationId } from "../protocol.ts";
+import {
+  BOT_AVATARS_CAPABILITY,
+  type ConversationSummary,
+  mainConversationId,
+} from "../protocol.ts";
 import { ActivityPanel } from "./ActivityPanel.tsx";
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import { ChatHeader } from "./ChatHeader.tsx";
@@ -18,7 +22,7 @@ import { BotMarksContext, CloseIcon, PHONE_LAYOUT, WIDE_LAYOUT } from "./marks.t
 import { escapeTarget, togglesSwitcher } from "./keys.ts";
 import { modelOptions } from "./models-settings.ts";
 import { conversationLabel } from "./names.ts";
-import { NewBotForm } from "./NewBotForm.tsx";
+import { NewBotForm, nextLook } from "./NewBotForm.tsx";
 import { QuickSwitcher } from "./QuickSwitcher.tsx";
 import { webPlatform } from "./platform/web.ts";
 import {
@@ -127,6 +131,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   usePhoneViewport(phone);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [showSystem, setShowSystem] = useState(false);
+  const [typingHere, setTypingHere] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newBotOpen, setNewBotOpen] = useState(false);
   const newBotPending = useRef(false);
@@ -304,6 +309,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       ? browserActivity(activeConversation.tools)
       : undefined;
   const isConnected = session.status === "connected";
+  const paused = session.holds?.held === "paused";
   // An archived conversation opens read-only (COD-201): the agent refuses its messages too.
   const readOnly = activeSummary?.archivedAt !== undefined;
 
@@ -857,6 +863,14 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             session={session}
             activeSummary={activeSummary}
             activity={activity}
+            approvalHere={
+              activeConversationId !== undefined && needsApproval.has(activeConversationId)
+            }
+            typing={
+              typingHere &&
+              activeConversationId !== undefined &&
+              (session.drafts.get(activeConversationId) ?? "").trim().length > 0
+            }
             approvalElsewhere={approvalsElsewhere.length > 0}
             drawerOpen={drawer.open}
             space={space}
@@ -888,6 +902,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                 unread={unread}
                 approvals={approvals}
                 needsApproval={needsApproval}
+                paused={paused}
                 canDecideApproval={isConnected && !readOnly}
                 onDecideApproval={session.decideApproval}
                 onOpenBot={openInWorkbench}
@@ -978,6 +993,8 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             readOnly={readOnly}
             name={activeSummary === undefined ? undefined : conversationLabel(activeSummary)}
             promptRef={promptRef}
+            typingHere={typingHere}
+            onTypingHere={setTypingHere}
           />
         </main>
 
@@ -1023,6 +1040,12 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
               ({ id }) => id,
             )}
             options={session.options}
+            // An agent that can't keep a look with a new bot offers none (MIPI-225).
+            firstLook={
+              session.capabilities.has(BOT_AVATARS_CAPABILITY)
+                ? nextLook(session.conversations)
+                : undefined
+            }
             disabled={!isConnected}
             onCreate={async (bot, onRefusal) => {
               newBotPending.current = true;
@@ -1049,6 +1072,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
           activity={activity}
           unread={unread}
           needsApproval={needsApproval}
+          paused={paused}
           onPick={pickFromSwitcher}
           onClose={closeSwitcher}
           {...(session.capabilities.has("history.search")

@@ -1,12 +1,12 @@
 /** The message box, its model pill and the sheet it opens, on a phone (MIPI-168). */
 import { act, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Composer } from "../src/client/Composer.tsx";
 import { PHONE_LAYOUT } from "../src/client/marks.tsx";
 import { Sheet } from "../src/client/Sheet.tsx";
 import type { MutationResult } from "../src/client/session/session-client.ts";
 import type { PiSession } from "../src/client/usePiSession.ts";
 import type { ModelOptions, QueuedInput } from "../src/protocol.ts";
+import { ChatComposer } from "./helpers/composer.tsx";
 import { cleanup, click, mount, press } from "./helpers/dom.tsx";
 import { modelOptionsFixture } from "./helpers/model-options.ts";
 
@@ -87,7 +87,7 @@ function composer({
     configureConversation: configure,
     clearError,
   } as unknown as PiSession;
-  return <Composer session={session} name="Scout" readOnly={readOnly} promptRef={null} />;
+  return <ChatComposer session={session} name="Scout" readOnly={readOnly} promptRef={null} />;
 }
 
 /** Mounts into the app's own root, which a sheet makes inert. */

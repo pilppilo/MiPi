@@ -1232,6 +1232,7 @@ describe("Pi seam contract", () => {
       expect(snapshot.session.capabilities).toEqual([
         "activity",
         "approvals",
+        "bot.avatars",
         "bot.marks",
         "bot.personality",
         "bot.toolGroups",
