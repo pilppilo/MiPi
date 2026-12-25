@@ -68,5 +68,6 @@ A chat takes its bot's colour, in place of the violet accent.
 
 - Draw with one frame loop for the whole screen, never one per avatar, and only for avatars in view.
 - `run` in `face.js` clamps a negative first time step. Keep that: without it "Working" could look up a glance that doesn't exist, and the eyes vanish for good.
+- **One avatar in an open chat:** the small one in the header, with a body 32px wide. None beside messages, in the working line, on another bot's status line (a dot in that bot's colour, its name and what it's doing) or on an approval card. The owner found more than one bloated.
 - An avatar's box is square; the body fills the middle 70% of its width. In a list, size the body to 34 to 36px wide so it lines up with the text.
 - The CSP allows these files as they are (`img-src 'self'`). Serve the sheet from MiPi's own origin.
