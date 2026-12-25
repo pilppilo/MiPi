@@ -25,7 +25,7 @@ import {
   switcherItems,
   switcherSections,
 } from "./session/switcher.ts";
-import { BotStatus } from "./Sidebar.tsx";
+import { BotDots } from "./Sidebar.tsx";
 import { TOUCH_INPUT, useMedia } from "./useMedia.ts";
 
 interface QuickSwitcherProps {
@@ -392,7 +392,7 @@ function SwitcherRow({
       <span className="bot-name">{item.label}</span>
       {item.bot === undefined ? null : <span className="bot-note">{item.bot}</span>}
       {item.archived ? <span className="switcher-tag">Archived</span> : null}
-      <BotStatus activity={activity} unread={unread} approval={approval} />
+      <BotDots activity={activity} unread={unread} approval={approval} />
     </>
   );
 }

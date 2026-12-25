@@ -217,11 +217,10 @@ describe("native phone layers", () => {
         hasActivity
         activityCount={2}
         onActivity={vi.fn()}
-        onOpenComputers={vi.fn()}
         onClose={vi.fn()}
       />,
     );
-    expect(document.body.textContent).toContain("What it can do");
+    expect(document.body.textContent).toContain("It can use");
     expect(document.body.textContent).toContain("Find things");
     expect(button("Appearance")).toBeDefined();
     expect(button("Personality")).toBeDefined();
@@ -251,7 +250,6 @@ describe("native phone layers", () => {
         hasActivity={false}
         activityCount={0}
         onActivity={vi.fn()}
-        onOpenComputers={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -284,7 +282,6 @@ describe("native phone layers", () => {
         hasActivity={false}
         activityCount={0}
         onActivity={vi.fn()}
-        onOpenComputers={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -328,7 +325,6 @@ describe("native phone layers", () => {
         onShowSystem={vi.fn()}
         onToggleActivity={vi.fn()}
         onPickSpace={vi.fn()}
-        onOpenComputers={vi.fn()}
       />
     );
     const ui = rootMount(header(session(), bot));
@@ -337,18 +333,7 @@ describe("native phone layers", () => {
     expect(button("Bots and settings, approval waiting")).toBeDefined();
     expect(ui.host.querySelector("details.bot-profile")).toBeNull();
     ui.rerender(header(session(), bot, new Map([[2, "running"]])));
-    // Only what the owner must know is a word on screen; a screen reader hears the rest (MIPI-228).
-    const word = () => ui.host.querySelector(".conversation-state")?.textContent;
-    expect(word()).toBe("Paused");
-    const awake = { holds: undefined };
-    ui.rerender(header(session(awake), bot, new Map([[2, "running"]])));
-    expect(word()).toBeUndefined();
-    expect(ui.host.querySelector('.title-pill [role="status"]')?.textContent).toBe("Working");
-    ui.rerender(header(session(awake), bot, new Map(), { approvalHere: true }));
-    expect(word()).toBe("Needs you");
-    ui.rerender(header(session({ ...awake, status: "connecting" }), bot));
-    expect(word()).toBe("Connecting");
-    ui.rerender(header(session(), bot, new Map([[2, "running"]])));
+    expect(ui.host.querySelector(".conversation-state")?.textContent).toBe("Working");
     // The face says the same, and what only the open chat knows (MIPI-225).
     const mood = () => ui.host.querySelector(".title-pill .bot-mark")?.getAttribute("data-mood");
     expect(mood()).toBe("working");
@@ -576,7 +561,6 @@ describe("native phone layers", () => {
         hasActivity={false}
         activityCount={0}
         onActivity={vi.fn()}
-        onOpenComputers={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -847,7 +831,6 @@ describe("native phone layers", () => {
         hasActivity={false}
         activityCount={0}
         onActivity={vi.fn()}
-        onOpenComputers={vi.fn()}
         onClose={vi.fn()}
       />,
     );

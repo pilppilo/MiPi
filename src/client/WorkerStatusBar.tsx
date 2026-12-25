@@ -1,12 +1,11 @@
 /**
- * The bots working for the open chat (MIPI-157 PR 4, redrawn in MIPI-228): a flat box above the message box, one row
- * each. Its first line is the bot and what it is doing now, its second the task; then Open and Stop. Purpose bots first
- * of all, and a bot's own cobots the same way. The rows come from the agent (`workers.list`), so the box goes when the
- * work does, and MIPI-174 can put a plan under a row.
+ * The bots working for the open chat (MIPI-157 PR 4): one row each, above the composer, with the task, what the bot is
+ * doing now, Open and Stop. Purpose bots first of all, and a bot's own cobots the same way. The rows come from the agent
+ * (`workers.list`), so the strip goes when the work does, and MIPI-174 can put a plan under a row.
  */
 import type { Options, WorkerActivity, WorkerSummary } from "../protocol.ts";
-import { toolDoing } from "./names.ts";
-import { Chevron } from "./settings-ui.tsx";
+import { toolName } from "./names.ts";
+import { Pill } from "./settings-ui.tsx";
 
 export interface WorkerStatusBarProps {
   /** The open chat's bots only (`workersOf`). */
@@ -26,44 +25,31 @@ export const workersOf = (
   parentId: number | undefined,
 ): readonly WorkerSummary[] => workers.filter((worker) => worker.parentId === parentId);
 
-/** What a bot is doing now, in words that follow its name. Only ever what the agent says it does. */
+/** What a bot is doing now, in words. */
 export function activityText(activity: WorkerActivity, options?: Options): string {
   switch (activity.kind) {
     case "queued":
-      return "is waiting its turn";
+      return "Queued";
     case "thinking":
-      return "is thinking";
+      return "Thinking";
     case "tools":
-      return `is ${[...new Set(activity.names.map((name) => toolDoing(name, options)))].join(", ")}`;
+      return [...new Set(activity.names.map((name) => toolName(name, options)))].join(", ");
     case "approval":
-      return "needs your yes";
+      return "Waiting for approval";
     case "stopping":
-      return "is stopping";
+      return "Stopping…";
     default: {
       const _: never = activity;
-      return "is working";
+      return "Working";
     }
   }
 }
 
-/** The row's mark: a ring that turns while the bot works, a still amber dot for the owner, a gray ring in the queue. */
-function StateMark({ kind }: WorkerActivity) {
-  if (kind === "approval")
-    return <span className="worker-mark worker-mark--approval" aria-hidden="true" />;
-  return (
-    <svg
-      className={kind === "queued" ? "worker-mark" : "worker-mark worker-mark--working"}
-      viewBox="0 0 18 18"
-      fill="none"
-      strokeWidth={2.2}
-      strokeLinecap="round"
-      aria-hidden="true"
-    >
-      <circle cx="9" cy="9" r="7" />
-      {kind === "queued" ? null : <path d="M9 2a7 7 0 0 1 7 7" />}
-    </svg>
-  );
-}
+/** The row's dot: green while the bot works, amber while it waits for the owner, grey while the task waits its turn. */
+const dotOf = ({ kind }: WorkerActivity): string => {
+  if (kind === "queued") return "ui-dot";
+  return kind === "approval" ? "ui-dot ui-dot--waiting" : "ui-dot ui-dot--live";
+};
 
 export function WorkerStatusBar({
   workers,
@@ -80,39 +66,30 @@ export function WorkerStatusBar({
         const name = label(conversationId);
         const ending = stopping.has(conversationId) && activity.kind !== "queued";
         const now: WorkerActivity = ending ? { kind: "stopping" } : activity;
-        const below = [task, more === 0 ? "" : `${more} more`].filter((part) => part !== "");
         return (
           <li key={conversationId} className="worker-row">
-            <StateMark {...now} />
+            <span className={dotOf(now)} aria-hidden="true" />
             <span className="worker-row-text">
-              <span className="worker-row-now">
-                <strong>{name}</strong> {activityText(now, options)}
+              <span className="worker-row-task">
+                <strong>{name}</strong>
+                {task === "" ? null : ` · ${task}`}
               </span>
-              {below.length === 0 ? null : (
-                <span className="worker-row-task">{below.join(" · ")}</span>
-              )}
+              <span className="worker-row-now">
+                {activityText(now, options)}
+                {more === 0 ? "" : ` · ${more} more`}
+              </span>
             </span>
-            <button
-              type="button"
-              className="worker-row-open"
-              aria-label={`Open ${name}`}
-              onClick={() => onOpen(conversationId)}
-            >
+            <Pill aria-label={`Open ${name}`} onClick={() => onOpen(conversationId)}>
               Open
-              <Chevron />
-            </button>
+            </Pill>
             {onStop === undefined || now.kind === "stopping" ? null : (
-              <button
-                type="button"
+              <Pill
                 className="worker-row-stop"
                 aria-label={`Stop ${name}`}
-                title={`Stop ${name}`}
                 onClick={() => onStop(conversationId)}
               >
-                <svg viewBox="0 0 10 10" aria-hidden="true">
-                  <rect width="10" height="10" rx="2" fill="currentColor" />
-                </svg>
-              </button>
+                Stop
+              </Pill>
             )}
           </li>
         );

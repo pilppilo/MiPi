@@ -166,9 +166,6 @@
     background: var(--press);
     transform: none;
   }
-  .session-sidebar .bot-needs-you {
-    font-size: 13px;
-  }
   .session-sidebar .bot-mark {
     inline-size: 28px;
     block-size: 28px;
@@ -719,15 +716,21 @@
     line-height: 1.45;
     overflow-wrap: anywhere;
   }
-  .bot-sheet-home > .can-do {
-    margin-block-start: 22px;
-    padding-inline: 18px;
-    border-radius: 24px;
-    background: var(--sheet-group);
-    box-shadow: none;
+  .bot-sheet-home .detail-tools {
+    padding: 0;
+  }
+  .bot-sheet-home .detail-note {
+    margin: 0;
+    padding: 0;
+    color: var(--ink);
     font-size: 16px;
   }
-  .bot-sheet-home > .can-do :is(small, .can-do-off, ul) {
+  .bot-sheet-home .tool-chips {
+    margin: 0;
+    padding: 0;
+  }
+  .bot-sheet-home .tool-chips li {
+    background: var(--sheet);
     font-size: 14px;
   }
   /* The first page's bar has no title, so the bot itself sits level with ✕ and the list passes under it. */

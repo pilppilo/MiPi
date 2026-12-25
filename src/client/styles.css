@@ -31,12 +31,6 @@
   --group: light-dark(#f4f4f6, #26262b);
   --hover: light-dark(#ececf0, #2c2c32);
   --waiting: light-dark(#c98a00, #e0a100);
-  /* The working bots' box and the approval cards (MIPI-228): flat, with one thin edge. */
-  --card: light-dark(#ffffff, #222226);
-  --card-edge: light-dark(rgb(0 0 0 / 13%), rgb(255 255 255 / 12%));
-  --card-line: light-dark(rgb(0 0 0 / 9%), rgb(255 255 255 / 10%));
-  --needs-you: light-dark(#b8431a, #ff8a66);
-  --warning: light-dark(#a86a00, #f0b429);
   --switch-on: #34c759;
   --meter: #3478f6;
   --meter-high: #f5a524;
@@ -830,14 +824,6 @@ textarea {
   background: var(--accent);
 }
 
-/* The one status spelled out, in the menu and beside an open bot's name (MIPI-228). */
-.bot-needs-you {
-  flex: none;
-  color: var(--needs-you);
-  font-size: 0.75rem;
-  font-weight: 400;
-}
-
 @keyframes bot-dot-pulse {
   50% {
     opacity: 0.25;
@@ -941,10 +927,6 @@ textarea {
   flex: none;
   color: var(--muted);
   font-size: 0.8125rem;
-}
-
-.conversation-state--needs-you {
-  color: var(--needs-you);
 }
 
 .conversation-tools {
@@ -2884,133 +2866,30 @@ kbd {
   padding-inline-start: 6.25rem;
 }
 
-/* What a bot can do (MIPI-228): one closed box, a row for each thing, its tools one tap further. */
-.can-do {
-  padding: 0 0.875rem;
-  border-radius: 14px;
-  background: var(--card);
-  box-shadow: inset 0 0 0 1px var(--card-edge);
-  font-size: 0.9375rem;
-}
-
-.can-do > h3 {
-  margin: 0;
-  padding-block-start: 0.6875rem;
-  font-size: inherit;
-}
-
-.can-do > p {
-  margin: 0;
-  padding-block-end: 0.6875rem;
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-
-.can-do summary {
-  display: flex;
-  align-items: center;
-  gap: 0.8125rem;
-  min-block-size: 3.25rem;
-  line-height: 1.3;
-  list-style: none;
-  cursor: pointer;
-}
-
-.can-do > summary {
-  min-block-size: 3.5rem;
-}
-
-.can-do summary::-webkit-details-marker {
-  display: none;
-}
-
-.can-do summary > span {
-  flex: 1;
-  min-inline-size: 0;
-}
-
-.can-do strong {
-  font-weight: 600;
-}
-
-.can-do small {
-  display: block;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 0.8125rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.can-do summary > svg {
-  flex: none;
-  inline-size: 1.1875rem;
-  block-size: 1.1875rem;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.9;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  color: var(--accent);
-}
-
-.can-do summary > .can-do-chevron {
-  color: var(--muted);
-}
-
-.can-do[open] > summary > .can-do-chevron {
-  transform: rotate(180deg);
-}
-
-.can-do-row,
-.can-do > .can-do-off {
-  border-block-start: 1px solid var(--card-line);
-}
-
-.can-do-row[open] small {
-  white-space: normal;
-}
-
-.can-do-row ul {
+.detail-tools {
   display: grid;
-  gap: 0.25rem;
-  margin: 0;
-  padding: 0 0 0.75rem 2rem;
-  color: var(--muted);
-  font-size: 0.8125rem;
-  line-height: 1.45;
-  list-style: none;
+  gap: 0.5rem;
 }
 
-.can-do-row li strong {
-  color: var(--ink);
-  font-weight: 500;
-}
-
-.can-do > .can-do-off {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  min-block-size: 2.875rem;
+.detail-tools .section-label,
+.detail-tools .detail-note {
   padding: 0;
 }
 
-.can-do-off span {
-  flex: 1;
+.tool-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.can-do-off button {
-  min-block-size: var(--touch);
-  padding: 0 0 0 0.75rem;
-  background: none;
-  color: var(--accent);
+.tool-chips li {
+  padding: 0.25rem 0.75rem;
+  border-radius: 999px;
+  background: var(--soft);
   font-size: 0.8125rem;
-  font-weight: 600;
-}
-
-.can-do-off button:hover:not(:disabled) {
-  background: none;
-  color: var(--link-hover);
 }
 
 .detail-stats {
@@ -3612,148 +3491,61 @@ kbd {
   font-weight: 500;
 }
 
-/*
- * The bots working for the open chat (MIPI-157, MIPI-228): one flat box above the message box and as wide, a row each.
- * Many scroll, so the chat keeps its room.
- */
+/* The bots working for the open chat (MIPI-157 PR 4), one row each. Many scroll, so the chat keeps its room. */
 .worker-strip {
-  inline-size: min(100% - 2rem - var(--safe-left) - var(--safe-right), 45rem);
-  max-block-size: 11.25rem;
-  margin: 0.375rem auto 0.5rem;
+  display: grid;
+  inline-size: min(calc(100% - 2rem), 45rem);
+  max-block-size: 11rem;
+  margin: 0.375rem auto;
   padding: 0;
   overflow-y: auto;
-  overscroll-behavior: contain;
-  border-radius: 14px;
-  background: var(--card);
-  box-shadow: inset 0 0 0 1px var(--card-edge);
-  font-size: 14px;
-  line-height: 1.35;
+  border-radius: 18px;
+  background: var(--group);
   list-style: none;
 }
 
 .worker-row {
   display: flex;
   align-items: center;
-  min-block-size: 52px;
-  padding: 0 2px 0 12px;
+  gap: 10px;
+  padding: 7px 8px 7px 14px;
+  color: var(--ink);
+  font-size: 14px;
 }
 
 .worker-row + .worker-row {
-  border-block-start: 1px solid var(--card-line);
-}
-
-.worker-mark {
-  flex: none;
-  inline-size: 18px;
-  block-size: 18px;
-}
-
-.worker-mark circle {
-  stroke: light-dark(rgb(0 0 0 / 18%), rgb(255 255 255 / 22%));
-}
-
-.worker-mark path {
-  stroke: var(--accent);
-}
-
-.worker-mark--working {
-  animation: worker-turn 1.1s linear infinite;
-}
-
-/* As wide as the ring, so every name starts on one line. */
-.worker-mark--approval {
-  background: radial-gradient(circle, var(--waiting) 4px, transparent 4.5px);
-}
-
-@keyframes worker-turn {
-  to {
-    transform: rotate(1turn);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .worker-mark--working {
-    animation: none;
-  }
+  border-block-start: 1px solid var(--line);
 }
 
 .worker-row-text {
   display: grid;
   flex: 1;
   min-inline-size: 0;
-  margin-inline-start: 9px;
 }
 
-.worker-row-now,
-.worker-row-task {
+.worker-row-task,
+.worker-row-now {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.worker-row-now strong {
-  font-weight: 600;
-}
-
-.worker-row-task {
+.worker-row-now {
   color: var(--muted);
-  font-size: 12px;
-}
-
-/* Words and a mark alone: no fill, but a finger's size. */
-.worker-row > button {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  block-size: 44px;
-  min-block-size: 44px;
-  background: none;
-}
-
-.worker-row > .worker-row-open {
-  gap: 1px;
-  min-inline-size: 40px;
-  padding: 0 4px 0 8px;
-  color: var(--accent);
   font-size: 13px;
-  font-weight: 600;
-}
-
-.worker-row-open .ui-chevron {
-  inline-size: 13px;
-  block-size: 13px;
-  color: inherit;
-}
-
-.worker-row > .worker-row-stop {
-  inline-size: 40px;
-  padding: 0;
-  color: var(--muted);
-}
-
-.worker-row-stop svg {
-  inline-size: 11px;
-  block-size: 11px;
-}
-
-@media (hover: hover) {
-  .worker-row > button:hover:not(:disabled) {
-    background: none;
-    color: var(--ink);
-  }
-}
-
-@media (width >= 44rem) {
-  .worker-strip {
-    inline-size: min(45rem, 100% - 3rem);
-  }
 }
 
 @media (width < 44rem) {
   .worker-strip {
-    inline-size: calc(100% - 24px - var(--safe-left) - var(--safe-right));
-    margin-block: 6px 8px;
+    max-block-size: 8.5rem;
+  }
+
+  .worker-row {
+    gap: 8px;
+  }
+
+  .worker-row .ui-pill {
+    padding: 0 12px;
   }
 }
 
@@ -4000,22 +3792,129 @@ kbd {
   list-style: none;
 }
 
-/* As wide as the message box under it. A card taller than the room scrolls in here, its facts and buttons with it. */
 .approval-cards--chat {
-  min-block-size: 0;
-  /* Never so tall that the message box leaves the screen: the header and an open box are about 15rem. */
-  max-block-size: min(38rem, 74dvh, 100dvh - 15rem);
+  max-block-size: min(21rem, 46dvh);
   margin-inline: auto;
-  inline-size: min(100%, 48rem);
-  padding: 0.5rem 1.5rem 0.625rem;
+  inline-size: min(100%, 47rem);
+  padding: 0.5rem calc(1rem + var(--safe-right)) 0.625rem calc(1rem + var(--safe-left));
   overflow: auto;
-  overscroll-behavior: contain;
 }
 
-@media (width < 44rem) {
-  .approval-cards--chat {
-    padding-inline: calc(12px + var(--safe-left)) calc(12px + var(--safe-right));
-  }
+.approval-card {
+  display: grid;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--group);
+  overflow-wrap: anywhere;
+}
+
+.approval-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+/* On a card, the segment's own fill would vanish: it takes the page's. */
+.approval-choice .ui-segmented {
+  background: var(--bg);
+}
+
+.missing-secret-card form > fieldset {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.missing-secret-card .approval-actions {
+  flex-wrap: wrap;
+}
+
+/* The login card (MIPI-117): the site in full, in monospace, so a look-alike address stands out. A form card gets more
+   room than a yes/no card, so Sign in is in reach on a phone without scrolling inside the card list. */
+.approval-cards--chat:has(.login-request-card) {
+  max-block-size: min(38rem, 74dvh);
+}
+
+/* What is picked and the buttons stay in view with the text that explains them. */
+.approval-cards--chat:has(.approval-choice) {
+  max-block-size: min(32rem, 74dvh);
+}
+
+.login-request-card form > fieldset {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.login-request-card .approval-actions {
+  flex-wrap: wrap;
+}
+
+/* The browser cards (MIPI-118): a "needs you" card has three buttons (Cancel, Done, Open Browser), so on a narrow phone
+   they wrap rather than squeeze. */
+.approval-card--browser .approval-actions {
+  flex-wrap: wrap;
+}
+
+.login-request-site {
+  display: grid;
+  gap: 0.125rem;
+}
+
+.login-request-paths ul {
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.login-request-paths code {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.login-request-site code {
+  font-family: var(--mono);
+  font-size: 1.05rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.login-request-card label:not(.vault-check) {
+  display: block;
+  min-inline-size: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.login-request-card input:not([type="checkbox"], [type="hidden"]),
+.login-request-card .choice-trigger--field {
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: var(--touch);
+  margin-block-start: 0.25rem;
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--ink);
+  /* 16px or more, so phones don't zoom into the field. */
+  font-size: 1rem;
+  font-weight: 400;
+}
+
+.login-request-card .choice-trigger--field {
+  display: flex;
+}
+
+.login-request-card .vault-check {
+  min-block-size: var(--touch);
+  font-size: 0.9rem;
 }
 
 /* Vault (COD-256) */

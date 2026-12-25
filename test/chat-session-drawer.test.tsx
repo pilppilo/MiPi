@@ -140,13 +140,12 @@ describe("the spaces drawer on the page (COD-244)", () => {
     expect(html).not.toContain("switcher-layer");
   });
 
-  it("names the bot in a slim header, with its details behind the name and no word for a bot with nothing to do", () => {
+  it("names the bot in a slim header, with its details behind the name and its state beside it", () => {
     const html = render(DRAWER_CLOSED);
     expect(html).toMatch(
       /<details class="bot-profile"><summary aria-label="Bot details"><span class="bot-mark bot-mark--small/,
     );
     expect(html).toMatch(/<h2[^>]*id="transcript-heading"[^>]*>MiPi<\/h2>/);
-    expect(html).toContain('<span class="visually-hidden" role="status"></span>');
-    expect(html).not.toContain("Asleep");
+    expect(html).toContain('<span class="conversation-state" role="status">Asleep</span>');
   });
 });

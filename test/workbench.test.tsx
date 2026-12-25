@@ -156,12 +156,12 @@ describe("Workbench", () => {
     expect(html).toContain('autoComplete="off"');
     expect(html).toContain('value="api.example.com"');
     expect(html).toContain("Read the project list");
-    expect(html).toContain("Only Planner can use it.");
-    expect(html).toContain("Save and continue");
+    expect(html).toContain("Access is scoped to Planner.");
+    expect(html).toContain("Save &amp; continue");
     expect(html).toContain("Save locked");
-    expect(html).toContain(">Deny<");
-    expect(html).not.toContain(">Approve<");
-    expect(html).not.toContain("approval-warning");
+    expect(html).toContain(">Deny</button>");
+    expect(html).not.toContain(">Approve</button>");
+    expect(html).not.toContain("vault-warning");
   });
 
   it("warns on a secret card from a turn that read a page or didn't start with the owner (MIPI-116)", () => {
@@ -236,16 +236,16 @@ describe("Workbench", () => {
     expect(html).toContain('type="password"');
     expect(html).toContain('autoComplete="off"');
     // Unticked by default: nothing is saved unless the owner asks.
-    expect(html).toMatch(/Save to Vault<\/span><input type="checkbox" name="save"\/>/);
+    expect(html).toMatch(/<input type="checkbox" name="save"\/>Save to vault/);
     expect(html).toContain("for this task only, at most 20 minutes");
     expect(html).toContain("Each later read and every change asks you first.");
     // The methods a saved login keeps are on the card, writes named as asking every time.
     expect(html).toContain("It asks to use the login for GET, POST; POST always asks you first.");
     expect(html).toContain("Read my forum inbox");
     expect(html).toContain("Planner");
-    expect(html).toContain(">Sign in<");
-    expect(html).toContain(">Deny<");
-    expect(html).not.toContain(">Approve<");
+    expect(html).toContain(">Sign in</button>");
+    expect(html).toContain(">Deny</button>");
+    expect(html).not.toContain(">Approve</button>");
     expect(html).not.toContain("outside content");
     expect(html).not.toContain("didn&#x27;t start with a message from you");
     const warned = card(true, true, "xn--bcher-kva.example");
@@ -256,13 +256,11 @@ describe("Workbench", () => {
     expect(warned).toContain("signing in here approves no read");
     expect(warned).not.toContain("first read on this site");
     // A change the bot asked for can be unticked; a read can't.
-    expect(html).toContain("May ask to make changes");
-    expect(html).toMatch(
-      /May ask to make changes \(POST\)<\/span><input type="checkbox" checked=""\/>/,
-    );
-    expect(html).not.toContain("May ask to make changes (GET)");
+    expect(html).toContain("Changes it may ask for");
+    expect(html).toMatch(/<input type="checkbox" checked=""\/>POST/);
+    expect(html).not.toMatch(/<input type="checkbox"[^>]*\/>GET/);
     expect(card(false, false, "forum.example.com", ["GET"])).not.toContain(
-      "May ask to make changes",
+      "Changes it may ask for",
     );
     expect(html).toContain("sign in once with this login");
     expect(card(true, false)).toContain("sign in once with this login");
