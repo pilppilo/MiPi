@@ -6,16 +6,60 @@
  *
  * Inline: code is read before anything else, so `*` and `_` inside code stay as they are; `_` and `__` are emphasis
  * only at word boundaries, so `MIPI_DAILY_RUN_CAP` keeps its underscores; a marker without its partner stays literal,
- * so spans are always well nested. Links are `[text](http(s)://…)` only: any other scheme stays text.
+ * so spans are always well nested. Links are `[text](http(s)://…)`, `<http(s)://…>` and an `http(s)://` address in the
+ * text: any other scheme stays text.
  */
+import { addressesIn, parseAddress } from "./web-address.ts";
 
 export type Inline =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "code"; readonly text: string }
-  | { readonly type: "link"; readonly href: string; readonly children: readonly Inline[] }
+  | {
+      readonly type: "link";
+      readonly href: string;
+      /** An address written without a name; its only child is the address as written. Telegram links those itself. */
+      readonly bare?: true;
+      readonly children: readonly Inline[];
+    }
   | { readonly type: "strong" | "em" | "strike"; readonly children: readonly Inline[] };
 
 export const LINK = /^\[([^\]\n]+)\]\((https?:\/\/[^\s()<>"]+)\)/;
+
+const AUTOLINK = /<(https?:\/\/[^\s<>]+)>/gi;
+
+/** An address without a name: where it ends (after the `>` of `<…>`), its text as written, and where it goes. */
+type BareLink = { readonly end: number; readonly text: string; readonly href: string };
+
+/** The addresses in a line that have no name, by where they start (at the `<` of `<…>`). */
+function bareLinks(text: string): ReadonlyMap<number, BareLink> {
+  const links = new Map<number, BareLink>();
+  if (!text.includes("://")) return links;
+  for (const { start, end: stop } of addressesIn(text)) {
+    // `addressesIn` also finds `example.com/x`, which stays text here.
+    if (!/^https?:\/\//i.test(text.slice(start, stop))) continue;
+    // No web address holds a doubled marker, so one closes the emphasis around it even with a word right after.
+    const marker = text.slice(start, stop).search(/\*\*|~~/);
+    let end = marker === -1 ? stop : start + marker;
+    while (end > start && text[end - 1] === "_") end -= 1;
+    // Read again when it was cut, so the end follows the same rule.
+    const found = addressesIn(text.slice(start, end))[0];
+    if (found === undefined || found.start !== 0) continue;
+    end = start + found.end;
+    links.set(start, { end, text: text.slice(start, end), href: found.url.href });
+  }
+  for (const match of text.matchAll(AUTOLINK)) {
+    const url = parseAddress(match[1]!);
+    if (url === undefined) continue;
+    links.set(match.index, {
+      end: match.index + match[0].length,
+      text: match[1]!,
+      href: url.href,
+    });
+  }
+  return links;
+}
+
+const NO_LINKS: ReadonlyMap<number, BareLink> = new Map();
 
 const MARKERS = [
   { marker: "**", type: "strong" },
@@ -47,9 +91,14 @@ function canClose(text: string, at: number, marker: string): boolean {
 
 /**
  * Where the span opened just before `start` closes, or -1. The span holds at least one character, so `****` stays
- * literal. Code spans and links are opaque: a marker inside one closes nothing.
+ * literal. Code spans and links, named or not, are opaque: a marker inside one closes nothing.
  */
-function closing(text: string, start: number, marker: string): number {
+function closing(
+  text: string,
+  start: number,
+  marker: string,
+  bare: ReadonlyMap<number, BareLink>,
+): number {
   // From `start` itself, so a code span or link that opens the span is skipped whole too.
   for (let at = start; at <= text.length - marker.length; at++) {
     if (text[at] === "`") {
@@ -66,6 +115,11 @@ function closing(text: string, start: number, marker: string): number {
         continue;
       }
     }
+    const address = bare.get(at);
+    if (address !== undefined) {
+      at = address.end - 1;
+      continue;
+    }
     // Not right at the start: an empty span (`****`) stays literal.
     if (at === start) continue;
     if (!text.startsWith(marker, at) || !canClose(text, at, marker)) continue;
@@ -77,8 +131,12 @@ function closing(text: string, start: number, marker: string): number {
 }
 
 /** One line's inline markdown, as nodes. Adjacent text is merged into one node. */
-export function parseInline(text: string): Inline[] {
+export const parseInline = (text: string): Inline[] => inlineNodes(text, false);
+
+/** `named`: the text is a link's own name, so an address in it is not a second link. */
+function inlineNodes(text: string, named: boolean): Inline[] {
   const nodes: Inline[] = [];
+  const bare = named ? NO_LINKS : bareLinks(text);
   const pushText = (value: string) => {
     const last = nodes.at(-1);
     if (last?.type === "text") nodes[nodes.length - 1] = { type: "text", text: last.text + value };
@@ -98,18 +156,29 @@ export function parseInline(text: string): Inline[] {
     if (char === "[") {
       const link = LINK.exec(text.slice(at));
       if (link !== null) {
-        nodes.push({ type: "link", href: link[2]!, children: parseInline(link[1]!) });
+        nodes.push({ type: "link", href: link[2]!, children: inlineNodes(link[1]!, true) });
         at += link[0].length;
         continue;
       }
     }
+    const address = bare.get(at);
+    if (address !== undefined) {
+      nodes.push({
+        type: "link",
+        href: address.href,
+        bare: true,
+        children: [{ type: "text", text: address.text }],
+      });
+      at = address.end;
+      continue;
+    }
     const span = MARKERS.find(({ marker }) => text.startsWith(marker, at));
     if (span !== undefined && canOpen(text, at, span.marker)) {
-      const end = closing(text, at + span.marker.length, span.marker);
+      const end = closing(text, at + span.marker.length, span.marker, bare);
       if (end !== -1) {
         nodes.push({
           type: span.type,
-          children: parseInline(text.slice(at + span.marker.length, end)),
+          children: inlineNodes(text.slice(at + span.marker.length, end), named),
         });
         at = end + span.marker.length;
         continue;
@@ -146,13 +215,7 @@ export type Block =
     }
   | { readonly type: "code"; readonly language?: string; readonly text: string }
   | { readonly type: "quote"; readonly blocks: readonly Block[] }
-  | {
-      readonly type: "list";
-      readonly ordered: boolean;
-      /** The first number of an ordered list. */
-      readonly start: number;
-      readonly items: readonly (readonly Inline[])[];
-    }
+  | List
   | { readonly type: "rule" }
   | {
       readonly type: "table";
@@ -163,13 +226,31 @@ export type Block =
       readonly rows: readonly (readonly (readonly Inline[])[])[];
     };
 
+export type List = {
+  readonly type: "list";
+  readonly ordered: boolean;
+  /** The first number of an ordered list. */
+  readonly start: number;
+  readonly items: readonly ListItem[];
+};
+
+export type ListItem = {
+  /** Whether its box is ticked (`- [x]`); undefined for an item without a box. */
+  readonly checked: boolean | undefined;
+  readonly children: readonly Inline[];
+  /** The lists under it, one level deep: more than one when bullets and numbers follow each other. */
+  readonly lists: readonly List[];
+};
+
 export type TableAlign = "left" | "center" | "right" | undefined;
 
 /** A closing run of `#` is dropped only after a space (CommonMark), so `## C#` keeps its `#`. */
 const HEADING = /^\s{0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
-const BULLET = /^\s*[-*+]\s+(.*)$/;
-const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
+const BULLET = /^(\s*)[-*+]\s+(.*)$/;
+const NUMBERED = /^(\s*)(\d{1,9})[.)]\s+(.*)$/;
+/** A tick box needs a space after it, so `[x](https://…)` stays a link. */
+const TICK_BOX = /^\[([ xX])\]\s+(.*)$/;
 const QUOTE = /^\s{0,3}>\s?(.*)$/;
 
 /** A GFM delimiter row: cells of dashes with optional colons, at least one pipe (`---|---` or `| :-- |`). */
@@ -231,9 +312,83 @@ const startsBlock = (line: string, depth: number): boolean =>
   BULLET.test(line) ||
   NUMBERED.test(line);
 
+type ListLine = {
+  readonly indent: number;
+  /** The item's number; undefined for a bullet. */
+  readonly number: number | undefined;
+  readonly text: string;
+};
+
+function listLine(line: string | undefined): ListLine | undefined {
+  if (line === undefined || RULE.test(line)) return undefined;
+  const bullet = BULLET.exec(line);
+  const numbered = bullet === null ? NUMBERED.exec(line) : null;
+  const found = bullet ?? numbered;
+  if (found === null) return undefined;
+  return {
+    indent: found[1]!.replaceAll("\t", "    ").length,
+    number: numbered === null ? undefined : Number(numbered[2]),
+    text: found.at(-1)!,
+  };
+}
+
+type OpenItem = Omit<ListItem, "lists"> & { readonly lists: OpenList[] };
+type OpenList = Omit<List, "items"> & { readonly items: OpenItem[] };
+
+const openList = ({ number }: ListLine): OpenList => ({
+  type: "list",
+  ordered: number !== undefined,
+  start: number ?? 1,
+  items: [],
+});
+
+function listItem(text: string): OpenItem {
+  const box = TICK_BOX.exec(text);
+  return {
+    checked: box === null ? undefined : box[1] !== " ",
+    children: parseInline(box === null ? text : box[2]!),
+    lists: [],
+  };
+}
+
 /**
- * A reply's markdown as blocks: fenced code, headings, rules, block quotes, bullet and numbered lists (flat: an
- * indented item joins the list), GFM tables, and paragraphs. A fence still open at the end (a reply still streaming)
+ * The list that opens with `first` at `index`, and the line after it. An item indented at least two more than the last
+ * one of the first level goes under it, however deep, so a numbered list keeps counting across its bullets.
+ */
+function readList(
+  lines: readonly string[],
+  index: number,
+  first: ListLine,
+): { readonly list: List; readonly next: number } {
+  const list = openList(first);
+  let next = index;
+  let indent = first.indent;
+  for (
+    let line: ListLine | undefined = first;
+    line !== undefined;
+    next += 1, line = listLine(lines[next])
+  ) {
+    const parent = list.items.at(-1);
+    const ordered = line.number !== undefined;
+    if (parent !== undefined && line.indent >= indent + 2) {
+      let under = parent.lists.at(-1);
+      if (under === undefined || under.ordered !== ordered) {
+        under = openList(line);
+        parent.lists.push(under);
+      }
+      under.items.push(listItem(line.text));
+      continue;
+    }
+    if (ordered !== list.ordered) break;
+    list.items.push(listItem(line.text));
+    indent = line.indent;
+  }
+  return { list, next };
+}
+
+/**
+ * A reply's markdown as blocks: fenced code, headings, rules, block quotes, bullet and numbered lists (two levels, with
+ * tick boxes), GFM tables, and paragraphs. A fence still open at the end (a reply still streaming)
  * runs to the end as code; a table shows once its delimiter row has arrived.
  */
 export function parseMarkdown(markdown: string, depth = 0): Block[] {
@@ -309,24 +464,11 @@ export function parseMarkdown(markdown: string, depth = 0): Block[] {
       });
       continue;
     }
-    const bullet = BULLET.exec(line);
-    const numbered = bullet === null ? NUMBERED.exec(line) : null;
-    if (bullet !== null || numbered !== null) {
-      const ordered = numbered !== null;
-      const pattern = ordered ? NUMBERED : BULLET;
-      const items: Inline[][] = [];
-      while (index < lines.length) {
-        const item = pattern.exec(lines[index]!);
-        if (item === null || RULE.test(lines[index]!)) break;
-        items.push(parseInline(ordered ? item[2]! : item[1]!));
-        index += 1;
-      }
-      blocks.push({
-        type: "list",
-        ordered,
-        start: ordered ? Number(numbered![1]) : 1,
-        items,
-      });
+    const item = listLine(line);
+    if (item !== undefined) {
+      const { list, next } = readList(lines, index, item);
+      blocks.push(list);
+      index = next;
       continue;
     }
     const paragraph: Inline[][] = [];
