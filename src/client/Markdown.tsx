@@ -25,18 +25,22 @@ const SHORT_PATH = 40;
 /** How long "Copied" shows. */
 const COPY_NOTICE_MS = 1500;
 
-/** An address without a name, short enough to read: its host, the end of its path, and marks for what is left out. */
-export function shortAddress(href: string): string {
+/** An address without a name, short enough to read: its host, then the end of its path and marks for what is left out. */
+function ShortAddress({ href }: { readonly href: string }): ReactNode {
   const url = new URL(href);
   const parts = url.pathname.split("/").filter((part) => part !== "");
   const last = parts.at(-1);
   const shown =
     last === undefined || last.length <= SHORT_PATH ? last : `${last.slice(0, SHORT_PATH)}…`;
-  return (
-    url.host +
+  const rest =
     (shown === undefined ? "" : parts.length > 1 ? `/…/${shown}` : `/${shown}`) +
     (url.search === "" ? "" : "?…") +
-    (url.hash === "" ? "" : "#…")
+    (url.hash === "" ? "" : "#…");
+  return (
+    <>
+      <span className="markdown-host">{url.host}</span>
+      {rest}
+    </>
   );
 }
 
@@ -66,7 +70,7 @@ function InlineNodes({ nodes }: { readonly nodes: readonly Inline[] }): ReactNod
             target="_blank"
             rel="noopener noreferrer"
           >
-            {node.bare ? shortAddress(node.href) : <InlineNodes nodes={node.children} />}
+            {node.bare ? <ShortAddress href={node.href} /> : <InlineNodes nodes={node.children} />}
           </a>
         );
       case "strong":
@@ -122,15 +126,9 @@ function CodeBlock({
       {/* Outside the scrolling code, so it stays put. */}
       <div className="markdown-code-head">
         <span>{language}</span>
-        <span role="status">{notice?.text}</span>
-        <button
-          className="icon-button"
-          type="button"
-          aria-label="Copy code"
-          title="Copy"
-          onClick={() => void copy()}
-        >
+        <button type="button" aria-label="Copy code" onClick={() => void copy()}>
           {notice?.text === "Copied" ? <CheckIcon /> : <CopyIcon />}
+          <span role="status">{notice?.text ?? "Copy"}</span>
         </button>
       </div>
       <pre>
@@ -161,12 +159,10 @@ function ItemNode({ item }: { readonly item: ListItem }): ReactNode {
   }
   return (
     <li className="markdown-task">
-      <input
-        type="checkbox"
-        checked={item.checked}
-        disabled
-        aria-label={item.checked ? "Done" : "Not done"}
-      />
+      {/* Drawn, not an input: a browser greys out a box that can't be pressed. */}
+      <span className="markdown-box" role="img" aria-label={item.checked ? "Done" : "Not done"}>
+        {item.checked ? <CheckIcon /> : null}
+      </span>
       <span className={item.checked ? "markdown-done" : undefined}>
         <InlineNodes nodes={item.children} />
       </span>

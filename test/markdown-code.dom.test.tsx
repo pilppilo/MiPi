@@ -30,13 +30,13 @@ describe("a code block's Copy", () => {
     mount(<Markdown text={"```sh\none\n```\n\ntext\n\n```\ntwo\nlines\n```"} />);
     await pressCopy(1);
     expect(writeText.mock.calls).toEqual([["two\nlines"]]);
-    expect([status(0), status(1)]).toEqual(["", "Copied"]);
+    expect([status(0), status(1)]).toEqual(["Copy", "Copied"]);
     await wait(1000);
     await pressCopy(1);
     await wait(1000);
     expect(status(1)).toBe("Copied");
     await wait(500);
-    expect(status(1)).toBe("");
+    expect(status(1)).toBe("Copy");
   });
 
   it("says when the browser refuses", async () => {

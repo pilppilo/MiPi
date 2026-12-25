@@ -268,16 +268,16 @@ describe("formatted replies (COD-190)", () => {
 
   it("shows an address without a name short, and keeps all of it in the link", () => {
     for (const [href, shown] of [
-      ["https://example.com/", "example.com"],
-      ["https://example.com/billing", "example.com/billing"],
-      ["https://example.com/billing/", "example.com/billing"],
-      ["https://example.com/a/b", "example.com/…/b"],
-      ["https://example.com/a/b/c/?x=1&y=2#z", "example.com/…/c?…#…"],
-      [`https://example.com/${"a".repeat(41)}`, `example.com/${"a".repeat(40)}…`],
+      ["https://example.com/", ""],
+      ["https://example.com/billing", "/billing"],
+      ["https://example.com/billing/", "/billing"],
+      ["https://example.com/a/b", "/…/b"],
+      ["https://example.com/a/b/c/?x=1&y=2#z", "/…/c?…#…"],
+      [`https://example.com/${"a".repeat(41)}`, `/${"a".repeat(40)}…`],
     ] as const) {
       const escaped = href.replaceAll("&", "&amp;");
       expect(render([entry(1, "assistant", `See ${href} now`)], [])).toContain(
-        `See <a href="${escaped}" title="${escaped}" target="_blank" rel="noopener noreferrer">${shown}</a> now`,
+        `See <a href="${escaped}" title="${escaped}" target="_blank" rel="noopener noreferrer"><span class="markdown-host">example.com</span>${shown}</a> now`,
       );
     }
   });
@@ -292,9 +292,9 @@ describe("formatted replies (COD-190)", () => {
   it("nests a list under its item, and shows tick boxes that can't be changed", () => {
     const html = render([entry(1, "assistant", "1. one\n   - a\n2. two\n\n- [x] b\n- [ ] c")], []);
     expect(html).toContain("<ol><li>one<ul><li>a</li></ul></li><li>two</li></ol>");
-    expect(html).toContain('aria-label="Done" checked=""/><span class="markdown-done">b</span>');
-    expect(html).toContain('aria-label="Not done"/><span>c</span>');
-    expect(html.match(/type="checkbox" disabled=""/g)).toHaveLength(2);
+    expect(html).toMatch(/aria-label="Done"><svg.*<\/svg><\/span><span class="markdown-done">b</);
+    expect(html).toContain('aria-label="Not done"></span><span>c</span>');
+    expect(html).not.toContain("<input");
   });
 
   it("keeps HTML and other link schemes in a reply as text", () => {
