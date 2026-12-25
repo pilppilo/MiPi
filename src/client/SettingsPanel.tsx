@@ -18,7 +18,7 @@ import { type ArchivedEntry, archivedEntries } from "./session/bots-list.ts";
 import type { DiagState } from "./session/diag-buffer.ts";
 import { THEME_CHOICES, THEME_LABELS, type ThemeChoice } from "./session/theme.ts";
 import { DiagnosticsSection } from "./DiagnosticsSection.tsx";
-import { CloseIcon, MiPiLogo, WIDE_LAYOUT } from "./marks.tsx";
+import { CloseIcon, MiPiMark, WIDE_LAYOUT } from "./marks.tsx";
 import { type ModelsActions, SettingsModelsSection } from "./SettingsModelsSection.tsx";
 import { pan } from "./pan.ts";
 import { settingsHistory, skippedEntries, UNWIND_TIMEOUT_MS } from "./settings-history.ts";
@@ -696,7 +696,7 @@ function AppCard({ status }: { readonly status: ConnectionStatus }) {
     <div className="ui-group" role="group" aria-label="MiPi">
       <div className="ui-row ui-row--plain settings-app-row">
         <span className="settings-app-mark">
-          <MiPiLogo />
+          <MiPiMark />
         </span>
         <span className="ui-row-text">
           <span className="ui-row-title settings-app-name">MiPi</span>

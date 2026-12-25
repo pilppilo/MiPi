@@ -135,11 +135,11 @@
   .session-header {
     padding: 0 12px 14px;
   }
-  .session-header h1 {
-    font-size: 30px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    line-height: 1.2;
+  .session-header .mipi-mark {
+    inline-size: 41px;
+  }
+  .session-header .mipi-wordmark {
+    block-size: 26px;
   }
   .session-sidebar .side-row,
   .session-sidebar .bot-link {
