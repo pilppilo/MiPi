@@ -25,23 +25,14 @@ const SHORT_PATH = 40;
 /** How long "Copied" shows. */
 const COPY_NOTICE_MS = 1500;
 
-/** An address without a name, short enough to read: its host, then the end of its path and marks for what is left out. */
-function ShortAddress({ href }: { readonly href: string }): ReactNode {
+/** An address without a name, short enough to read: its host and the end of its path. The link's title has all of it. */
+function shortAddress(href: string): string {
   const url = new URL(href);
   const parts = url.pathname.split("/").filter((part) => part !== "");
   const last = parts.at(-1);
-  const shown =
-    last === undefined || last.length <= SHORT_PATH ? last : `${last.slice(0, SHORT_PATH)}…`;
-  const rest =
-    (shown === undefined ? "" : parts.length > 1 ? `/…/${shown}` : `/${shown}`) +
-    (url.search === "" ? "" : "?…") +
-    (url.hash === "" ? "" : "#…");
-  return (
-    <>
-      <span className="markdown-host">{url.host}</span>
-      {rest}
-    </>
-  );
+  if (last === undefined) return url.host;
+  const shown = last.length <= SHORT_PATH ? last : `${last.slice(0, SHORT_PATH)}…`;
+  return url.host + (parts.length > 1 ? "/…/" : "/") + shown;
 }
 
 const alignClass = (align: TableAlign): string | undefined =>
@@ -70,7 +61,7 @@ function InlineNodes({ nodes }: { readonly nodes: readonly Inline[] }): ReactNod
             target="_blank"
             rel="noopener noreferrer"
           >
-            {node.bare ? <ShortAddress href={node.href} /> : <InlineNodes nodes={node.children} />}
+            {node.bare ? shortAddress(node.href) : <InlineNodes nodes={node.children} />}
           </a>
         );
       case "strong":

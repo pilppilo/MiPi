@@ -272,12 +272,12 @@ describe("formatted replies (COD-190)", () => {
       ["https://example.com/billing", "/billing"],
       ["https://example.com/billing/", "/billing"],
       ["https://example.com/a/b", "/…/b"],
-      ["https://example.com/a/b/c/?x=1&y=2#z", "/…/c?…#…"],
+      ["https://example.com/a/b/c/?x=1&y=2#z", "/…/c"],
       [`https://example.com/${"a".repeat(41)}`, `/${"a".repeat(40)}…`],
     ] as const) {
       const escaped = href.replaceAll("&", "&amp;");
       expect(render([entry(1, "assistant", `See ${href} now`)], [])).toContain(
-        `See <a href="${escaped}" title="${escaped}" target="_blank" rel="noopener noreferrer"><span class="markdown-host">example.com</span>${shown}</a> now`,
+        `See <a href="${escaped}" title="${escaped}" target="_blank" rel="noopener noreferrer">example.com${shown}</a> now`,
       );
     }
   });
