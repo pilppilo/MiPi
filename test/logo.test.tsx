@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { BotMarksContext, MiPiLogo, MiPiMark } from "../src/client/marks.tsx";
+import { BotMarksContext, MiPiMark } from "../src/client/marks.tsx";
 import { THEME_COLORS } from "../src/client/session/theme.ts";
 import { GeneralSection } from "../src/client/SettingsPanel.tsx";
 
@@ -17,22 +17,15 @@ const files = Object.keys(import.meta.glob("../public/icons/*", { query: "?url" 
 );
 const named = (text: string) => [...text.matchAll(/\/icons\/[\w.-]+/g)].map(([path]) => path);
 
-it("keeps the logo the jade Dip whatever look MiPi's bot has", () => {
-  const logo = <MiPiLogo />;
-  const looks = new Map([[1, { shape: "circle", hue: 20, text: { kind: "none" } } as const]]);
-  expect(renderToStaticMarkup(<BotMarksContext value={looks}>{logo}</BotMarksContext>)).toBe(
-    renderToStaticMarkup(logo),
-  );
-});
-
-it("draws the mark with its lettering in the logo, and alone beside the name in Settings", () => {
+it("shows the jade Dip beside the name in Settings, whatever look MiPi's bot has", () => {
   const mark = renderToStaticMarkup(<MiPiMark />);
-  const logo = renderToStaticMarkup(<MiPiLogo />);
-  expect(logo).toContain(mark);
-  expect(logo).toContain('class="mipi-wordmark"');
-  const settings = renderToStaticMarkup(<GeneralSection status="connected" phone={false} />);
+  const looks = new Map([[1, { shape: "circle", hue: 20, text: { kind: "none" } } as const]]);
+  const settings = renderToStaticMarkup(
+    <BotMarksContext value={looks}>
+      <GeneralSection status="connected" phone={false} />
+    </BotMarksContext>,
+  );
   expect(settings).toContain(mark);
-  expect(settings).not.toContain("mipi-wordmark");
   expect(settings).toMatch(/settings-app-name">MiPi</);
 });
 
