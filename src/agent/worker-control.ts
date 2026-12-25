@@ -90,6 +90,7 @@ export type WorkerReplacement = {
     privateOrigins?: string[];
     privateOriginSources?: PrivateOriginEntry[];
     seenAddresses?: string[];
+    ownerWords?: { now: string[]; earlier: string[] };
     tainted?: boolean;
   };
 };

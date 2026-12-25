@@ -11,9 +11,17 @@ on:
         options: [proactive, action-check, action-check-compare, action-check-chat, decision-models]
         default: proactive
       model:
-        description: OpenCode Go model ID override
+        description: OpenCode Go model ID override (action-check-chat takes several, first to last, with commas)
         type: string
         required: false
+      only:
+        description: "action-check-chat: only cases whose id starts so, such as hard-"
+        type: string
+        required: false
+      passes:
+        description: "action-check-chat: how many times each case is scored"
+        type: string
+        default: "1"
 
 permissions:
   contents: read
@@ -38,11 +46,13 @@ jobs:
         if: inputs.eval == 'action-check-compare'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-      - run: pnpm eval:action-check --chat "$CHAT_MODELS"
+      - run: pnpm eval:action-check --chat "$CHAT_MODELS" --passes "$PASSES" ${ONLY:+--only "$ONLY"} --send
         if: inputs.eval == 'action-check-chat'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           CHAT_MODELS: ${{ inputs.model }}
+          ONLY: ${{ inputs.only }}
+          PASSES: ${{ inputs.passes }}
       - run: pnpm eval:action-check --probe
         if: inputs.eval == 'decision-models'
         env:

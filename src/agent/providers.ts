@@ -121,10 +121,6 @@ export function createProviders(
   const limitParsers: Array<LimitParser & { provider: string }> = [];
   const judges: { provider: string; judges: Judges }[] = [];
   for (const { owner, registration } of registrations) {
-    if (registration.judges !== undefined) {
-      claim(owner, registration.provider, "decision models");
-      judges.push({ provider: registration.provider, judges: registration.judges });
-    }
     if (registration.limit !== undefined) {
       claim(owner, registration.provider, "limit parser");
       limitParsers.push({ ...registration.limit, provider: registration.provider });
@@ -133,6 +129,10 @@ export function createProviders(
     if (registration.models !== undefined) claim(owner, registration.provider, "model list");
     if (registration.requestPayload !== undefined)
       claim(owner, registration.provider, "request payload adapter");
+    if (registration.judges !== undefined) {
+      claim(owner, registration.provider, "decision models");
+      judges.push({ provider: registration.provider, judges: registration.judges });
+    }
   }
   const built = <T extends { readonly provider: string }>(
     registration: ProviderRegistration,

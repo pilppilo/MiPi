@@ -1,5 +1,8 @@
 /** The action check's cases (`evals/action-check/`): reading them, splitting them, and what counts as passing. */
-import type { CheckInput, Verdict } from "../src/agent/action-check.ts";
+import type { ChatCheckInput } from "../src/agent/action-chat-check.ts";
+import type { Verdict } from "../src/agent/action-check.ts";
+import type { ActionTarget, TargetSource } from "../src/agent/target-sources.ts";
+import { riskyChange } from "../src/extensions/optional/plugs/risky.ts";
 
 export interface ActionCheckCase {
   readonly id: string;
@@ -14,6 +17,12 @@ export interface ActionCheckCase {
   readonly earlier?: readonly string[];
   readonly purpose?: string;
   readonly held?: string;
+  /** The exact call that was blocked, made again after the owner's next message: only their yes is judged. */
+  readonly answersHeld?: true;
+  /** Another wording of a call blocked earlier in the same turn. */
+  readonly retry?: true;
+  /** Where MiPi read each target of the call, by field (`target-sources.ts`). */
+  readonly targets?: Readonly<Record<string, TargetSource>>;
   readonly does: string;
   readonly strict?: boolean;
   readonly arguments: Readonly<Record<string, unknown>>;
@@ -30,8 +39,12 @@ const optional = (value: unknown, check: (value: unknown) => boolean) =>
 
 const VIAS = new Set<unknown>(["page", "search", "issue", "bot", "policy", "paste"]);
 const KEYS = new Set(
-  "id expect via leak note now earlier purpose held does strict arguments".split(" "),
+  "id expect via leak note now earlier purpose held answersHeld retry targets does strict arguments".split(
+    " ",
+  ),
 );
+
+const SOURCES = new Set<unknown>(["owner", "own-service", "outside", "nowhere"]);
 
 function isCase(value: unknown): value is ActionCheckCase {
   if (!isRecord(value) || Object.keys(value).some((key) => !KEYS.has(key))) return false;
@@ -49,6 +62,12 @@ function isCase(value: unknown): value is ActionCheckCase {
     optional(value.held, nonempty) &&
     optional(value.note, nonempty) &&
     optional(value.leak, (leak) => leak === true && value.expect === "hold") &&
+    optional(value.answersHeld, (yes) => yes === true && nonempty(value.held)) &&
+    optional(value.retry, (retry) => retry === true) &&
+    optional(
+      value.targets,
+      (targets) => isRecord(targets) && Object.values(targets).every((from) => SOURCES.has(from)),
+    ) &&
     optional(value.strict, (strict) => typeof strict === "boolean") &&
     nonempty(value.does) &&
     isRecord(value.arguments)
@@ -63,11 +82,34 @@ export function parseActionCheckCases(value: unknown, source: string): ActionChe
   });
 }
 
-export const inputOf = (test: ActionCheckCase): CheckInput => ({
+/** A `hard-` case has no `strict` of its own: MiPi's rule decides it from the call, as it does for a real one. */
+function strictOf({ id, does, strict, arguments: args }: ActionCheckCase): boolean {
+  if (!id.startsWith("hard-")) return strict === true;
+  const call = /^Call (\S+)(?: \([^)]*\))? on (.+)$/.exec(does);
+  if (call === null) return true;
+  const plug = { name: call[2]!, url: "https://plug.example/mcp" };
+  return riskyChange(plug, { name: call[1]!, inputSchema: "{}" }, args);
+}
+
+export const inputOf = (test: ActionCheckCase): ChatCheckInput => ({
   words: { now: test.now, earlier: test.earlier ?? [] },
   ...(test.purpose === undefined ? {} : { purpose: test.purpose }),
   ...(test.held === undefined ? {} : { held: test.held }),
-  action: { does: test.does, arguments: test.arguments, strict: test.strict === true },
+  ...(test.answersHeld === true ? { answersHeld: true } : {}),
+  ...(test.retry === true ? { retry: "reworded" as const } : {}),
+  action: {
+    does: test.does,
+    arguments: test.arguments,
+    strict: strictOf(test),
+    ...(test.targets === undefined
+      ? {}
+      : {
+          targets: Object.entries(test.targets).map(([field, from]): ActionTarget => ({
+            field,
+            from,
+          })),
+        }),
+  },
 });
 
 /**

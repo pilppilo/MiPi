@@ -38,6 +38,7 @@ import { bool, obj, oneOf, opt, str } from "./pi/schema.ts";
 import { isProfileName, PICKABLE_PROFILES, type Profiles } from "./profiles.ts";
 import { contextTouched, untrustedToolNames } from "./untrusted.ts";
 import { mergeOriginEntries, originsToCarry, readOriginEntries } from "./egress-lock.ts";
+import { ownerWords, wordsToCarry } from "./owner-words.ts";
 import { addressSourcesOf, seenToCarry } from "./seen-addresses.ts";
 import { clipForCard, UNTRUSTED_GATE_REASON, untrustedGate } from "./untrusted-gate.ts";
 import {
@@ -546,6 +547,12 @@ async function sendBotWork(
         ...(await originsToCarry(tx, api.conversationId)),
         // Only addresses this chat has seen: one the bot made up stays unseen there too (MIPI-202).
         ...(await seenToCarry(tx, api.conversationId, addressSourcesOf(api.registry), work.text)),
+        ...wordsToCarry(
+          await ownerWords(tx, api.conversationId, {
+            owner: addressSourcesOf(api.registry).owner,
+            origins,
+          }),
+        ),
         ...(tainted ? { tainted: true } : {}),
       };
       if (redirect) {

@@ -19,6 +19,7 @@ import { BOT_ORIGIN } from "./bot-hops.ts";
 import { AgentSettings } from "./settings.ts";
 import { stampInput } from "./stamp.ts";
 import { carriedEntries, mergeOriginEntries, type PrivateOriginEntry } from "./egress-lock.ts";
+import { carryWords, type OwnerWords } from "./owner-words.ts";
 import { mergeSeen } from "./seen-addresses.ts";
 import { markInputUntrusted } from "./untrusted.ts";
 import { isSuperseded, workerEpoch } from "./worker-epochs.ts";
@@ -48,6 +49,8 @@ type BotReply = {
   privateOriginSources?: PrivateOriginEntry[];
   /** The addresses in the text its chat had seen, as hashes (MIPI-202). Optional: older builds wrote none. */
   seenAddresses?: string[];
+  /** The owner's words the work was handed over for (MIPI-219). Optional: older builds wrote none. */
+  ownerWords?: { now: string[]; earlier: string[] };
   /**
    * Which worker answered, for which assignment, under which epoch (MIPI-157). Optional: older builds wrote none, and a
    * reply without them is never dropped as superseded.
@@ -158,6 +161,14 @@ export const botReplyDelivery: DeliveryAdapter = {
         ...(message.seenAddresses === undefined || message.seenAddresses.length === 0
           ? {}
           : { seenAddresses: [...message.seenAddresses] }),
+        ...(message.ownerWords === undefined
+          ? {}
+          : {
+              ownerWords: {
+                now: [...message.ownerWords.now],
+                earlier: [...message.ownerWords.earlier],
+              },
+            }),
         ...(message.botAssignment === undefined
           ? {}
           : {
@@ -199,6 +210,8 @@ export type BotWorkInput = {
   readonly tainted?: boolean | undefined;
   /** The addresses in the text the sender's chat had seen, as hashes (MIPI-202): the target has then seen them too. */
   readonly seenAddresses?: readonly string[] | undefined;
+  /** The owner's words this is sent for (MIPI-219, `owner-words.ts`): the target's turn then has them too. */
+  readonly ownerWords?: OwnerWords | undefined;
 };
 
 // pi-ledger L12: every bot input is admitted with its hop and answer expectation in the same commit.
@@ -256,6 +269,7 @@ export async function admitBotInput(
     // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).
     onAbort: "keep",
   });
+  await carryWords(tx, conversation.id, submissionId, input.ownerWords);
   (await tx.doc(BotHops))[submissionId] = hop;
   await expectProactive(
     tx,
@@ -334,6 +348,7 @@ export async function deliverBotReplies(
               : {}),
             tainted: reply.tainted === true,
             ...(Array.isArray(reply.seenAddresses) ? { seenAddresses: reply.seenAddresses } : {}),
+            ...(reply.ownerWords === undefined ? {} : { ownerWords: reply.ownerWords }),
           },
           now,
         );

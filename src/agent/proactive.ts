@@ -55,6 +55,7 @@ import {
 import type { Providers } from "./providers.ts";
 import { contextTouched } from "./untrusted.ts";
 import { originsToCarry } from "./egress-lock.ts";
+import { carriedWords, wordsToCarry } from "./owner-words.ts";
 import { type AddressSources, NO_ADDRESS_SOURCES, seenToCarry } from "./seen-addresses.ts";
 import { BOT_ORIGIN, BOT_REPLY_KIND, BotHops, maxBotHop } from "./bot-hops.ts";
 import { isSuperseded } from "./worker-epochs.ts";
@@ -1021,6 +1022,16 @@ export async function reconcileAnswers(
             : {}),
           ...(await originsToCarry(tx, input.conversationId as ConversationId)),
           ...(await seenToCarry(tx, input.conversationId as ConversationId, addressSources, text)),
+          // One answer can cover several of the sender's assignments: the words of each go back with it.
+          ...wordsToCarry(
+            await carriedWords(
+              tx,
+              input.conversationId as ConversationId,
+              group
+                .filter((one) => delivery.identity(one.input.destination) === identity)
+                .map((one) => one.input.submissionId),
+            ),
+          ),
           ...botAssignmentOf(input, await alsoAnswered(input, group)),
         });
         continue;

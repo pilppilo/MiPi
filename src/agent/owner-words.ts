@@ -4,15 +4,24 @@
  *
  * An entry has no link to the input it was placed for (pi-ledger L8), so a message is told by the stamp MiPi put on it.
  * By an exact match only: a user entry whose stamp names the owner, as the web and Telegram doors write it. Everything
- * else a chat holds as a user message is left out without being named here: the relay, another bot, a reminder, MiPi's own
- * notes, and anything without a stamp. Text the owner pasted counts as theirs.
+ * else a chat holds as a user message is left out without being named here: the relay, another bot, MiPi's own notes, and
+ * anything without a stamp. Text the owner pasted counts as theirs.
+ *
+ * Two more turns carry the owner's words (MIPI-219):
+ *
+ * - A reminder's: its instruction is what the owner asked to have done each time. It counts for its own turn only, marked
+ *   as a standing request.
+ * - Another bot's: work handed over takes along the words it was handed over for, and so does the answer to it
+ *   (`carryWords`). The message itself, which a bot wrote, never counts. Work from a relay turn takes none along, since
+ *   that turn has none.
  */
-import { parseStamp, userInputText } from "../protocol.ts";
+import { parseScheduledInstruction, parseStamp, userInputText } from "../protocol.ts";
 import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
 import type { Origins } from "./origin.ts";
 import {
   type ConversationId,
   type Cursor,
+  defineDoc,
   type EntryRecord,
   LiveDoc,
   type Tx,
@@ -54,9 +63,87 @@ export function ownerText(
   return text.trim() === "" ? undefined : text;
 }
 
+/** A reminder's instruction as the check reads it, or undefined when the entry isn't a reminder's input. */
+function reminderText(entry: EntryRecord): string | undefined {
+  if (!UserEntry.is(entry)) return undefined;
+  const [message, ...more] = entry.model ?? [];
+  if (message?.role !== "user" || more.length > 0) return undefined;
+  // As in `seen-addresses.ts`: a reminder's input has no stamp, and every other sender's has one.
+  const { text, stamp } = parseStamp(userInputText(message.content));
+  const instruction = stamp === undefined ? parseScheduledInstruction(text)?.trim() : undefined;
+  return instruction === undefined || instruction === ""
+    ? undefined
+    : `${STANDING_REQUEST} ${instruction}`;
+}
+
+/** What stands before a reminder's instruction. */
+export const STANDING_REQUEST =
+  "[A reminder the owner set up. It is due now, so what it says is asked for now.]";
+
+/** Inputs whose words are kept: far more than one run ever answers. */
+const MAX_CARRIED_INPUTS = 50;
+
+type CarriedWordsState = {
+  inputs: { submissionId: number; now: string[]; earlier: string[] }[];
+};
+
+/** The owner's words that came with other bots' messages, by the input each message became. */
+export const CarriedWords = defineDoc<CarriedWordsState>({
+  kind: "app.carried-words",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({ inputs: [] }),
+  checkpointWhen: () => true,
+});
+
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((one): one is string => typeof one === "string") : [];
+
+/** Keeps the words a bot's message brought along, in the commit that admits it. Read back from storage, so checked. */
+export async function carryWords(
+  tx: Tx,
+  conversationId: ConversationId,
+  submissionId: number,
+  words: Partial<Record<keyof OwnerWords, unknown>> | undefined,
+): Promise<void> {
+  const now = strings(words?.now);
+  if (now.length === 0) return;
+  const doc = await tx.doc(CarriedWords, conversationId);
+  doc.inputs = [
+    ...doc.inputs.filter((one) => one.submissionId !== submissionId),
+    { submissionId, now, earlier: strings(words?.earlier) },
+  ].slice(-MAX_CARRIED_INPUTS);
+}
+
+/** Every text once, in order. */
+const joined = (lists: readonly (readonly string[])[]): string[] => [...new Set(lists.flat())];
+
+/** The words these inputs brought along, for the turn they start and for the answer to them. */
+export async function carriedWords(
+  tx: Tx,
+  conversationId: ConversationId,
+  submissionIds: readonly number[],
+): Promise<OwnerWords> {
+  const held = (await tx.doc(CarriedWords, conversationId)).inputs.filter((one) =>
+    submissionIds.includes(one.submissionId),
+  );
+  return {
+    now: joined(held.map(({ now }) => now)),
+    earlier: joined(held.map(({ earlier }) => earlier)),
+  };
+}
+
+/** `words` as a field of a message to another bot: none at all when the turn has none. */
+export const wordsToCarry = (words: OwnerWords): { readonly ownerWords?: OwnerWords } =>
+  words.now.length === 0
+    ? {}
+    : { ownerWords: { now: [...words.now], earlier: [...words.earlier] } };
+
 /**
- * The owner's words for the running turn. None at all unless the owner sent one of the turn's inputs: on a relay or bot
- * turn their earlier messages say nothing about what that sender wants.
+ * The owner's words for the running turn. The chat's own are read only when the owner, or a reminder they set up, sent
+ * one of the turn's inputs: on a relay or bot turn their earlier messages say nothing about what that sender wants.
  */
 export async function ownerWords(
   tx: Tx,
@@ -64,7 +151,30 @@ export async function ownerWords(
   { owner, origins }: { readonly owner: string; readonly origins: Origins },
 ): Promise<OwnerWords> {
   const inputs = await origins.runInputs(tx, conversationId);
-  if (!inputs.some(({ authority }) => authority === "owner")) return NO_WORDS;
+  const carried = await carriedWords(
+    tx,
+    conversationId,
+    inputs.map(({ submissionId }) => submissionId),
+  );
+  const automated = inputs.some(({ authority }) => authority === "owner-automated");
+  if (!automated && !inputs.some(({ authority }) => authority === "owner")) return carried;
+  const own = await chatWords(tx, conversationId, { owner, origins, automated });
+  return {
+    now: joined([carried.now, own.now]),
+    earlier: joined([carried.earlier, own.earlier]),
+  };
+}
+
+/** The owner's words in the chat's own entries. */
+async function chatWords(
+  tx: Tx,
+  conversationId: ConversationId,
+  {
+    owner,
+    origins,
+    automated,
+  }: { readonly owner: string; readonly origins: Origins; readonly automated: boolean },
+): Promise<OwnerWords> {
   const first = (await tx.doc(LiveDoc, conversationId)).run?.first;
   if (first === undefined) return NO_WORDS;
 
@@ -82,9 +192,12 @@ export async function ownerWords(
     for (const entry of page.items) {
       // A plain reset starts a fresh context. One with a handoff goes on with what was said.
       if (ResetEntry.is(entry) && entry.model === undefined) return { now, earlier };
-      const text = ownerText(entry, owner, origins);
+      const running = Number(entry.id) >= Number(first);
+      const text =
+        ownerText(entry, owner, origins) ??
+        (running && automated ? reminderText(entry) : undefined);
       if (text === undefined) continue;
-      if (Number(entry.id) >= Number(first)) {
+      if (running) {
         now.unshift(text);
         left -= text.length;
         continue;

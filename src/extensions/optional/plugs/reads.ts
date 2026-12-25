@@ -38,7 +38,7 @@ const CHANGING = new Set(
 );
 
 /** Arguments that say which of a tool's actions a call takes. */
-const ACTION_ARGUMENTS = ["action", "operation", "method"] as const;
+export const ACTION_ARGUMENTS = ["action", "operation", "method"] as const;
 
 /** Words in an argument's name that say the tool runs what it is given. */
 const CODE = new Set(
@@ -48,7 +48,7 @@ const CODE = new Set(
 );
 
 /** `getJiraIssue`, `notion-get-users` and `ns:web_search_exa` as lower-case words. */
-const wordsOf = (name: string): string[] =>
+export const wordsOf = (name: string): string[] =>
   name
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
@@ -56,11 +56,11 @@ const wordsOf = (name: string): string[] =>
     .split(/[^\p{L}\p{N}]+/u)
     .filter((word) => word !== "");
 
-type ReadPlug = Pick<PlugConfig, "name" | "url">;
-type ReadTool = Pick<CachedTool, "name" | "inputSchema">;
+export type ReadPlug = Pick<PlugConfig, "name" | "url">;
+export type ReadTool = Pick<CachedTool, "name" | "inputSchema">;
 
 /** The words a service's own name may put in front of its tools': never a reading or a changing word. */
-function serviceWords(plug: ReadPlug): ReadonlySet<string> {
+export function serviceWords(plug: ReadPlug): ReadonlySet<string> {
   const entry = directoryEntryFor(PLUG_DIRECTORY, plug.url);
   const host = URL.parse(plug.url)?.hostname.split(".") ?? [];
   return new Set(
@@ -87,7 +87,7 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
 /** Every field in `value`, at any depth. */
-function* fieldsIn(value: unknown): Generator<readonly [name: string, value: unknown]> {
+export function* fieldsIn(value: unknown): Generator<readonly [name: string, value: unknown]> {
   if (Array.isArray(value)) {
     for (const one of value) yield* fieldsIn(one);
   } else if (isRecord(value)) {
@@ -99,7 +99,7 @@ function* fieldsIn(value: unknown): Generator<readonly [name: string, value: unk
 }
 
 /** The arguments a tool's kept schema names. The server wrote it: only their names and choices are read. */
-function argumentsOf(tool: ReadTool): {
+export function argumentsOf(tool: ReadTool): {
   readonly top: Readonly<Record<string, Property | null>>;
   /** Every name a call may use, those inside other arguments too. */
   readonly names: readonly string[];
@@ -117,7 +117,7 @@ function argumentsOf(tool: ReadTool): {
   return { top: top as Readonly<Record<string, Property | null>>, names };
 }
 
-const takesCode = (argumentNames: readonly string[]): boolean =>
+export const takesCode = (argumentNames: readonly string[]): boolean =>
   argumentNames.some((name) => wordsOf(name).some((word) => CODE.has(word)));
 
 const isAction = (name: string): boolean => (ACTION_ARGUMENTS as readonly string[]).includes(name);
