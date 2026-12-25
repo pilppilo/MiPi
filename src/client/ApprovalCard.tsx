@@ -6,11 +6,9 @@ import {
 } from "../protocol.ts";
 import { BROWSER_ENABLE_LOCK_REASON } from "../lib/browser.ts";
 import type { DecisionResult } from "./session/session-client.ts";
-import { CallDetails, CardError, CardHead, CardRow, CardWarning } from "./ApprovalCardParts.tsx";
-import { COMPUTER_GRANT, computerReason } from "./computer-reason.ts";
 import { LoginRequestCard } from "./LoginRequestCard.tsx";
 import { MissingSecretCard } from "./MissingSecretCard.tsx";
-import { toolAsk } from "./names.ts";
+import { toolName } from "./names.ts";
 import { Pill, Segmented } from "./settings-ui.tsx";
 
 /** When a request times out, as the owner reads it: a time today, or a date and time. */
@@ -22,19 +20,6 @@ export function expiryText(expiresAt: number, now: number = Date.now()): string 
     ? `Expires at ${time}`
     : `Expires ${at.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
 }
-
-/** Why a card asks when nothing is wrong: a setting of the owner's, or a first use. */
-const ROUTINE_REASONS: ReadonlySet<string> = new Set([
-  "tool-ask-first",
-  "vault-always-ask",
-  "vault-first-use",
-  "vault-not-allowlisted",
-  "vault-shared-name",
-]);
-
-/** Anything not known to be routine is a warning, so a reason this build doesn't know is never small print. */
-const isWarning = (reasonCode: string | undefined): boolean =>
-  reasonCode === undefined || !ROUTINE_REASONS.has(reasonCode);
 
 /**
  * One tool call waiting for the owner (COD-173): what it will do and why it asks, its arguments, when it times out,
@@ -81,7 +66,7 @@ export function ApprovalCard({ approval, botLabel, onOpenBrowser, ...props }: Ap
     );
   }
   const botName = botLabel?.(request.botId) ?? `#${request.botId}`;
-  const expiry = expiryOf(approval);
+  const expiry = approval.expiresAt === undefined ? undefined : expiryText(approval.expiresAt);
   switch (request.kind) {
     case "secret":
       return (
@@ -175,34 +160,41 @@ function BrowserTakeoverCard({
   const { sending, error, decide } = useDecision(disabled, onDecide);
   const headingId = useId();
   const bot = botLabel?.(approval.conversationId) ?? "A bot";
-  const busy = sending !== undefined;
   return (
-    <article className="approval-card" aria-labelledby={headingId}>
-      <CardHead id={headingId} title={`${bot} needs you`} expiry={expiryOf(approval)}>
-        <p className="approval-summary">{request.reason}</p>
-      </CardHead>
-      <CardRow label="Site">
-        <code translate="no">{request.site}</code>
-      </CardRow>
+    <article className="approval-card approval-card--browser" aria-labelledby={headingId}>
+      <header className="approval-head">
+        <span className="ui-dot ui-dot--waiting" aria-hidden="true" />
+        <h3 id={headingId}>
+          {bot} needs you in the browser on {request.site}
+        </h3>
+        {approval.expiresAt === undefined ? null : (
+          <span className="approval-expiry">{expiryText(approval.expiresAt)}</span>
+        )}
+      </header>
+      <p className="approval-summary">{request.reason}</p>
       <p className="approval-reason">
-        Open the browser, take over and do this step, then tap Done, here or in the browser. {bot}{" "}
+        Open the Browser, take over and do this step, then tap Done, here or in the Browser. {bot}{" "}
         carries on after.
       </p>
-      <CardError>{error}</CardError>
+      {error === undefined ? null : (
+        <p className="approval-error" role="alert">
+          {error}
+        </p>
+      )}
       <div className="approval-actions">
         <Pill
-          className="approval-first"
+          className="approval-deny"
           onClick={() => void decide("deny")}
-          disabled={disabled || busy}
+          disabled={disabled || sending !== undefined}
         >
           {sending === "deny" ? "Cancelling…" : "Cancel"}
         </Pill>
-        <Pill onClick={() => void decide("approve")} disabled={disabled || busy}>
+        <Pill onClick={() => void decide("approve")} disabled={disabled || sending !== undefined}>
           {sending === "approve" ? "Finishing…" : "Done"}
         </Pill>
         {onOpenBrowser === undefined ? null : (
-          <Pill primary onClick={onOpenBrowser} disabled={busy}>
-            Open browser
+          <Pill primary onClick={onOpenBrowser} disabled={sending !== undefined}>
+            Open Browser
           </Pill>
         )}
       </div>
@@ -219,38 +211,82 @@ function BrowserEnableCard({
   onDecide,
 }: BrowserCardProps<"enable">) {
   const { sending, error, decide } = useDecision(disabled, onDecide);
+  const [details, setDetails] = useState(false);
   const headingId = useId();
+  const detailsId = useId();
   const bot = botLabel?.(approval.conversationId) ?? "A bot";
-  const busy = sending !== undefined;
+  // The step's own words in full (a query, long typed text), which the summary leaves out: the owner approves both.
+  const hasArguments = approval.arguments !== "{}";
   return (
-    <article className="approval-card" aria-labelledby={headingId}>
-      <CardHead
-        id={headingId}
-        title={`Let ${inTitle(bot)} turn on the browser?`}
-        expiry={expiryOf(approval)}
-      >
-        <p className="approval-summary">{approval.summary}</p>
-      </CardHead>
-      <CardRow label="Turns on">{request.backendLabel}</CardRow>
-      {/* The step's own words in full (a query, long typed text), which the summary leaves out: the owner approves both. */}
-      {approval.arguments === "{}" ? null : (
-        <CallDetails tool={approval.tool} args={approval.arguments} />
-      )}
-      {request.lockedFrom === undefined ? null : (
-        <CardWarning>
-          {`This chat holds private data from ${request.lockedFrom}. ${BROWSER_ENABLE_LOCK_REASON}`}
-        </CardWarning>
-      )}
+    <article className="approval-card approval-card--browser" aria-labelledby={headingId}>
+      <header className="approval-head">
+        <span className="ui-dot ui-dot--waiting" aria-hidden="true" />
+        <h3 id={headingId}>{bot} wants to turn on the browser</h3>
+        {approval.expiresAt === undefined ? null : (
+          <span className="approval-expiry">{expiryText(approval.expiresAt)}</span>
+        )}
+      </header>
+      <p className="approval-summary">{approval.summary}</p>
       <p className="approval-reason">
-        This turns it on in Settings → Browser. It uses container hours, {request.hoursPerMonth} a
-        month at most, and stops after 10 minutes with nothing to do.
+        This turns on {request.backendLabel} in Settings → Browser. It uses container hours (
+        {request.hoursPerMonth} a month at most) and stops after 10 minutes with nothing to do.
       </p>
-      <CardError>{error}</CardError>
+      {request.lockedFrom === undefined ? null : (
+        <p className="approval-reason">
+          {`This chat holds private data from ${request.lockedFrom}. ${BROWSER_ENABLE_LOCK_REASON}`}
+        </p>
+      )}
+      {hasArguments ? (
+        <div className="approval-rows">
+          <button
+            type="button"
+            className="approval-row approval-row--details"
+            aria-expanded={details}
+            aria-controls={detailsId}
+            onClick={() => setDetails(!details)}
+          >
+            <span className="approval-row-title">Details</span>
+            <span className="approval-row-value">
+              <span className="approval-tool" title={approval.tool}>
+                {toolName(approval.tool)}
+              </span>
+            </span>
+            <svg
+              className={details ? "ui-chevron approval-chevron--open" : "ui-chevron"}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m9 5 7 7-7 7" />
+            </svg>
+          </button>
+          <pre id={detailsId} className="approval-arguments" hidden={!details}>
+            {approval.arguments}
+          </pre>
+        </div>
+      ) : null}
+      {error === undefined ? null : (
+        <p className="approval-error" role="alert">
+          {error}
+        </p>
+      )}
       <div className="approval-actions">
-        <Pill onClick={() => void decide("deny")} disabled={disabled || busy}>
+        <Pill
+          className="approval-deny"
+          onClick={() => void decide("deny")}
+          disabled={disabled || sending !== undefined}
+        >
           {sending === "deny" ? "Keeping off…" : "Keep off"}
         </Pill>
-        <Pill primary onClick={() => void decide("approve")} disabled={disabled || busy}>
+        <Pill
+          primary
+          onClick={() => void decide("approve")}
+          disabled={disabled || sending !== undefined}
+        >
           {sending === "approve" ? "Turning on…" : "Turn on"}
         </Pill>
       </div>
@@ -258,27 +294,21 @@ function BrowserEnableCard({
   );
 }
 
-const expiryOf = ({ expiresAt }: ApprovalSummary): string | undefined =>
-  expiresAt === undefined ? undefined : expiryText(expiresAt);
-
-/** "A bot", where the bot's name isn't known, inside a sentence. */
-const inTitle = (bot: string): string => (bot === "A bot" ? "a bot" : bot);
-
 function ToolApprovalCard({ approval, disabled, onDecide, where, botLabel }: ApprovalCardProps) {
   const [note, setNote] = useState("");
   const [choice, setChoice] = useState(approval.choice?.options[0]?.id);
   const [sending, setSending] = useState<ApprovalDecision>();
   const [error, setError] = useState<string>();
+  const [details, setDetails] = useState(false);
   const headingId = useId();
   const noteId = useId();
+  const detailsId = useId();
   const bot = botLabel?.(approval.conversationId) ?? "A bot";
-  const busy = sending !== undefined;
-  // A PC's card approves a stretch of time there, not one call (MIPI-153).
-  const computer =
-    approval.reasonCode === COMPUTER_GRANT ? computerReason(approval.reason) : undefined;
+  const action = toolName(approval.tool);
+  const hasArguments = approval.arguments !== "{}";
 
   const decide = async (decision: ApprovalDecision) => {
-    if (disabled || busy) return;
+    if (disabled || sending !== undefined) return;
     setSending(decision);
     setError(undefined);
     const result = await (decision === "approve" && choice !== undefined
@@ -296,72 +326,119 @@ function ToolApprovalCard({ approval, disabled, onDecide, where, botLabel }: App
     void decide("approve");
   };
 
-  const why =
-    approval.reason === "" ? null : isWarning(approval.reasonCode) ? (
-      <CardWarning>{computer?.risk ?? approval.reason}</CardWarning>
-    ) : (
-      <p className="approval-reason">{approval.reason}</p>
-    );
-  const reasonCode =
-    approval.reasonCode === undefined ? {} : { "data-reason": approval.reasonCode };
   return (
-    <article className="approval-card" aria-labelledby={headingId} {...reasonCode}>
-      <CardHead
-        id={headingId}
-        title={
-          computer === undefined
-            ? `${bot} wants to ${toolAsk(approval.tool)}`
-            : `Let ${inTitle(bot)} use your computer?`
-        }
-        expiry={expiryOf(approval)}
+    <article className="approval-card" aria-labelledby={headingId}>
+      <header className="approval-head">
+        <span className="ui-dot ui-dot--waiting" aria-hidden="true" />
+        <h3 id={headingId}>
+          {bot} wants to {action.toLowerCase()}
+        </h3>
+        {approval.expiresAt === undefined ? null : (
+          <span className="approval-expiry">{expiryText(approval.expiresAt)}</span>
+        )}
+      </header>
+      <p className="approval-summary">{approval.summary}</p>
+      <p
+        className="approval-reason"
+        {...(approval.reasonCode === undefined ? {} : { "data-reason": approval.reasonCode })}
       >
-        <p className="approval-summary">{approval.summary}</p>
-      </CardHead>
-      {computer?.folders === undefined ? null : (
-        <CardRow label="Folders">
-          <code translate="no">{computer.folders}</code>
-        </CardRow>
-      )}
-      {/* A call's reason points to "the arguments below"; a PC's says what the picked time allows. */}
-      {computer === undefined ? why : null}
-      <CallDetails tool={approval.tool} args={approval.arguments} where={where} />
+        {approval.reason}
+      </p>
       {approval.choice === undefined || choice === undefined ? null : (
-        <div className="approval-row approval-choice">
-          <span className="approval-row-title" aria-hidden="true">
-            {approval.choice.label}
-          </span>
+        <div className="approval-choice">
+          <span aria-hidden="true">{approval.choice.label}</span>
           <Segmented
             label={approval.choice.label}
             options={approval.choice.options}
             value={choice}
-            disabled={disabled || busy}
+            disabled={disabled || sending !== undefined}
             onChange={setChoice}
           />
         </div>
       )}
-      {computer === undefined ? null : why}
-      <CardError>{error}</CardError>
-      <form className="approval-actions" onSubmit={submit}>
-        <label htmlFor={noteId} className="visually-hidden">
-          Note for {bot} (optional)
-        </label>
-        <input
-          id={noteId}
-          type="text"
-          className="approval-note"
-          placeholder="Add a note"
-          value={note}
-          maxLength={MAX_APPROVAL_NOTE_CHARACTERS}
-          onChange={(event) => setNote(event.currentTarget.value)}
-          disabled={disabled || busy}
-        />
-        <Pill onClick={() => void decide("deny")} disabled={disabled || busy}>
+      <div className="approval-rows">
+        {hasArguments ? (
+          <button
+            type="button"
+            className="approval-row approval-row--details"
+            aria-expanded={details}
+            aria-controls={detailsId}
+            onClick={() => setDetails(!details)}
+          >
+            <span className="approval-row-title">Details</span>
+            <span className="approval-row-value">
+              <span className="approval-tool" title={approval.tool}>
+                {action}
+              </span>
+              {where === undefined ? null : ` · ${where}`}
+            </span>
+            <svg
+              className={details ? "ui-chevron approval-chevron--open" : "ui-chevron"}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m9 5 7 7-7 7" />
+            </svg>
+          </button>
+        ) : (
+          <div className="approval-row">
+            <span className="approval-row-title">Details</span>
+            <span className="approval-row-value">
+              <span className="approval-tool" title={approval.tool}>
+                {action}
+              </span>
+              {where === undefined ? null : ` · ${where}`}
+            </span>
+          </div>
+        )}
+        {hasArguments ? (
+          <pre id={detailsId} className="approval-arguments" hidden={!details}>
+            {approval.arguments}
+          </pre>
+        ) : null}
+        <form id={`${noteId}-form`} className="approval-form" onSubmit={submit}>
+          <label htmlFor={noteId} className="visually-hidden">
+            Note (optional)
+          </label>
+          <input
+            id={noteId}
+            type="text"
+            className="approval-note"
+            placeholder={`Add a note for ${bot} (optional)`}
+            value={note}
+            maxLength={MAX_APPROVAL_NOTE_CHARACTERS}
+            onChange={(event) => setNote(event.currentTarget.value)}
+            disabled={disabled || sending !== undefined}
+          />
+        </form>
+      </div>
+      {error === undefined ? null : (
+        <p className="approval-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="approval-actions">
+        <Pill
+          className="approval-deny"
+          onClick={() => void decide("deny")}
+          disabled={disabled || sending !== undefined}
+        >
           {sending === "deny" ? "Denying…" : "Deny"}
         </Pill>
-        <Pill primary type="submit" disabled={disabled || busy}>
+        <Pill
+          primary
+          type="submit"
+          form={`${noteId}-form`}
+          disabled={disabled || sending !== undefined}
+        >
           {sending === "approve" ? "Approving…" : "Approve"}
         </Pill>
-      </form>
+      </div>
     </article>
   );
 }

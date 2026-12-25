@@ -272,7 +272,7 @@ field. The card warns you when the chat read outside content, such as a web page
 came from a reminder, the relay or another bot. Review the requesting bot, site, methods and header before saving. Telegram points you to MiPi on the web.
 Always enter the value in the card, never in chat.
 
-- **Save and continue** stores the secret and gives the waiting bot its ID. It is set to **Ask on first use**, and saving
+- **Save & continue** stores the secret and gives the waiting bot its ID. It is set to **Ask on first use**, and saving
   it counts as your approval for the site the bot asked about (or the site you set on the card) when the secret may
   read. If the card warns that the chat read outside content or the request didn't start with your message, saving
   approves only the call that is waiting, and the site isn't remembered. You can choose **Ask every time** instead, or
@@ -289,10 +289,10 @@ requesting bot, the site, the purpose and the methods it wants. A site with inte
 request didn't start from your own message. Enter the login only if you expected the sign-in. Telegram only points you
 to MiPi on the web; never send a password in Telegram.
 
-- **Sign in** with **Save to Vault** unticked (the default) keeps the login encrypted for this task only, at most 20
+- **Sign in** with **Save to vault** unticked (the default) keeps the login encrypted for this task only, at most 20
   minutes, and never lists it in Settings → Vault or puts it in a backup. It ends when the task ends.
-- With **Save to Vault** ticked, MiPi adds a new login (it never replaces one) set to **Ask on first use**, or **Ask
-  every time** beside **MiPi asks**. Give it a name of its own if you already have a login for that site. The site is
+- With **Save to vault** ticked, MiPi adds a new login (it never replaces one) set to **Ask on first use**, or **Ask
+  every time** under **Advanced**. Give it a name of its own if you already have a login for that site. The site is
   remembered under **Approved sites** only after the first sign-in read works.
 - Either way, signing in is your approval for the bot's first read on that site, as long as it reads no outside
   content (such as a web page) in between. Every later read asks, since a page it read could try to steer it, and so

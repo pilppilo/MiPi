@@ -198,7 +198,7 @@ export function Sidebar({
         {here || (session.drafts.get(summary.id) ?? "").trim().length === 0 ? null : (
           <span className="bot-note">Draft</span>
         )}
-        <BotStatus
+        <BotDots
           activity={activity.get(summary.id)}
           unread={unread.has(summary.id)}
           approval={needsApproval.has(summary.id)}
@@ -530,11 +530,8 @@ export function Sidebar({
   );
 }
 
-/**
- * What a row says about its bot, at its end: one thing, the most pressing first. "Needs you" is a word (MIPI-228); work
- * and unread messages are dots, and the bot's face shows the rest.
- */
-export function BotStatus({
+/** A bot's dots for pending approvals, activity and unread messages. */
+export function BotDots({
   activity,
   unread,
   approval,
@@ -543,14 +540,27 @@ export function BotStatus({
   readonly unread: boolean;
   readonly approval: boolean;
 }) {
-  if (approval) return <span className="bot-needs-you">Needs you</span>;
-  const [kind, label] =
-    activity !== undefined
-      ? [activity, activity === "running" ? "Working" : "Waiting"]
-      : unread
-        ? ["unread", "Unread"]
-        : [];
-  return kind === undefined ? null : (
-    <span className={`bot-dot bot-dot--${kind}`} role="img" aria-label={label} title={label} />
+  return (
+    <>
+      {approval ? (
+        <span
+          className="bot-dot bot-dot--approval"
+          role="img"
+          aria-label="Needs your approval"
+          title="Needs your approval"
+        />
+      ) : null}
+      {activity === undefined ? null : (
+        <span
+          className={`bot-dot bot-dot--${activity}`}
+          role="img"
+          aria-label={activity === "running" ? "Working" : "Waiting"}
+          title={activity === "running" ? "Working" : "Waiting"}
+        />
+      )}
+      {unread ? (
+        <span className="bot-dot bot-dot--unread" role="img" aria-label="Unread" title="Unread" />
+      ) : null}
+    </>
   );
 }

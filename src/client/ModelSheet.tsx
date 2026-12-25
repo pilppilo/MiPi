@@ -1,15 +1,11 @@
 /**
- * A phone's model choice (MIPI-168): one pill in the message box, and the panel it opens above it (MIPI-228), with how
- * hard the chosen model thinks and the models by provider. Bot settings has the same on a page of its own. Each pick
- * saves at once. A wide screen keeps the two menus.
+ * A phone's model choice (MIPI-168): one pill in the message box, and the sheet it opens, with the models by provider
+ * and how hard the chosen one thinks. Each pick saves at once. A wide screen keeps the two menus.
  */
 import {
   type CSSProperties,
-  type KeyboardEvent,
   type PointerEvent,
-  type RefObject,
   useEffect,
-  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -35,6 +31,7 @@ import { CheckIcon } from "./marks.tsx";
 import { modelName } from "./names.ts";
 import type { ConversationChange, MutationResult } from "./session/session-client.ts";
 import type { ConversationSnapshot } from "./session/session-state.ts";
+import { Sheet } from "./Sheet.tsx";
 
 /** How long a saved pick shows before what the agent holds wins again, if it never says it changed. */
 const SETTLE_MS = 2_000;
@@ -75,10 +72,8 @@ export function runningModel(
 const tokens = (count: number): string =>
   count >= 1_000_000 ? `${+(count / 1_000_000).toFixed(1)}M` : `${Math.round(count / 1_000)}K`;
 
-const readsImages = (model: ModelChoice): boolean => model.input.includes("image");
-
 const about = (model: ModelChoice): string =>
-  `${tokens(model.contextWindow)} context${readsImages(model) ? ", reads images" : ""}`;
+  `${tokens(model.contextWindow)} context${model.input.includes("image") ? ", reads images" : ""}`;
 
 /**
  * What was just picked, shown at once: until the agent's own value moves, the pick is refused, or it settles unchanged.
@@ -151,208 +146,19 @@ interface ModelPaneProps {
   readonly canPick?: () => boolean;
 }
 
-/** Moves along a radio group with the arrow keys, picking as it goes. */
-function moveRadio(event: KeyboardEvent<HTMLElement>): void {
-  const direction =
-    event.key === "ArrowDown" || event.key === "ArrowRight"
-      ? 1
-      : event.key === "ArrowUp" || event.key === "ArrowLeft"
-        ? -1
-        : 0;
-  if (direction === 0) return;
-  const rows = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-  const at = rows.findIndex((row) => row === document.activeElement);
-  if (at === -1) return;
-  event.preventDefault();
-  const next = rows[(at + direction + rows.length) % rows.length]!;
-  next.focus({ preventScroll: true });
-  next.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  next.click();
-}
-
-/** Room kept above the panel, so it never runs under the chat's header. */
-const PANEL_TOP = 8;
-/** With a screen keyboard up it may cover the header, rather than be too low to use. */
-const PANEL_LEAST = 200;
-
-/**
- * The panel over the chat, above the message box (MIPI-228). It isn't modal: the message box keeps its focus, and so a
- * phone's keyboard stays up. A press outside it, Esc, the pill or typing closes it.
- */
-export function ModelPanel({
-  id,
-  pillRef,
-  imagesAttached,
-  focusInside,
+export function ModelSheet({
+  name,
   onClose,
   ...props
-}: ModelPaneProps & {
-  readonly id: string;
-  readonly pillRef: RefObject<HTMLButtonElement | null>;
-  /** A picture waits in the message box: models that can't read it say so. */
-  readonly imagesAttached: boolean;
-  /** Opened from the keyboard: its first choice takes the focus, and the pill gets it back. */
-  readonly focusInside: boolean;
-  readonly onClose: () => void;
-}) {
-  const { running, configurable, disabled } = props;
-  const panelRef = useRef<HTMLDivElement>(null);
-  const { listRef, refusal, level, pickLevel, chosen, pickModel, model, groups, canPick } =
-    useModelPicks(props);
-  const levels = effortLevels(model);
-  const shownLevel = clampEffort(model, level);
-
-  useLayoutEffect(() => {
-    const panel = panelRef.current!;
-    const fit = () => {
-      const box = panel.parentElement!.getBoundingClientRect();
-      const header = document.querySelector(".conversation-titlebar")?.getBoundingClientRect();
-      const room = box.top - Math.max(0, header?.bottom ?? 0) - 2 * PANEL_TOP;
-      panel.style.maxBlockSize = `${Math.max(PANEL_LEAST, room)}px`;
-    };
-    fit();
-    // What is chosen is in view, whichever provider has it and however many levels there are.
-    for (const row of panel.querySelectorAll<HTMLElement>('[aria-checked="true"]'))
-      row.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    if (focusInside)
-      panel
-        .querySelector<HTMLElement>('[role="radio"][tabindex="0"]')
-        ?.focus({ preventScroll: true });
-    window.addEventListener("resize", fit);
-    window.visualViewport?.addEventListener("resize", fit);
-    return () => {
-      window.removeEventListener("resize", fit);
-      window.visualViewport?.removeEventListener("resize", fit);
-    };
-  }, []);
-
-  const close = useEffectEvent((back: boolean) => {
-    // The connection may have gone meanwhile, and a pill that is off can't take it.
-    if (back && pillRef.current?.disabled === false) pillRef.current.focus({ preventScroll: true });
-    onClose();
-  });
-  useEffect(() => {
-    const outside = (event: globalThis.PointerEvent) => {
-      if (
-        event.target instanceof Node &&
-        !panelRef.current?.contains(event.target) &&
-        !pillRef.current?.contains(event.target)
-      )
-        close(false);
-    };
-    // Before the window's own Esc, which would stop the reply.
-    const key = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      close(focusInside || panelRef.current?.contains(document.activeElement) === true);
-    };
-    document.addEventListener("pointerdown", outside);
-    window.addEventListener("keydown", key, true);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      window.removeEventListener("keydown", key, true);
-    };
-  }, []);
-
-  const off = disabled || props.active === false;
+}: ModelPaneProps & { readonly name: string | undefined; readonly onClose: () => void }) {
   return (
-    <div
-      ref={panelRef}
-      id={id}
-      className="model-panel"
-      role="dialog"
-      aria-label="Model and thinking"
-      // A drag in here scrolls it: it never pulls the menu in.
-      data-own-drag="true"
-    >
-      {refusal === undefined ? null : (
-        <p className="model-panel-note model-panel-note--danger" role="alert">
-          {refusal}
-        </p>
-      )}
-      {configurable ? (
-        <>
-          <h3>Thinking</h3>
-          {levels.length < 2 ? (
-            <p className="model-panel-note">Not adjustable on this model</p>
-          ) : (
-            <div
-              className="model-panel-levels"
-              role="radiogroup"
-              aria-label="Thinking"
-              onKeyDown={(event) => {
-                if (canPick()) moveRadio(event);
-              }}
-            >
-              {levels.map((each) => (
-                <button
-                  key={each}
-                  type="button"
-                  role="radio"
-                  aria-checked={each === shownLevel}
-                  tabIndex={each === shownLevel ? 0 : -1}
-                  disabled={off}
-                  onClick={() => pickLevel(each)}
-                >
-                  {effortName(each)}
-                </button>
-              ))}
-            </div>
-          )}
-        </>
-      ) : null}
-      <div
-        ref={listRef}
-        className="model-panel-list"
-        role="radiogroup"
-        aria-label="Model"
-        onKeyDown={(event) => {
-          if (canPick()) moveRadio(event);
-        }}
-      >
-        {model !== undefined ? null : (
-          <p className="model-panel-note">{running.name} isn't available any more. Pick another.</p>
-        )}
-        {groups.map((group) => (
-          <section key={group.provider} aria-label={group.name}>
-            <h3>{group.name}</h3>
-            {group.models.map((choice) => {
-              const key = modelKey({ provider: choice.provider, modelId: choice.id });
-              const on = key === chosen;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
-                  tabIndex={on || (model === undefined && choice === groups[0]?.models[0]) ? 0 : -1}
-                  disabled={off}
-                  onClick={() => pickModel(key)}
-                >
-                  <span className="model-panel-name">
-                    {choice.name}
-                    {imagesAttached && !readsImages(choice) ? (
-                      <small>Can't read images</small>
-                    ) : null}
-                  </span>
-                  <small>
-                    {tokens(choice.contextWindow)}
-                    <span className="visually-hidden"> context</span>
-                  </small>
-                  <CheckIcon />
-                </button>
-              );
-            })}
-          </section>
-        ))}
-      </div>
-    </div>
+    <Sheet title="Model" subtitle={name} onClose={onClose}>
+      <ModelPane {...props} />
+    </Sheet>
   );
 }
 
-/** Both picks as they show and save, for the panel and for Bot settings' page. */
-function useModelPicks({
+export function ModelPane({
   running,
   configurable,
   disabled,
@@ -405,13 +211,6 @@ function useModelPicks({
   );
   const model = findModel(options, parseModelKey(chosen));
   const groups = groupModels(options);
-  return { listRef, refusal, level, pickLevel, chosen, pickModel, model, groups, canPick };
-}
-
-export function ModelPane(props: ModelPaneProps) {
-  const { running, configurable, disabled, active = true } = props;
-  const { listRef, refusal, level, pickLevel, chosen, pickModel, model, groups, canPick } =
-    useModelPicks(props);
   return (
     <>
       <div
@@ -420,7 +219,22 @@ export function ModelPane(props: ModelPaneProps) {
         role="radiogroup"
         aria-label="Model"
         onKeyDown={(event) => {
-          if (canPick()) moveRadio(event);
+          const direction =
+            event.key === "ArrowDown" || event.key === "ArrowRight"
+              ? 1
+              : event.key === "ArrowUp" || event.key === "ArrowLeft"
+                ? -1
+                : 0;
+          if (direction === 0 || !canPick()) return;
+          const rows = [
+            ...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+          ];
+          const at = rows.findIndex((row) => row === document.activeElement);
+          if (at === -1) return;
+          event.preventDefault();
+          const next = rows[(at + direction + rows.length) % rows.length]!;
+          next.focus({ preventScroll: true });
+          next.click();
         }}
       >
         {refusal === undefined ? null : (

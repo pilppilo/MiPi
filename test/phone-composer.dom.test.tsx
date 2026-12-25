@@ -1,13 +1,11 @@
-/** The message box, its model pill and the panel it opens, on a phone (MIPI-168). */
+/** The message box, its model pill and the sheet it opens, on a phone (MIPI-168). */
 import { act, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PHONE_LAYOUT } from "../src/client/marks.tsx";
-import { ModelPane, runningModel } from "../src/client/ModelSheet.tsx";
-import type { ConversationSnapshot } from "../src/client/session/session-state.ts";
 import { Sheet } from "../src/client/Sheet.tsx";
 import type { MutationResult } from "../src/client/session/session-client.ts";
 import type { PiSession } from "../src/client/usePiSession.ts";
-import type { Attachment, ModelOptions, QueuedInput } from "../src/protocol.ts";
+import type { ModelOptions, QueuedInput } from "../src/protocol.ts";
 import { ChatComposer } from "./helpers/composer.tsx";
 import { cleanup, click, mount, press } from "./helpers/dom.tsx";
 import { modelOptionsFixture } from "./helpers/model-options.ts";
@@ -36,7 +34,6 @@ interface Given {
   readonly conversationId?: number;
   readonly status?: PiSession["status"];
   readonly draft?: string;
-  readonly pictures?: readonly Attachment[];
   readonly running?: boolean;
   readonly stopping?: boolean;
   readonly sendDraft?: PiSession["sendDraft"];
@@ -54,7 +51,6 @@ function composer({
   conversationId = 1,
   status = "connected",
   draft = "",
-  pictures = [],
   running = false,
   stopping = false,
   sendDraft = () => false,
@@ -83,7 +79,7 @@ function composer({
       agent,
     },
     drafts: new Map([[conversationId, draft]]),
-    pictures: new Map([[conversationId, pictures]]),
+    pictures: new Map(),
     sending: [],
     stopping: new Set(stopping ? [conversationId] : []),
     sendDraft,
@@ -232,7 +228,7 @@ describe("the message box on a phone", () => {
   });
 });
 
-describe("the model panel (MIPI-228)", () => {
+describe("the model sheet", () => {
   it("names the model and its effort, and leaves out an effort with no choice or no capability", () => {
     const ui = open({ draft: "Hi" });
     expect(pill().textContent).toBe("DeepSeekHigh");
@@ -248,13 +244,12 @@ describe("the model panel (MIPI-228)", () => {
     const configure = vi.fn(saved);
     open({ draft: "Hi", configure });
     click(pill());
-    expect(sheet()!.getAttribute("aria-label")).toBe("Model and thinking");
+    expect(sheet()!.getAttribute("aria-label")).toBe("Model, Scout");
     expect([...sheet()!.querySelectorAll("h3")].map((h) => h.textContent)).toEqual([
-      "Thinking",
       "OpenCode Go",
       "Gateway",
     ]);
-    expect(radio("Big Model").textContent).toBe("Big Model200K context");
+    expect(radio("Big Model").textContent).toBe("Big Model200K context, reads images");
     expect(radio("DeepSeek").getAttribute("aria-checked")).toBe("true");
     await act(async () => click(radio("Big Model")));
     expect(configure).toHaveBeenCalledExactlyOnceWith(1, {
@@ -285,67 +280,22 @@ describe("the model panel (MIPI-228)", () => {
     });
   });
 
-  it("offers the levels the model takes, and no others", async () => {
+  it("has a thinking stop for each level the model takes", async () => {
     const configure = vi.fn(saved);
     open({ draft: "Hi", configure });
     click(pill());
-    const levels = () =>
-      [...sheet()!.querySelectorAll('[aria-label="Thinking"] [role="radio"]')].map(
-        (one) => `${one.textContent}${one.getAttribute("aria-checked") === "true" ? " ✓" : ""}`,
-      );
-    expect(levels()).toEqual(["Off", "Low", "High ✓"]);
-    await act(async () => click(radio("Low")));
-    expect(configure).toHaveBeenCalledExactlyOnceWith(1, { thinkingLevel: "low" });
-    expect(levels()).toEqual(["Off", "Low ✓", "High"]);
-    act(() => radio("Low").focus());
-    await act(async () => press("ArrowLeft"));
-    expect(configure).toHaveBeenLastCalledWith(1, { thinkingLevel: "off" });
-    expect(document.activeElement).toBe(radio("Off"));
-  });
-
-  it("closes on a press outside, the pill, or typing, and stays open for one inside", () => {
-    const ui = open({ draft: "Hi" });
-    const down = (target: Element) =>
-      act(() => void target.dispatchEvent(new Event("pointerdown", { bubbles: true })));
-    click(pill());
-    expect(pill().getAttribute("aria-expanded")).toBe("true");
-    down(radio("Big Model"));
-    down(pill());
-    expect(sheet()).not.toBeNull();
-    click(pill());
-    expect(sheet()).toBeNull();
-    click(pill());
-    down(document.body);
-    expect(sheet()).toBeNull();
-    click(pill());
-    const text = ui.host.querySelector("textarea")!;
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
-        text,
-        "Hi!",
-      );
-      text.dispatchEvent(new Event("input", { bubbles: true }));
+    const range = sheet()!.querySelector<HTMLInputElement>('input[type="range"]')!;
+    expect([range.max, range.value, range.getAttribute("aria-valuetext")]).toEqual([
+      "2",
+      "2",
+      "High",
+    ]);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(range, "1");
+      range.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(sheet()).toBeNull();
-  });
-
-  it("leaves the focus in the message box, so the keyboard stays up", () => {
-    const ui = open();
-    const text = ui.host.querySelector("textarea")!;
-    act(() => text.focus());
-    click(pill());
-    expect(document.activeElement).toBe(text);
-    press("Escape");
-    expect(sheet()).toBeNull();
-    expect(document.activeElement).toBe(text);
-    expect(isOpen(ui)).toBe(true);
-  });
-
-  it("says which models can't read a picture that is attached", () => {
-    open({ draft: "Hi", pictures: [{ mimeType: "image/png", data: "AAAA" }] });
-    click(pill());
-    expect(radio("DeepSeek").textContent).toContain("Can't read images");
-    expect(radio("Big Model").textContent).not.toContain("Can't read images");
+    expect(configure).toHaveBeenCalledExactlyOnceWith(1, { thinkingLevel: "low" });
+    expect(range.getAttribute("aria-valuetext")).toBe("Low");
   });
 
   it("carries a pending thinking pick into a new model before the snapshot arrives", async () => {
@@ -358,9 +308,13 @@ describe("the model panel (MIPI-228)", () => {
       options: { ...modelOptionsFixture, models: [...modelOptionsFixture.models, other] },
     });
     click(pill());
-    await act(async () => click(radio("Low")));
+    const range = sheet()!.querySelector<HTMLInputElement>('input[type="range"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(range, "1");
+      range.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     expect(configure).toHaveBeenNthCalledWith(1, 1, { thinkingLevel: "low" });
-    expect(radio("Low").getAttribute("aria-checked")).toBe("true");
+    expect(range.getAttribute("aria-valuetext")).toBe("Low");
     await act(async () => click(radio("Other Model")));
     expect(configure).toHaveBeenNthCalledWith(2, 1, {
       model: { provider: "opencode-go", modelId: "other" },
@@ -384,7 +338,11 @@ describe("the model panel (MIPI-228)", () => {
       },
     });
     click(pill());
-    await act(async () => click(radio("Low")));
+    const range = sheet()!.querySelector<HTMLInputElement>('input[type="range"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(range, "1");
+      range.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     await act(async () => click(radio("Other Model")));
     await act(async () => pending.resolve({ ok: false, message: "Older effort refused" }));
     expect(sheet()!.querySelector('[role="alert"]')).toBeNull();
@@ -409,11 +367,11 @@ describe("the model panel (MIPI-228)", () => {
     expect(sheet()!.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it("picks a model without an effort, and shows no thinking, without models.configure", async () => {
+  it("picks a model without an effort, and shows no slider, without models.configure", async () => {
     const configure = vi.fn(saved);
     open({ draft: "Hi", configure, capabilities: [] });
     click(pill());
-    expect(sheet()!.querySelector('[aria-label="Thinking"]')).toBeNull();
+    expect(sheet()!.querySelector('input[type="range"]')).toBeNull();
     await act(async () => click(radio("Big Model")));
     expect(configure).toHaveBeenCalledExactlyOnceWith(1, {
       model: { provider: "gateway", modelId: "big/model" },
@@ -471,18 +429,18 @@ describe("the model panel (MIPI-228)", () => {
     expect(vi.getTimerCount()).toBe(timers);
   });
 
-  it("leaves the app usable, closes on Esc without stopping the reply, and gives focus back", () => {
+  it("makes the app inert, closes on Esc without stopping the reply, and gives focus back", () => {
     const ui = open({ draft: "Hi", running: true });
     const onWindow = vi.fn();
     window.addEventListener("keydown", onWindow);
     act(() => pill().focus());
     click(pill());
-    expect(ui.host.inert).toBeFalsy();
-    // Opened from the keyboard: the focus is on the first choice made.
-    expect(document.activeElement).toBe(radio("High"));
+    expect(ui.host.inert).toBe(true);
+    expect(document.activeElement).toBe(sheet());
     expect(press("Escape")).toBe(false);
     passes(300);
     expect(sheet()).toBeNull();
+    expect(ui.host.inert).toBe(false);
     expect(document.activeElement).toBe(pill());
     expect(onWindow).not.toHaveBeenCalled();
     window.removeEventListener("keydown", onWindow);
@@ -538,6 +496,7 @@ it("does not mount a new sheet when the conversation changes", () => {
   expect(focus.mock.contexts.some((node) => node.getAttribute("role") === "dialog")).toBe(false);
   ui.rerender(composer({ draft: "Hi" }));
   expect(sheet()).toBeNull();
+  expect(ui.host.inert).toBe(false);
 });
 
 it("says why the latest pick was refused, and nothing once one is taken", async () => {
@@ -549,26 +508,21 @@ it("says why the latest pick was refused, and nothing once one is taken", async 
   open({ draft: "Hi", configure: () => Promise.resolve(answers.shift()!) });
   click(pill());
   const why = () => sheet()!.querySelector('[role="alert"]')?.textContent;
+  const slide = (value: string) =>
+    act(async () => {
+      const range = sheet()!.querySelector<HTMLInputElement>('input[type="range"]')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(range, value);
+      range.dispatchEvent(new Event("input", { bubbles: true }));
+    });
   await act(async () => click(radio("Big Model")));
   expect(why()).toBe("No model");
-  await act(async () => click(radio("Low")));
+  await slide("1");
   expect(why()).toBe("No effort");
-  await act(async () => click(radio("Off")));
+  await slide("0");
   expect(why()).toBeUndefined();
 });
 
 describe("dragging", () => {
-  /** Bot settings' Model page, where thinking is a slider. */
-  const page = ({ configure = saved, readOnly = false, status = "connected", agent }: Given) => (
-    <ModelPane
-      running={runningModel(modelOptionsFixture, { agent } as unknown as ConversationSnapshot)!}
-      configurable
-      disabled={readOnly || status !== "connected"}
-      onConfigure={(change) => configure(1, change)}
-      onRefusalSeen={() => undefined}
-    />
-  );
-  const slide = (): HTMLElement => document.querySelector<HTMLElement>(".thinking-slider")!;
   const touch = (target: Node, type: string, clientY: number): void => {
     const event = new Event(type, { bubbles: true, cancelable: true });
     Object.defineProperty(event, "touches", {
@@ -622,8 +576,9 @@ describe("dragging", () => {
 
   it("saves thinking where a drag lets go, and not for the right button or once disconnected", async () => {
     const configure = vi.fn(saved);
-    const ui = mount(page({ configure }));
-    const slider = slide();
+    const ui = open({ draft: "Hi", configure });
+    click(pill());
+    const slider = sheet()!.querySelector<HTMLElement>(".thinking-slider")!;
     slider.setPointerCapture = () => undefined;
     vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({ left: 0, width: 228 } as DOMRect);
     const point = (type: string, clientX: number, button = 0, pointerId = 1) =>
@@ -642,15 +597,16 @@ describe("dragging", () => {
     await point("pointerup", 114);
     expect(configure).toHaveBeenCalledExactlyOnceWith(1, { thinkingLevel: "low" });
     await point("pointerdown", 14);
-    ui.rerender(page({ configure, readOnly: true }));
+    ui.rerender(composer({ draft: "Hi", configure, readOnly: true }));
     await point("pointerup", 14);
     expect(configure).toHaveBeenCalledOnce();
   });
 
   it("allows a new thinking drag after capture is lost", async () => {
     const configure = vi.fn(saved);
-    mount(page({ configure }));
-    const slider = slide();
+    open({ draft: "Hi", configure });
+    click(pill());
+    const slider = sheet()!.querySelector<HTMLElement>(".thinking-slider")!;
     slider.setPointerCapture = () => undefined;
     vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({ left: 0, width: 228 } as DOMRect);
     const point = (type: string, clientX: number, pointerId: number) =>
@@ -672,9 +628,10 @@ describe("dragging", () => {
     "allows a new thinking drag after becoming unavailable: %s",
     async (reason) => {
       const configure = vi.fn(saved);
-      const ui = mount(page({ configure }));
+      const ui = open({ draft: "Hi", configure });
+      click(pill());
       const point = (type: string, clientX: number, pointerId: number) => {
-        const slider = slide();
+        const slider = sheet()!.querySelector<HTMLElement>(".thinking-slider")!;
         slider.setPointerCapture = () => undefined;
         vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({
           left: 0,
@@ -686,15 +643,16 @@ describe("dragging", () => {
       };
       await point("pointerdown", 14, 1);
       ui.rerender(
-        page({
+        composer({
+          draft: "Hi",
           configure,
           ...(reason === "disabled"
             ? { status: "connecting" }
             : { agent: { model: { provider: "gateway", modelId: "big/model" } } }),
         }),
       );
-      ui.rerender(page({ configure }));
-      expect(slide().querySelector("input")!.getAttribute("aria-valuetext")).toBe("High");
+      ui.rerender(composer({ draft: "Hi", configure }));
+      expect(sheet()!.querySelector("input")!.getAttribute("aria-valuetext")).toBe("High");
       expect(configure).not.toHaveBeenCalled();
       await point("pointerdown", 114, 2);
       await point("pointerup", 114, 2);
