@@ -6,6 +6,8 @@ import {
   queuedInputs,
   isPauseCall,
   QUEUE_RESUMED_KIND,
+  ACTION_DONE_KIND,
+  ACTION_HELD_KIND,
   WORK_CANCELLED_KIND,
   ResetEntry,
   ToolResultEntry,
@@ -267,6 +269,7 @@ function reduceServerEvent(state: SessionState, event: ReceivedServerEvent): Ses
       };
     case "options.updated":
     case "approvals.list":
+    case "held.list":
     case "workers.list":
       return state;
     case "session.activity":
@@ -475,6 +478,10 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
   if (entry.kind === WORK_CANCELLED_KIND) {
     const text = first === undefined ? "" : parseStamp(messageText(first)).text;
     return { ...base, role: "system", text: text || "Work cancelled" };
+  }
+  if (entry.kind === ACTION_HELD_KIND || entry.kind === ACTION_DONE_KIND) {
+    const text = first === undefined ? "" : parseStamp(messageText(first)).text;
+    return { ...base, role: "system", text };
   }
   if (CompactionEntry.is(entry)) {
     const text = first === undefined ? "" : messageText(first);

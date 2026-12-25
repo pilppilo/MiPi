@@ -77,7 +77,7 @@ export function unreadByBot(
 /** Mark both the conversation asking for approval and its parents in the drawer. */
 export function approvalsByBot(
   conversations: readonly ConversationSummary[],
-  approvals: readonly ApprovalSummary[],
+  approvals: readonly Pick<ApprovalSummary, "conversationId">[],
 ): ReadonlySet<number> {
   return unreadByBot(conversations, new Set(approvals.map(({ conversationId }) => conversationId)));
 }
@@ -90,7 +90,7 @@ export function approvalsByBot(
 export function waitingCount(
   conversations: readonly ConversationSummary[],
   unread: ReadonlySet<number>,
-  approvals: readonly ApprovalSummary[],
+  approvals: readonly Pick<ApprovalSummary, "conversationId">[],
 ): number {
   const summaries = new Map(conversations.map((summary) => [summary.id, summary]));
   const waiting = new Set(approvals.map(({ conversationId }) => conversationId));

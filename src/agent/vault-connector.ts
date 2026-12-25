@@ -203,6 +203,17 @@ export interface AgentVault {
   secretAccount(id: string): string | undefined;
   /** A secret's access mode, so an approval card can say what approving allows later (MIPI-116). */
   secretAccess(id: string): BotAccess | undefined;
+  /** Writes the owner's no (or no answer in time) to a call that uses an item into its audit. */
+  recordDenied(
+    call: {
+      readonly secretId: string;
+      readonly intent: "read" | "change";
+      readonly method: string;
+      readonly url: string;
+    },
+    caller: { readonly conversationId: number; readonly tool: string },
+    reason: string,
+  ): Promise<void>;
   /** The header a secret's value is sent in, for the approval card (MIPI-116); undefined for a login. */
   secretHeader(id: string): string | undefined;
   /** Whether `host` is already approved for a first-use secret (MIPI-116). */

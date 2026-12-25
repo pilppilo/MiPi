@@ -728,6 +728,52 @@ describe("capabilities and version skew", () => {
   });
 });
 
+describe("what waits for a yes (MIPI-201)", () => {
+  const item = {
+    id: "7",
+    conversationId: 1,
+    number: 1,
+    tool: "plug_call",
+    summary: "Call post on Board",
+    reason: "post is set to Ask first.",
+    arguments: "{}",
+    expiresAt: 5,
+  };
+
+  it("shows the list, answers it, and forgets it with the connection", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot(["actions.held"]));
+    transport.receive({ type: "held.list", held: [item] });
+    expect(client.getState().held).toEqual([item]);
+
+    const refused = client.answerHeld(["7"], "approve");
+    const command = transport.sent.at(-1)!;
+    expect(command).toMatchObject({ type: "held.answer", ids: ["7"], decision: "approve" });
+    transport.receive({
+      type: "command.result",
+      command: "held.answer",
+      requestId: command.requestId,
+      ok: false,
+      error: { code: "command_failed", message: "Already answered" },
+    });
+    await expect(refused).resolves.toEqual({ ok: false, message: "Already answered" });
+
+    transport.drop();
+    expect(client.getState().held).toEqual([]);
+    await expect(client.answerHeld(["7"], "deny")).resolves.toMatchObject({ ok: false });
+  });
+
+  it("offers nothing on an agent without it", async () => {
+    const { client, transport } = setup();
+    transport.connected();
+    transport.receive(snapshot([]));
+    transport.receive({ type: "held.list", held: [item] });
+    expect(client.getState().held).toEqual([]);
+    await expect(client.answerHeld(["7"], "approve")).resolves.toMatchObject({ ok: false });
+  });
+});
+
 describe("approval decisions", () => {
   const approval: ApprovalSummary = {
     id: "23",

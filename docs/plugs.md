@@ -113,16 +113,27 @@ Anything else counts as a change, so MiPi may ask about a tool that only reads, 
 For changes, plugs work like MCP connectors in Claude: each tool has a setting of its own.
 
 - **Allow**: its changes run without asking. For a signed-in plug, this also counts as approving the plug's address for its Vault secret: a secret that lists no sites won't ask about the site first. List the plug's host on the secret if you want the Vault to refuse every other site.
-- **Ask first**: a change waits for your yes on a card that shows the plug, the tool and its arguments.
+- **Ask first**: a change waits for your yes, in a list at the end of the turn (below).
 - **Block**: it never runs, and bots don't see it: not in the plug's list, and not its description or schema, even if a bot asks for it by name.
 
 Open a plug and set each tool under **Tools**; a change saves at once. **New tools** is the plug's default for any tool without a setting of its own, including ones the service adds later. It starts on **Ask first**.
 
-On your own turn, or a reminder's, an allowed tool's changes run whatever the chat read before, unless the private-data lock below asks or refuses. On a turn the relay or another bot started, or one that reads another bot's answer, they also wait for your yes while the chat can still see outside content (a web page, a search, a plug's answer), so a page one bot read can't make changes through another bot's allowed plug (MIPI-201). A Vault secret set to **Ask every time** always asks too: that's the secret's own setting, and it wins.
+On your own turn, or a reminder's, an allowed tool's changes run whatever the chat read before, unless the private-data lock below holds them. On a turn the relay or another bot started, or one that reads another bot's answer, they also wait for your yes while the chat can still see outside content (a web page, a search, a plug's answer), so a page one bot read can't make changes through another bot's allowed plug (MIPI-201). A Vault secret set to **Ask every time** always asks too: that's the secret's own setting, and it wins.
 
-The card says why it asks, one reason, the most serious first: a turn the relay or another bot started, data that would leave your services, data that can't be shared, the Vault's own setting, then the tool's **Ask first**.
+### Not done yet: one list, one yes
 
-A call whose arguments are too long to show on a card is refused instead of asked.
+A change that needs your yes doesn't stop the bot (MIPI-201). It isn't made, the bot carries on, and when its turn ends MiPi shows one list, **Not done yet**, with every change that waits. MiPi writes it from the exact calls, so a bot steered by a page can't reword or hide one. Each says why it waits, one reason, the most serious first: a turn the relay or another bot started, data that would leave your services, data that can't be shared, then the tool's **Ask first**.
+
+- **Yes** runs exactly what the list shows. On the web, press **Yes** for one or for all of them; **Details** shows everything a call would send. On any door, answer the list with a plain **yes**, or **yes 2**, or **yes 1 and 3**.
+- **Anything else is no yes.** "Yes, but change the title" runs nothing, and the list is gone once that message is answered. Ask for the changed version, and it goes on a new list.
+- A yes counts only as the answer to the list. If another message came in between, MiPi shows the list again instead of guessing.
+- It waits for a day, at most five in a chat. A Stop or a plain reset clears it.
+- If nobody was in the chat (another bot's work, a reminder), or MiPi isn't open, you're told as for an approval.
+- A call over 20,000 characters is refused, and the bot is told to split it. A list on Telegram cuts long arguments, and says where to read all of them.
+
+A web address MiPi refused to open because it hadn't seen it ([the address rule](vault.md)) goes on the same list, if the turn ends without it being opened.
+
+A plug whose Vault sign-in is set to **Ask every time** keeps the Vault's own card, in the middle of the turn, for each call. One whose arguments are too long to show there is refused.
 
 ## Data trust
 
@@ -139,7 +150,7 @@ Each plug has a **Data trust**, under its settings. It decides whether its answe
 - A plug's answer is recorded with its trust when it arrives. Setting a plug to **My service** later frees nothing a chat already read; setting it back, moving it to another host or removing it locks its data again at once.
 - Moving a plug to another host sets it back to **Outside**, unless you choose a trust in the same save.
 - **A reminder or a sign-in's return** counts as yours: it runs allowed tools as you would, and asks (with a notice) where you would be asked.
-- **A change from the relay or another bot** while the chat holds private data may only ask, on one of your services with only your services' data in the chat. Any other is refused.
+- **A change from the relay or another bot** while the chat holds any private data always waits for your yes.
 - Only you set trust, in Settings. A bot adding or changing a plug from chat can't.
 - The directory suggests **My service** for Linear, GitHub, Plane and Cloudflare, and **Public results only** for Exa. It only suggests: every plug starts **Outside**.
 - Setting a plug to **My service**, or letting a trusted plug's new tools run, asks you to confirm first. It lists what would run without asking, and for GitHub offers **Set write / publishing tools to Ask first**, ticked by default.

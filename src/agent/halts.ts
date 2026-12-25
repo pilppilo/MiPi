@@ -17,6 +17,7 @@ import {
 } from "./pi/durable.ts";
 import { ResetEntry } from "./pi/shared.ts";
 import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
+import { dropHeld } from "./held-doc.ts";
 
 type HaltsState = {
   /** Stops and archives so far. */
@@ -40,8 +41,9 @@ export const Halts = defineDoc<HaltsState>({
 /** A point in a conversation: its Stops and archives so far, and its newest entry. */
 export type HaltMark = { readonly count: number; readonly entry: number };
 
-/** Counts a Stop or an archive, in the commit that makes it. */
+/** Counts a Stop or an archive, in the commit that makes it. What waited for the owner's yes there goes with it. */
 export async function noteHalt(tx: Tx, conversationId: ConversationId): Promise<void> {
+  await dropHeld(tx, conversationId);
   (await tx.doc(Halts, conversationId)).count += 1;
 }
 

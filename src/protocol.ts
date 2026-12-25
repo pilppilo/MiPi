@@ -246,6 +246,11 @@ export const QUEUE_RESUMED_KIND = "app.queue-resumed";
  */
 export const WORK_CANCELLED_KIND = "app.work-cancelled";
 
+/** The list of what waits for the owner's yes, as a chat's transcript and its model have it (MIPI-201). */
+export const ACTION_HELD_KIND = "app.action-held";
+/** What came of the owner's answer to that list: what the calls returned, or that they weren't made. */
+export const ACTION_DONE_KIND = "app.action-done";
+
 /**
  * The made-up tool call that ends a response cut short to read a new message (MIPI-157, `src/agent/pauses.ts`). No tool
  * has this name, no provider gets it, and no view shows it.
@@ -920,6 +925,7 @@ export type {
 export const CORE_CAPABILITIES = [
   "chat.images",
   "chat.boundedHistory",
+  "actions.held",
   "activity",
   "approvals",
   "bot.personality",
@@ -1121,6 +1127,22 @@ export interface ApprovalSummary {
   /** Optional: a client that doesn't show it approves with the default. */
   readonly choice?: ApprovalChoice;
 }
+
+/** One call that waits for the owner's yes, or runs after it (MIPI-201), as the web shows it. */
+export type AgentHeldAction = {
+  /** What `held.answer` names. */
+  readonly id: string;
+  readonly conversationId: number;
+  /** Its place in the list, as the chat shows it. */
+  readonly number: number;
+  readonly tool: string;
+  readonly summary: string;
+  readonly reason: string;
+  /** Everything the call would send, as JSON text. */
+  readonly arguments: string;
+  readonly expiresAt: number;
+  readonly running?: true;
+};
 
 export const APPROVAL_DECISIONS = ["approve", "deny"] as const;
 export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number];
@@ -1355,6 +1377,13 @@ export type ClientCommand =
       readonly note?: string;
       /** The option picked with a yes (`ApprovalSummary.choice`). Absent: the default. */
       readonly choice?: string;
+    }
+  | {
+      /** The owner's answer to calls that wait on a chat's list (MIPI-201): they run exactly as listed, or are dropped. */
+      readonly type: "held.answer";
+      readonly requestId: string;
+      readonly ids: readonly string[];
+      readonly decision: ApprovalDecision;
     };
 export type ClientCommandType = Exclude<
   ClientCommand["type"],
@@ -1504,6 +1533,11 @@ export type ServerEvent =
       /** Every tool call waiting for the owner's approval, in every bot (COD-173): on connect, then on each change. */
       readonly type: "approvals.list";
       readonly approvals: readonly ApprovalSummary[];
+    }
+  | {
+      /** Every call that waits for the owner's yes, in every chat (MIPI-201): on connect, then on each change. */
+      readonly type: "held.list";
+      readonly held: readonly AgentHeldAction[];
     }
   | {
       /** The work bots are doing for one another (MIPI-157 PR 4, `workers`): on connect, then on each change. */
@@ -2390,6 +2424,7 @@ const commandTypes = new Set<ClientCommandType>([
   "diag.subscribe",
   "diag.unsubscribe",
   "approval.decide",
+  "held.answer",
   "history.search",
 ]);
 
@@ -2858,6 +2893,32 @@ const parseApprovalSummary = (value: unknown): ApprovalSummary => {
   };
 };
 
+const parseHeldAction = (value: unknown): AgentHeldAction => {
+  if (
+    !isRecord(value) ||
+    !isApprovalId(value.id) ||
+    !Number.isInteger(value.number) ||
+    typeof value.tool !== "string" ||
+    typeof value.summary !== "string" ||
+    typeof value.reason !== "string" ||
+    typeof value.arguments !== "string" ||
+    !Number.isFinite(value.expiresAt)
+  ) {
+    throw new Error("Held action is invalid");
+  }
+  return {
+    id: value.id,
+    conversationId: requireId(value.conversationId, "held.conversationId"),
+    number: value.number as number,
+    tool: value.tool,
+    summary: value.summary,
+    reason: value.reason,
+    arguments: value.arguments,
+    expiresAt: value.expiresAt as number,
+    ...(value.running === true ? { running: true as const } : {}),
+  };
+};
+
 /** An activity a newer agent added reads as plain work: never a reason to drop the list. */
 const parseWorkerActivity = (value: unknown): WorkerActivity => {
   if (!isRecord(value)) throw new Error("Worker activity is invalid");
@@ -3268,6 +3329,16 @@ export function parseClientCommand(message: string): ClientCommand {
         ...(toolGroups === undefined ? {} : { toolGroups }),
       };
     }
+    case "held.answer": {
+      const { ids, decision } = value;
+      if (!Array.isArray(ids) || ids.length === 0 || ids.length > 20 || !ids.every(isApprovalId)) {
+        throw new InvalidClientCommand("ids must name what waits");
+      }
+      if (decision !== "approve" && decision !== "deny") {
+        throw new InvalidClientCommand("decision must be approve or deny");
+      }
+      return { type: value.type, requestId, ids: [...new Set(ids as string[])], decision };
+    }
     case "approval.decide": {
       const approvalId = value.approvalId;
       if (!isApprovalId(approvalId)) {
@@ -3498,6 +3569,10 @@ export function parseServerEventEnvelope(message: string): ReceivedServerEvent {
     }
     case "diag.event":
       return { type: value.type, event: parseDiagEvent(value.event) };
+    case "held.list": {
+      if (!Array.isArray(value.held)) throw new Error("Held actions payload is invalid");
+      return { type: value.type, held: value.held.map(parseHeldAction) };
+    }
     case "approvals.list": {
       if (!Array.isArray(value.approvals)) throw new Error("Approvals payload is invalid");
       return { type: value.type, approvals: value.approvals.map(parseApprovalSummary) };

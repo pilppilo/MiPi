@@ -258,6 +258,11 @@ export async function seenToCarry(
   return hashes.size === 0 ? {} : { seenAddresses: [...hashes] };
 }
 
+/** The addresses in a text MiPi put together from tools' answers (`held-actions.ts`), as hashes for `mergeSeen`. */
+export const seenIn = (text: string): string[] => [
+  ...new Set(addressesIn(text).flatMap(({ url }) => hashesOf(url))),
+];
+
 /**
  * Takes in what a bot's message brought along, in the commit that admits it and before its first table write. Read back
  * from storage, so checked.

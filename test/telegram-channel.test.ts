@@ -13,10 +13,12 @@ import {
   type FauxResponseStep,
   fauxProvider,
   fauxText,
+  fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { Harness } from "@earendil-works/pi-durable";
+import { type ConversationId, Harness } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { mergeOrigins } from "../src/agent/egress-lock.ts";
 import { archiveBot } from "../src/agent/archive.ts";
 import { createBot, renameBot } from "../src/agent/bots.ts";
 import {
@@ -122,6 +124,7 @@ async function openAgent(
   models.setProvider(faux.provider);
   const composition = composeMipi({
     models,
+    readEnv: (name) => (name === "MIPI_OWNER" ? "jerome" : undefined),
     model: { provider: "faux", modelId: "faux-1" },
     ...(options.planResetAt === undefined
       ? {}
@@ -329,6 +332,47 @@ describe("Telegram admission", () => {
         expect(agent.diag[0]).toMatchObject({ reqId: "tg:1", detail: { update: "text" } });
         expect(JSON.stringify(agent.diag)).not.toMatch(/Hello/);
       } finally {
+        await agent.close();
+      }
+    }));
+
+  it("sends what waits for a yes after the answer, and a plain yes there runs it (MIPI-201)", () =>
+    inObject(async (storage) => {
+      const url = "https://made-up.example/report";
+      const agent = await openAgent(storage, {
+        responses: [
+          ...answers("Hi"),
+          fauxAssistantMessage([fauxToolCall("web_fetch", { url, question: "What is it?" })], {
+            stopReason: "toolUse",
+          }),
+          ...answers("I couldn't open that page.", "It is a report.", "The page is a report."),
+        ],
+      });
+      const fetched: string[] = [];
+      vi.stubGlobal("fetch", async (input: RequestInfo) => {
+        fetched.push(new Request(input).url);
+        return new Response("A report", { headers: { "Content-Type": "text/plain" } });
+      });
+      try {
+        await agent.channel.admit(text(1, "Hello"));
+        await agent.settle();
+        const id = (await boundId(agent.harness))! as ConversationId;
+        await agent.harness.commit((tx) => mergeOrigins(tx, id, ["private.example"]), ctx);
+        await agent.channel.admit(text(2, "Open the report"));
+        await agent.settle();
+        expect(fetched).toEqual([]);
+        expect(agent.sent.map((message) => message.text)).toEqual([
+          "Hi",
+          "I couldn't open that page.",
+          expect.stringContaining(`1. Open ${url}`),
+        ]);
+        await agent.channel.admit(text(3, "Yes"));
+        await agent.settle();
+        expect(fetched).toEqual([url]);
+        expect(agent.sent.at(-1)!.text).toBe("The page is a report.");
+        expect(agent.sent).toHaveLength(4);
+      } finally {
+        vi.unstubAllGlobals();
         await agent.close();
       }
     }));

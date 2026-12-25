@@ -305,6 +305,7 @@ describe("Pi seam contract", () => {
       "Harness",
       "InboxDoc",
       "LiveDoc",
+      "NestedCallDoc",
       "ProviderDoc",
       "ToolTask",
       "UsageDoc",
@@ -1202,6 +1203,8 @@ describe("Pi seam contract", () => {
           }, ctx);
           finish.resolve();
           expect((await submission.wait(ctx)).status).toBe("done");
+          // The run's end comes after its answer (`afterRun`): left open, it would end after the restart below.
+          await harness.waitForIdle(ctx);
           const latestEntryId = await harness.commit((tx) => tx.latestEntryId(child), ctx);
           expect(latestEntryId).toEqual(expect.any(Number));
           return { cobot, child, latestEntryId };

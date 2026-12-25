@@ -171,10 +171,11 @@ describe("tool profiles", () => {
       for (const tool of plugs)
         expect(PROFILE_TABLE[name].tools, `${name} ${tool}`).not.toContain(tool);
     }
-    // plug_call writes outside MiPi, so it asks the owner first (a self approval).
+    // plug_call writes outside MiPi. It only declares what a call does: core decides, and it never asks (MIPI-201).
     const call = PROFILES.toolsFor("main").find(({ name }) => name === "plug_call");
     expect(call?.writesOutside).toBe(true);
-    expect(call?.approval?.kind).toBe("self");
+    expect(call?.action).toBeDefined();
+    expect(call?.approval).toBeUndefined();
   });
 
   const COMPUTERS = [

@@ -9,6 +9,7 @@ import {
 } from "react";
 import { type ConversationSummary, mainConversationId } from "../protocol.ts";
 import { ActivityPanel } from "./ActivityPanel.tsx";
+import { HeldList } from "./HeldList.tsx";
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import { ChatHeader } from "./ChatHeader.tsx";
 import { Composer } from "./Composer.tsx";
@@ -280,15 +281,20 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   );
   const unread = unreadByBot(session.conversations, ownUnread);
   const approvals = hasApprovals ? session.approvals : [];
+  // Both wait for the owner: a card in the middle of a turn, or the list at the end of one (MIPI-201).
+  const waitsForOwner = [...approvals, ...session.held.filter(({ running }) => running !== true)];
+  const heldHere = session.held.filter(
+    ({ conversationId }) => conversationId === activeConversationId,
+  );
   // Unknown until the session's list arrives: the icon keeps its last number rather than blinking to none.
   const waiting =
     session.conversations.length === 0
       ? undefined
-      : waitingCount(session.conversations, ownUnread, approvals);
+      : waitingCount(session.conversations, ownUnread, waitsForOwner);
   useEffect(() => {
     if (waiting !== undefined) showWaiting(webPlatform, waiting);
   }, [waiting]);
-  const needsApproval = approvalsByBot(session.conversations, approvals);
+  const needsApproval = approvalsByBot(session.conversations, waitsForOwner);
   const approvalsHere = approvals.filter(
     ({ conversationId }) => conversationId === activeConversationId,
   );
@@ -971,6 +977,14 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                 </li>
               ))}
             </ol>
+          ) : null}
+
+          {space === "chat" && heldHere.length > 0 ? (
+            <HeldList
+              items={heldHere}
+              disabled={!isConnected || readOnly}
+              onAnswer={session.answerHeld}
+            />
           ) : null}
 
           <Composer

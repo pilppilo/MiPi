@@ -21,6 +21,7 @@
  * Tools reach the agent's vault from their registry snapshot (`vaultOf(api.registry)`), bound on the agent's own core
  * extension, as connectors are (`vault-connector.ts`). Core code: it names no door, extension or provider.
  */
+export { askFacts, turnFacts } from "./turn-facts.ts";
 import {
   SECRET_ID,
   PERSONAL_CATEGORIES,
@@ -85,10 +86,7 @@ import {
   type VaultStatus,
 } from "./vault-connector.ts";
 import { ConversationMeta } from "./conversations.ts";
-import { connectorsOf } from "./connectors.ts";
-import type { Origins, RunInput } from "./origin.ts";
-import { contextTouched, runTouched, untrustedToolNames } from "./untrusted.ts";
-import { type PrivateOriginEntry, readOriginEntries } from "./egress-lock.ts";
+import { runTouched, untrustedToolNames } from "./untrusted.ts";
 import { clampRawBytes, FETCH_TIMEOUT_MS, MAX_REDIRECTS, readCapped } from "./outbound.ts";
 import { normalHost } from "./settings.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
@@ -3980,60 +3978,6 @@ export async function resolveBotId(
       return undefined;
     }
   }
-}
-
-const ownersOwn = (authority: RunInput["authority"]): boolean =>
-  authority === "owner" || authority === "owner-automated";
-
-const hostsOfEntries = (entries: readonly PrivateOriginEntry[]): string[] =>
-  [...new Set(entries.map(({ host }) => host))].sort();
-
-/**
- * What the ask decision needs to know about the running turn: whether the chat can still see untrusted content (since
- * its last plain reset, MIPI-122), whether any input
- * has authority other than the owner's (or there is none), and whether any is automated. Read in the tool's commit.
- */
-export async function askFacts(
-  tx: Parameters<typeof runTouched>[0] & Tx,
-  registry: Pick<RegistrySnapshot, "extension">,
-  conversationId: ConversationId,
-  callId?: string,
-): Promise<AskFacts> {
-  return turnFacts(
-    tx,
-    connectorsOf(registry).origins,
-    untrustedToolNames(registry),
-    conversationId,
-    callId,
-  );
-}
-
-/** `askFacts` from the parts themselves: the composition's origins and untrusted tools (the approval card, MIPI-117). */
-export async function turnFacts(
-  tx: Parameters<typeof runTouched>[0] & Tx,
-  origins: Pick<Origins, "runInputs">,
-  untrustedTools: ReadonlySet<string>,
-  conversationId: ConversationId,
-  callId?: string,
-): Promise<AskFacts> {
-  const inputs = await origins.runInputs(tx, conversationId);
-  const entries = await readOriginEntries(tx, conversationId);
-  return {
-    // The chat, not just this run (MIPI-122): a page or a secret's response read in an earlier turn is still in the
-    // model's context until a plain reset, and can steer this call as well.
-    untrustedRun: await contextTouched(tx, conversationId, untrustedTools, callId),
-    nonOwnerInput: inputs.length === 0 || inputs.some(({ authority }) => authority !== "owner"),
-    // Fails closed (MIPI-154): an input whose registration names no authority counts as external, automated or not.
-    externalInput: inputs.length === 0 || inputs.some(({ authority }) => !ownersOwn(authority)),
-    externalSources: [
-      ...new Set(
-        inputs.filter(({ authority }) => !ownersOwn(authority)).map(({ origin }) => origin.source),
-      ),
-    ],
-    automated: inputs.some(({ origin }) => origin.automated),
-    privateOrigins: hostsOfEntries(entries),
-    privateOriginEntries: entries,
-  };
 }
 
 /**

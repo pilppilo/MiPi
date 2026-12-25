@@ -23,6 +23,8 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { describe, expect, it, vi } from "vitest";
 import { withSpikeToken } from "./spike.ts";
 import { Bots, clearBotFields, ConversationMeta } from "../src/agent/conversations.ts";
+import { mergeOrigins } from "../src/agent/egress-lock.ts";
+import { HELD_GONE } from "../src/agent/held-actions.ts";
 import { createBot, createCobot } from "../src/agent/bots.ts";
 import { PROFILES } from "./mipi.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
@@ -48,7 +50,7 @@ import { DeliverScheduledInstruction } from "../src/extensions/builtin/reminders
 import { MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
 import { approvalsIn, noticeText } from "../src/agent/approvals.ts";
 import { Vault } from "../src/agent/vault.ts";
-import type { ApprovalSummary, VaultItem, VaultList } from "../src/protocol.ts";
+import type { AgentHeldAction, ApprovalSummary, VaultItem, VaultList } from "../src/protocol.ts";
 import { clampThinkingLevel, goModels, MODEL_PROVIDER } from "../src/agent/pi/models.ts";
 import { GO_MODELS_URL } from "../src/extensions/optional/opencode-go/models.ts";
 import { GO_USAGE_URL } from "../src/extensions/optional/opencode-go/usage.ts";
@@ -151,12 +153,12 @@ const jsonMessages = (socket: WebSocket) => {
       }
     },
     /**
-     * Session snapshot, the pending approvals, the bots' looks and their work for one another, the bound bot's view
+     * Session snapshot, the pending approvals, what waits for a yes, the bots' looks and their work for one another, the bound bot's view
      * (MiPi's at first), and typing presence: the bot's id.
      */
     skipConnectFrames: async (): Promise<number> => {
       let opened: number | undefined;
-      for (let index = 0; index < 6; index++) {
+      for (let index = 0; index < 7; index++) {
         const frame = await next<{ type?: string; conversationId?: number }>();
         if (frame.type === "conversation.view") opened = frame.conversationId;
       }
@@ -2497,6 +2499,7 @@ describe("chat application", () => {
         activity: { tasks: {} },
         // What the agent can do beyond chat (COD-246).
         capabilities: [
+          "actions.held",
           "activity",
           "approvals",
           "bot.marks",
@@ -2521,6 +2524,8 @@ describe("chat application", () => {
     const main = session.session.conversations[0]!.id;
     // Nothing waits for the owner's approval (COD-173).
     await expect(messages.next()).resolves.toEqual({ type: "approvals.list", approvals: [] });
+    // Nor for a yes at the end of a turn (MIPI-201).
+    await expect(messages.next()).resolves.toEqual({ type: "held.list", held: [] });
     // No bot has a look of its own yet (MIPI-39).
     await expect(messages.next()).resolves.toEqual({ type: "bot.marks", marks: [] });
     // No bot works for another (MIPI-157 PR 4).
@@ -3208,6 +3213,80 @@ describe("chat application", () => {
       }
     },
   );
+
+  it("shows every tab what waits for a yes, and drops it on a no (MIPI-201)", async () => {
+    const sessionId = "held-actions";
+    // An earlier process: MiPi tried to open an address nobody showed it, while its chat held private data.
+    const models = createModels();
+    const faux = fauxProvider();
+    faux.setResponses([
+      fauxAssistantMessage(
+        [fauxToolCall("web_fetch", { url: "https://made-up.example/x", question: "What is it?" })],
+        {
+          stopReason: "toolUse",
+        },
+      ),
+      fauxAssistantMessage([fauxText("I couldn't open it.")]),
+    ]);
+    models.setProvider(faux.provider);
+    const main = await seedSession(
+      sessionId,
+      createHarnessOptions({ models, model: { provider: "faux", modelId: "faux-1" } }),
+      async (harness) => {
+        const main = (await harness.commit(
+          async (tx) => (await tx.doc(Bots)).mainId,
+          BACKGROUND_CONTEXT,
+        ))! as ConversationId;
+        await harness.commit(
+          (tx) => mergeOrigins(tx, main, ["private.example"]),
+          BACKGROUND_CONTEXT,
+        );
+        const conversation = (await harness.conversation(main, BACKGROUND_CONTEXT))!;
+        await conversation.configure(
+          { model: { provider: "faux", modelId: "faux-1" } },
+          BACKGROUND_CONTEXT,
+        );
+        await conversation.submit(
+          { type: "input", content: "Open it", requestId: "web:seed" },
+          BACKGROUND_CONTEXT,
+        );
+        await conversation.waitForIdle(BACKGROUND_CONTEXT);
+        return main;
+      },
+    );
+    const response = await openSession(sessionSocketUrl(sessionId, "owner", "answerer"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    try {
+      type List = { type: "held.list"; held: readonly AgentHeldAction[] };
+      const listed = await messages.nextMatching<List>((frame) => frame.type === "held.list");
+      expect(listed.held).toMatchObject([
+        { conversationId: main, number: 1, summary: "Open https://made-up.example/x" },
+      ]);
+      const answer = (requestId: string) =>
+        socket.send(
+          JSON.stringify({
+            type: "held.answer",
+            requestId,
+            ids: [listed.held[0]!.id],
+            decision: "deny",
+          }),
+        );
+      answer("first");
+      await expect(
+        messages.nextMatching<List>((frame) => frame.type === "held.list"),
+      ).resolves.toMatchObject({ held: [] });
+      answer("second");
+      await expect(
+        messages.nextMatching<{ type?: string; requestId?: string }>(
+          (frame) => frame.type === "command.result" && frame.requestId === "second",
+        ),
+      ).resolves.toMatchObject({ ok: false, error: { message: HELD_GONE } });
+    } finally {
+      socket.close(1000, "test complete");
+    }
+  });
 
   it("asks the owner on the web to save a lesson from a turn that read a page, and saves it once approved (COD-173)", async () => {
     const sessionId = "approval-remember";
