@@ -273,6 +273,11 @@ describe("formatted replies (COD-190)", () => {
       ["https://example.com/billing/", "/billing"],
       ["https://example.com/a/b", "/…/b"],
       ["https://example.com/a/b/c/?x=1&y=2#z", "/…/c"],
+      ["https://example.com/caf%C3%A9", "/café"],
+      ["https://example.com/a%20b", "/a%20b"],
+      ["https://example.com/a%E2%80%AEb", "/a%E2%80%AEb"],
+      ["https://example.com/%FF", "/%FF"],
+      [`https://example.com/${"%C3%A9".repeat(41)}`, `/${"é".repeat(40)}…`],
       [`https://example.com/${"a".repeat(41)}`, `/${"a".repeat(40)}…`],
     ] as const) {
       const escaped = href.replaceAll("&", "&amp;");

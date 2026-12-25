@@ -5,6 +5,8 @@ import { Markdown } from "../src/client/Markdown.tsx";
 import { cleanup, mount } from "./helpers/dom.tsx";
 
 const status = (at: number) => document.querySelectorAll('[role="status"]')[at]?.textContent;
+const label = (at: number) =>
+  document.querySelectorAll('[aria-label="Copy code"]')[at]?.textContent;
 const pressCopy = (at: number) =>
   act(async () => {
     document.querySelectorAll<HTMLButtonElement>('[aria-label="Copy code"]')[at]!.click();
@@ -30,13 +32,15 @@ describe("a code block's Copy", () => {
     mount(<Markdown text={"```sh\none\n```\n\ntext\n\n```\ntwo\nlines\n```"} />);
     await pressCopy(1);
     expect(writeText.mock.calls).toEqual([["two\nlines"]]);
-    expect([status(0), status(1)]).toEqual(["Copy", "Copied"]);
+    expect([status(0), status(1)]).toEqual(["", "Copied"]);
+    expect([label(0), label(1)]).toEqual(["Copy", "Copied"]);
     await wait(1000);
     await pressCopy(1);
     await wait(1000);
     expect(status(1)).toBe("Copied");
     await wait(500);
-    expect(status(1)).toBe("Copy");
+    expect(status(1)).toBe("");
+    expect(label(1)).toBe("Copy");
   });
 
   it("says when the browser refuses", async () => {

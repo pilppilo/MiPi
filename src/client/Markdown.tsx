@@ -25,13 +25,26 @@ const SHORT_PATH = 40;
 /** How long "Copied" shows. */
 const COPY_NOTICE_MS = 1500;
 
+/** An address's path as a browser shows it (`/café`), or as it is where that can't be read or could hide something. */
+function readablePath(path: string): string {
+  try {
+    const shown = decodeURI(path);
+    return /[\p{C}\p{Z}]/u.test(shown) ? path : shown;
+  } catch {
+    return path;
+  }
+}
+
 /** An address without a name, short enough to read: its host and the end of its path. The link's title has all of it. */
 function shortAddress(href: string): string {
   const url = new URL(href);
-  const parts = url.pathname.split("/").filter((part) => part !== "");
+  const parts = readablePath(url.pathname)
+    .split("/")
+    .filter((part) => part !== "");
   const last = parts.at(-1);
   if (last === undefined) return url.host;
-  const shown = last.length <= SHORT_PATH ? last : `${last.slice(0, SHORT_PATH)}…`;
+  const letters = Array.from(last);
+  const shown = letters.length <= SHORT_PATH ? last : `${letters.slice(0, SHORT_PATH).join("")}…`;
   return url.host + (parts.length > 1 ? "/…/" : "/") + shown;
 }
 
@@ -119,8 +132,12 @@ function CodeBlock({
         <span>{language}</span>
         <button type="button" aria-label="Copy code" onClick={() => void copy()}>
           {notice?.text === "Copied" ? <CheckIcon /> : <CopyIcon />}
-          <span role="status">{notice?.text ?? "Copy"}</span>
+          {notice?.text ?? "Copy"}
         </button>
+        {/* Apart from the button, so only what happened is read out, not "Copy" coming back. */}
+        <span className="visually-hidden" role="status">
+          {notice?.text}
+        </span>
       </div>
       <pre>
         <code className={language === undefined ? undefined : `language-${language}`}>{text}</code>

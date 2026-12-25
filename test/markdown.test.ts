@@ -89,6 +89,18 @@ describe("addresses without a name (MIPI-216)", () => {
     ]);
   });
 
+  it("closes underscores before a word that follows directly, and reads marks after a named link", () => {
+    const url = "https://example.com/a";
+    expect(parseInline(`__${url}__—more`)).toEqual([
+      { type: "strong", children: [link(url)] },
+      text("—more"),
+    ]);
+    expect(parseInline(`[${url}](${url})_._`)).toEqual([
+      { type: "link", href: url, children: [text(url)] },
+      { type: "em", children: [text(".")] },
+    ]);
+  });
+
   it("leaves other schemes, bare hosts, logins, code and a link's own name as they are", () => {
     for (const value of [
       "javascript:alert(1)",
