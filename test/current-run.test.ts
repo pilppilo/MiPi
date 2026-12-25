@@ -15,6 +15,7 @@ import {
   type Conversation,
   type ConversationId,
   Harness,
+  LiveDoc,
   MemoryStorage,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
@@ -310,6 +311,49 @@ describe("the owner's turns are judged by the current run (MIPI-224)", () => {
         if (sameRun) await denyCard(agent, harness);
         await submission.wait(ctx);
         expect(await placed()).toBe(true);
+        expect(await reminders(harness)).toBe(sameRun ? 0 : 1);
+      } finally {
+        await harness.close(ctx);
+      }
+    },
+  );
+});
+
+describe("a run with no recorded start (MIPI-224)", () => {
+  it.each([true, false])(
+    "is read from the owner's first message in it, not the whole chat (page in this run: %s)",
+    async (sameRun) => {
+      let forgetStart = async () => {};
+      const agent = await open([
+        calls(["web_fetch", PAGE]),
+        ...(sameRun ? [] : [say("Read.")]),
+        async () => {
+          // A second message joins after the page, so the last one isn't where the run began.
+          await forgetStart();
+          return calls(["list_bots", {}]);
+        },
+        calls(SCHEDULE),
+        say("Answered."),
+      ]);
+      const { harness, main } = agent;
+      forgetStart = async () => {
+        await harness.commit(async (tx) => {
+          delete (await tx.doc(LiveDoc, main.id)).run!.first;
+        }, ctx);
+        await main.submit(
+          { type: "input", requestId: "web:joins", content: "and soon", whenBusy: "steer" },
+          ctx,
+        );
+      };
+      try {
+        if (!sameRun) await send(main, "web:read");
+        const submission = await main.submit(
+          { type: "input", requestId: "web:ask", content: "remind me" },
+          ctx,
+        );
+        if (sameRun) await denyCard(agent, harness);
+        await submission.wait(ctx);
+        expect((await cards(harness)).refs).toEqual([]);
         expect(await reminders(harness)).toBe(sameRun ? 0 : 1);
       } finally {
         await harness.close(ctx);

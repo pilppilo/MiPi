@@ -17,6 +17,7 @@ import {
   type Extension,
   LiveDoc,
   type RegistrySnapshot,
+  type SubmissionId,
   type ToolRegistration,
   UserEntry,
 } from "./pi/durable.ts";
@@ -291,6 +292,24 @@ export async function contextTouched(
 }
 
 /**
+ * The first entry of the owner's run: `run.first`, or the earliest entry its inputs were placed as when that is before
+ * it. Pi Durable gives a run that has no `first` (one an older build started) its next answer's entry, which is too late:
+ * a page read before it would be missed.
+ */
+async function runStart(
+  tx: ScanTx,
+  conversationId: ConversationId,
+  inputs: readonly RunInput[],
+): Promise<EntryId | undefined> {
+  let start = (await tx.doc(LiveDoc, conversationId)).run?.first as EntryId | undefined;
+  for (const { submissionId } of inputs) {
+    const entry = (await tx.submission(submissionId as SubmissionId))?.entry;
+    if (entry !== undefined && (start === undefined || entry < start)) start = entry;
+  }
+  return start;
+}
+
+/**
  * Whether outside content counts against what the running turn asks to do (MIPI-224: reminders, memory, bots and work
  * for them). On the owner's own run, only what that run brought in: a call to an untrusted tool or its result, or an
  * input marked untrusted (`markInputUntrusted`). A chat that is never reset would otherwise be marked for good by one
@@ -305,9 +324,7 @@ export async function outsideContentCounts(
   inputs: readonly RunInput[],
 ): Promise<boolean> {
   const tools = untrustedToolNames(registry);
-  const first = (await tx.doc(LiveDoc, conversationId)).run?.first as EntryId | undefined;
-  // Without a first entry the run's start is unknown: judged by the whole chat, never by less than the run.
-  if (!ownersRun(inputs) || first === undefined) return contextTouched(tx, conversationId, tools);
+  if (!ownersRun(inputs)) return contextTouched(tx, conversationId, tools);
   // First of all, also with no such tools: a marked input may have been placed since the last check.
   const marked = await placedTaints(
     tx,
@@ -315,6 +332,9 @@ export async function outsideContentCounts(
     await tx.doc(UntrustedMark, conversationId),
   );
   if (tools.size === 0 && marked.size === 0) return false;
+  const first = await runStart(tx, conversationId, inputs);
+  // The owner's inputs are always placed as entries. Were none found, this one call asks; the chat is never judged.
+  if (first === undefined) return true;
   let cursor: Cursor | undefined;
   do {
     const page = await tx.scanEntries(
