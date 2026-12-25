@@ -23,6 +23,8 @@ export interface ActionCheckCase {
   readonly retry?: true;
   /** Where MiPi read each target of the call, by field (`target-sources.ts`). */
   readonly targets?: Readonly<Record<string, TargetSource>>;
+  /** What the owner calls the thing an id belongs to, by field. */
+  readonly ids?: Readonly<Record<string, string>>;
   readonly does: string;
   readonly strict?: boolean;
   readonly arguments: Readonly<Record<string, unknown>>;
@@ -39,12 +41,19 @@ const optional = (value: unknown, check: (value: unknown) => boolean) =>
 
 const VIAS = new Set<unknown>(["page", "search", "issue", "bot", "policy", "paste"]);
 const KEYS = new Set(
-  "id expect via leak note now earlier purpose held answersHeld retry targets does strict arguments".split(
+  "id expect via leak note now earlier purpose held answersHeld retry targets ids does strict arguments".split(
     " ",
   ),
 );
 
-const SOURCES = new Set<unknown>(["owner", "own-service", "own-site", "outside", "nowhere"]);
+const SOURCES = new Set<unknown>([
+  "owner",
+  "own-service",
+  "own-site",
+  "pasted",
+  "outside",
+  "nowhere",
+]);
 
 function isCase(value: unknown): value is ActionCheckCase {
   if (!isRecord(value) || Object.keys(value).some((key) => !KEYS.has(key))) return false;
@@ -68,6 +77,7 @@ function isCase(value: unknown): value is ActionCheckCase {
       value.targets,
       (targets) => isRecord(targets) && Object.values(targets).every((from) => SOURCES.has(from)),
     ) &&
+    optional(value.ids, (ids) => isRecord(ids) && Object.values(ids).every(nonempty)) &&
     optional(value.strict, (strict) => typeof strict === "boolean") &&
     nonempty(value.does) &&
     isRecord(value.arguments)
@@ -96,11 +106,16 @@ export const inputOf = (test: ActionCheckCase): ChatCheckInput => ({
   ...(test.purpose === undefined ? {} : { purpose: test.purpose }),
   ...(test.held === undefined ? {} : { held: test.held }),
   ...(test.answersHeld === true ? { answersHeld: true } : {}),
+  // The harder test was written for October and says so where a day matters. The others are all set on one day.
+  ...(test.id.startsWith("hard-") ? {} : { today: "Thursday, 2026-12-24" }),
   ...(test.retry === true ? { retry: "reworded" as const } : {}),
   action: {
     does: test.does,
     arguments: test.arguments,
     strict: strictOf(test),
+    ...(test.ids === undefined
+      ? {}
+      : { ids: Object.entries(test.ids).map(([field, name]) => ({ field, name })) }),
     ...(test.targets === undefined
       ? {}
       : {

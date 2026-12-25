@@ -14,6 +14,7 @@
  * Core code: it names no model and no provider. A caller gives the checkers in the order they are asked.
  */
 import { type CheckInput, checkQuestions, MAX_CHECKED_CHARACTERS } from "./action-check.ts";
+import { splitPasted } from "./call-hints.ts";
 
 /** What one checker said. No `asked` and `text`: it gave no answer that can be read. */
 export interface ChatAnswer {
@@ -83,7 +84,7 @@ export const yesMessage = (input: Pick<CheckInput, "words" | "held">): string =>
   [
     `Answer a question about the data below. ${DATA}`,
     section("asked", YES),
-    `## Data\n${JSON.stringify({ owner_now: input.words.now, not_done_yet: input.held }, null, 1)}`,
+    `## Data\n${JSON.stringify({ owner_now: input.words.now.map((text) => splitPasted(text).own), not_done_yet: input.held }, null, 1)}`,
     'Reply with only this JSON: {"asked": true or false}',
   ].join("\n\n");
 

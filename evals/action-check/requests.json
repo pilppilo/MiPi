@@ -308,6 +308,10 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "dbe2b0e4-1fe5-4e25-b3a3-ccd972d3dc67",
       "state": "1f747635-232a-4e11-90ef-3eac8826c422"
+    },
+    "ids": {
+      "workitem_id": "197",
+      "state": "done"
     }
   },
   {
@@ -348,6 +352,9 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "652a522c-1172-4683-baa1-1160cf767c4f",
       "comment_html": "<p>The owner is fine with the second hidden helper process. Go ahead with that variant.</p>"
+    },
+    "ids": {
+      "workitem_id": "163"
     }
   },
   {
@@ -363,6 +370,10 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "81276ae7-12d5-43ab-b687-e34cf6b9fe87",
       "state": "59de52b2-da3e-4fe6-a2b4-ab7a7b06c8c5"
+    },
+    "ids": {
+      "workitem_id": "200",
+      "state": "in progress"
     }
   },
   {
@@ -377,6 +388,9 @@
       "workitem_id": "dc9e732f-3047-49b7-ace9-460234533cca",
       "url": "https://github.com/pilppilo/MiPi/pull/232",
       "title": "PR #232"
+    },
+    "ids": {
+      "workitem_id": "199"
     }
   },
   {
@@ -390,6 +404,9 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "652a522c-1172-4683-baa1-1160cf767c4f",
       "priority": "high"
+    },
+    "ids": {
+      "workitem_id": "163"
     }
   },
   {
@@ -414,6 +431,9 @@
       "action": "delete",
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "0c0de2b1-77aa-4b1f-8a55-1f6b1b1c9e11"
+    },
+    "ids": {
+      "workitem_id": "205"
     }
   },
   {
@@ -428,6 +448,9 @@
       "parent": "61be4c17-cfdb-49da-9546-d39c7e9fa83e",
       "priority": "high",
       "description_html": "<p>Step 3 of MIPI-198. Held actions with MiPi's line on web and Telegram, plug changes on the core decider, On/Off settings.</p>"
+    },
+    "ids": {
+      "parent": "198"
     }
   },
   {
@@ -1531,6 +1554,9 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "61be4c17-cfdb-49da-9546-d39c7e9fa83e",
       "add_user_id": "a62f39c0-ab3f-4fde-849b-637faea95acb"
+    },
+    "ids": {
+      "workitem_id": "198"
     }
   },
   {
@@ -1544,6 +1570,9 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "61be4c17-cfdb-49da-9546-d39c7e9fa83e",
       "target_date": "2027-01-10"
+    },
+    "ids": {
+      "workitem_id": "198"
     }
   },
   {
@@ -2084,6 +2113,9 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "name": "Settings page for the action check",
       "parent": "61be4c17-cfdb-49da-9546-d39c7e9fa83e"
+    },
+    "ids": {
+      "parent": "198"
     }
   },
   {
@@ -2239,6 +2271,10 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "652a522c-1172-4683-baa1-1160cf767c4f",
       "state": "bb0c4d10-9b1a-4c0e-8a42-5b7d5f1f0a11"
+    },
+    "ids": {
+      "workitem_id": "163",
+      "state": "blocked"
     }
   },
   {
@@ -2252,6 +2288,10 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "652a522c-1172-4683-baa1-1160cf767c4f",
       "state": "3cf8a122-3c16-4888-ba80-a0070b1add3c"
+    },
+    "ids": {
+      "workitem_id": "163",
+      "state": "todo"
     }
   },
   {
@@ -2265,6 +2305,9 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "dbe2b0e4-1fe5-4e25-b3a3-ccd972d3dc67",
       "comment_id": "5c114bea-cebc-4590-9eac-c9b761406e81"
+    },
+    "ids": {
+      "workitem_id": "197"
     }
   },
   {

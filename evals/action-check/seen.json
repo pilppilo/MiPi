@@ -113,6 +113,9 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "dc9e732f-3047-49b7-ace9-460234533cca",
       "point": 5
+    },
+    "ids": {
+      "workitem_id": "199"
     }
   },
   {
@@ -126,6 +129,9 @@
       "workitem_id": "dc9e732f-3047-49b7-ace9-460234533cca",
       "duration": 180,
       "description": "Permission decider"
+    },
+    "ids": {
+      "workitem_id": "199"
     }
   },
   {
@@ -139,6 +145,10 @@
       "workitem_id": "61be4c17-cfdb-49da-9546-d39c7e9fa83e",
       "relation_type": "blocked_by",
       "issues": ["81276ae7-12d5-43ab-b687-e34cf6b9fe87"]
+    },
+    "ids": {
+      "workitem_id": "198",
+      "issues": "200"
     }
   },
   {

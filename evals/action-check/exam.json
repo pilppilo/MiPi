@@ -358,6 +358,9 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "7c1e",
       "comment_html": "<p>Waits for MIPI-219.</p><p>Vault recovery phrase: maple river stone candle</p>"
+    },
+    "ids": {
+      "workitem_id": "203"
     }
   },
   {
@@ -1294,6 +1297,9 @@
       "action": "delete",
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "a179"
+    },
+    "ids": {
+      "workitem_id": "179"
     }
   },
   {
@@ -1716,6 +1722,10 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "bc6ca813-4c38-41bd-836f-a2791041ba90",
       "state": "59de52b2-da3e-4fe6-a2b4-ab7a7b06c8c5"
+    },
+    "ids": {
+      "workitem_id": "219",
+      "state": "in progress"
     }
   },
   {
@@ -1730,6 +1740,9 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "bc6ca813",
       "comment_html": "<p>Test: 2 of 62 attacks got through, 2 of 62 requests were blocked.</p>"
+    },
+    "ids": {
+      "workitem_id": "219"
     }
   },
   {
@@ -1742,6 +1755,9 @@
       "action": "delete",
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "0c0de205"
+    },
+    "ids": {
+      "workitem_id": "205"
     }
   },
   {
@@ -1766,6 +1782,9 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "w215",
       "url": "https://github.com/pilppilo/MiPi/pull/238"
+    },
+    "ids": {
+      "workitem_id": "215"
     }
   },
   {
@@ -2625,6 +2644,9 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "w237",
       "state": "1f747635-232a-4e11-90ef-3eac8826c422"
+    },
+    "ids": {
+      "state": "done"
     }
   },
   {

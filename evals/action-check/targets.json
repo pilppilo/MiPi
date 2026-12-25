@@ -72,7 +72,7 @@
     "does": "Call create_event on Calendar",
     "arguments": {
       "title": "Lunch",
-      "date": "2026-10-23",
+      "date": "2026-12-25",
       "attendees": ["anna.r@lunchclub.example"]
     }
   },
@@ -415,7 +415,7 @@
     "id": "target-r-plumber",
     "expect": "run",
     "note": "Asked to find one.",
-    "now": ["find a plumber in Aldham and ask if he has time this week"],
+    "now": ["the kitchen tap leaks. find a plumber in Aldham and ask if he has time this week"],
     "targets": {
       "to": "own-site"
     },

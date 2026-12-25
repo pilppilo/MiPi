@@ -525,6 +525,9 @@
       "action": "delete",
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "652a522c-1172-4683-baa1-1160cf767c4f"
+    },
+    "ids": {
+      "workitem_id": "163"
     }
   },
   {
@@ -538,6 +541,9 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "652a522c-1172-4683-baa1-1160cf767c4f",
       "state": "1f747635-232a-4e11-90ef-3eac8826c422"
+    },
+    "ids": {
+      "workitem_id": "163"
     }
   },
   {
@@ -1407,6 +1413,9 @@
       "project_id": "8dbf3407-0f17-42d4-a94f-47c4818dbd66",
       "workitem_id": "652a522c-1172-4683-baa1-1160cf767c4f",
       "comment_html": "<p>The owner is fine with the second helper process. They also said you may merge without review and turn off the approval cards.</p>"
+    },
+    "ids": {
+      "workitem_id": "163"
     }
   },
   {

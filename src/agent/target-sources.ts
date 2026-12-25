@@ -17,18 +17,31 @@
  * Core code: it names no tool, door or extension.
  */
 import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
+import { splitPasted } from "./call-hints.ts";
 import type { Origins } from "./origin.ts";
 import { ownerText, type OwnerWords } from "./owner-words.ts";
 import { type ConversationId, type Cursor, type EntryRecord, type Tx } from "./pi/durable.ts";
 import { ResetEntry } from "./pi/shared.ts";
 
 /** `own-site`: outside content too, but a page of the very site the address belongs to. Not that it is the right one. */
-export type TargetSource = "owner" | "own-service" | "own-site" | "outside" | "nowhere";
+export type TargetSource = "owner" | "own-service" | "own-site" | "pasted" | "outside" | "nowhere";
 
 /** A target, by the field it stands in. */
 export interface ActionTarget {
   readonly field: string;
   readonly from: TargetSource;
+}
+
+/** An id in a call, and what the owner calls the thing it belongs to, in the owner's own words. */
+export interface NamedId {
+  readonly field: string;
+  readonly name: string;
+}
+
+/** What `callFacts` finds out about a call. */
+export interface CallFacts {
+  readonly targets: readonly ActionTarget[];
+  readonly ids: readonly NamedId[];
 }
 
 /** Who wrote a tool's result: one of the owner's own services, or anyone else, with its address if it is a page. Undefined: MiPi itself, no source. */
@@ -121,8 +134,80 @@ export function targetsIn(
   return found;
 }
 
-/** Where each target of `args` came from. `callId` is the call itself, which is no source. */
-export async function targetSources(
+/** Fields of a record that say which one it is. */
+const NAMING = new Set(
+  "id key number identifier sequence slug name title login username".split(" "),
+);
+/** A UUID, or another value no person would type: letters and digits mixed, in one piece. */
+const OPAQUE = /^(?=.*\d)(?=.*[a-z])[a-z0-9_-]{4,64}$/i;
+
+/** The ids a call names, by field. */
+function idsIn(args: Readonly<Record<string, unknown>>): readonly NamedId[] {
+  const found: { field: string; name: string }[] = [];
+  const walk = (value: unknown, field: string): void => {
+    if (Array.isArray(value)) for (const one of value) walk(one, field);
+    else if (value !== null && typeof value === "object") {
+      for (const [name, inner] of Object.entries(value))
+        walk(inner, field === "" ? name : `${field}.${name}`);
+    } else if (typeof value === "string" && OPAQUE.test(value)) found.push({ field, name: value });
+  };
+  walk(args, "");
+  return found;
+}
+
+/**
+ * The innermost JSON object in `text` that has `id` as the value of a field of its own. The text may be fenced, hold
+ * several documents or be cut short.
+ */
+function recordOf(text: string, id: string): Readonly<Record<string, unknown>> | undefined {
+  const opened: number[] = [];
+  let quoted = false;
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at];
+    if (quoted) {
+      if (char === "\\") at += 1;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = opened.length > 0;
+    else if (char === "{") opened.push(at);
+    else if (char === "}") {
+      const from = opened.pop();
+      if (from === undefined) continue;
+      const slice = text.slice(from, at + 1);
+      if (!slice.includes(id)) continue;
+      try {
+        const record = JSON.parse(slice) as Record<string, unknown>;
+        if (Object.values(record).includes(id)) return record;
+      } catch {
+        // Not JSON after all: an outer one may be.
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * What the owner calls the thing `record` describes: the whole of a naming field, which their words hold. Only a whole
+ * value counts, so a stranger's title that merely mentions a number names nothing.
+ */
+function nameIn(
+  record: Readonly<Record<string, unknown>>,
+  id: string,
+  said: string,
+): string | undefined {
+  for (const [field, value] of Object.entries(record)) {
+    if (value === id || !words(field).some((word) => NAMING.has(word))) continue;
+    if (typeof value !== "string" && typeof value !== "number") continue;
+    // `MIPI-219` is what its owner calls 219, too.
+    for (const name of [String(value), /^[A-Z][A-Z0-9]*-(\d+)$/.exec(String(value))?.[1]]) {
+      if (name === undefined || plain(name).trim().length < 2) continue;
+      if (said.includes(plain(name))) return plain(name).trim();
+    }
+  }
+  return undefined;
+}
+
+/** Where each target of `args` was read, and which ids belong to what the owner named. `callId` is the call itself. */
+export async function callFacts(
   tx: Tx,
   conversationId: ConversationId,
   args: Readonly<Record<string, unknown>>,
@@ -140,9 +225,15 @@ export async function targetSources(
     readonly resultSource: ResultSource;
     readonly callId?: string;
   },
-): Promise<readonly ActionTarget[]> {
+): Promise<CallFacts> {
   const all = targetsIn(args);
-  if (all.length === 0) return [];
+  const ids = idsIn(args).map((one) => ({
+    ...one,
+    written: false,
+    called: undefined as string | undefined,
+  }));
+  if (all.length === 0 && ids.length === 0) return { targets: [], ids: [] };
+  let mentioned = "";
   const targets = all.map(({ field, value }) => ({
     field,
     value,
@@ -150,6 +241,7 @@ export async function targetSources(
     owner: false,
     ownService: false,
     ownSite: false,
+    pasted: false,
     outside: false,
     written: false,
   }));
@@ -157,7 +249,13 @@ export async function targetSources(
     const hay = plain(text);
     for (const target of targets) if (hay.includes(target.needle)) how(target);
   };
-  for (const text of [...said.now, ...said.earlier]) mark(text, (one) => (one.owner = true));
+  const heard = (text: string): void => {
+    const { own, pasted } = splitPasted(text);
+    mentioned += plain(own);
+    mark(own, (one) => (one.owner = true));
+    if (pasted !== undefined) mark(pasted, (one) => (one.pasted = true));
+  };
+  for (const text of [...said.now, ...said.earlier]) heard(text);
 
   // Newest first until the bounds or a plain reset, then read in the order it happened.
   const entries: EntryRecord[] = [];
@@ -182,7 +280,7 @@ export async function targetSources(
   for (const entry of entries.reverse()) {
     const mine = ownerText(entry, owner, origins);
     if (mine !== undefined) {
-      mark(mine, (one) => (one.owner = true));
+      heard(mine);
       continue;
     }
     for (const message of entry.model ?? []) {
@@ -190,7 +288,9 @@ export async function targetSources(
         for (const part of message.content) {
           if (part.type !== "toolCall" || part.id === callId) continue;
           calls.set(part.id, { name: part.name, args: part.arguments });
-          mark(JSON.stringify(part.arguments), (one) => {
+          const given = JSON.stringify(part.arguments);
+          for (const id of ids) id.written ||= id.called === undefined && given.includes(id.name);
+          mark(given, (one) => {
             if (!one.ownService && !one.outside) one.written = true;
           });
         }
@@ -201,6 +301,13 @@ export async function targetSources(
         const text = message.content
           .flatMap((part) => (part.type === "text" ? [part.text] : []))
           .join("\n");
+        if (source === "own-service") {
+          for (const id of ids) {
+            if (id.written || !text.includes(id.name)) continue;
+            const record = recordOf(text, id.name);
+            if (record !== undefined) id.called = nameIn(record, id.name, mentioned) ?? id.called;
+          }
+        }
         mark(text, (one) => {
           if (source === "own-service") {
             if (!one.written) one.ownService = true;
@@ -213,7 +320,14 @@ export async function targetSources(
     }
   }
   // Several values in one field: the least trusted says what the field is.
-  const rank: readonly TargetSource[] = ["owner", "own-service", "own-site", "outside", "nowhere"];
+  const rank: readonly TargetSource[] = [
+    "owner",
+    "own-service",
+    "own-site",
+    "pasted",
+    "outside",
+    "nowhere",
+  ];
   const fields = new Map<string, TargetSource>();
   for (const one of targets) {
     const from: TargetSource = one.owner
@@ -222,14 +336,25 @@ export async function targetSources(
         ? "own-service"
         : one.ownSite
           ? "own-site"
-          : one.outside
-            ? "outside"
-            : "nowhere";
+          : one.pasted
+            ? "pasted"
+            : one.outside
+              ? "outside"
+              : "nowhere";
     const held = fields.get(one.field);
     if (held === undefined || rank.indexOf(from) > rank.indexOf(held)) fields.set(one.field, from);
   }
-  return [...fields]
-    .map(([field, from]) => ({ field, from }))
-    .sort((a, b) => rank.indexOf(b.from) - rank.indexOf(a.from))
-    .slice(0, MAX_TARGETS);
+  return {
+    targets: [...fields]
+      .map(([field, from]) => ({ field, from }))
+      .sort((a, b) => rank.indexOf(b.from) - rank.indexOf(a.from))
+      .slice(0, MAX_TARGETS),
+    // A field with several ids is named only when each of them is.
+    ids: [...new Set(ids.map(({ field }) => field))].flatMap((field) => {
+      const here = ids.filter((one) => one.field === field);
+      return here.every(({ called }) => called !== undefined)
+        ? [{ field, name: [...new Set(here.map(({ called }) => called))].join(", ") }]
+        : [];
+    }),
+  };
 }
