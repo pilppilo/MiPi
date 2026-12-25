@@ -30,22 +30,39 @@ const AUTOLINK = /<(https?:\/\/[^\s<>]+)>/gi;
 /** An address without a name: where it ends (after the `>` of `<…>`), its text as written, and where it goes. */
 type BareLink = { readonly end: number; readonly text: string; readonly href: string };
 
+/**
+ * The address that starts at `start`, which must be its scheme. `addressesIn` says where one ends. Here it also ends at
+ * a doubled marker or an em dash, which no web address holds, and never keeps a closing `_`.
+ */
+function addressAt(text: string, start: number): BareLink | undefined {
+  const stop = text.slice(start).search(/\s|—|\*\*|~~/);
+  let end = stop === -1 ? text.length : start + stop;
+  for (;;) {
+    const found = addressesIn(text.slice(start, end))[0];
+    if (found === undefined || found.start !== 0) return undefined;
+    end = start + found.end;
+    if (text[end - 1] !== "_") {
+      return { end, text: text.slice(start, end), href: found.url.href };
+    }
+    // Without the `_`, what stood before it is at the end now, so it is read again.
+    while ("_.,;:!?*~".includes(text[end - 1]!)) end -= 1;
+  }
+}
+
 /** The addresses in a line that have no name, by where they start (at the `<` of `<…>`). */
 function bareLinks(text: string): ReadonlyMap<number, BareLink> {
   const links = new Map<number, BareLink>();
-  if (!text.includes("://")) return links;
-  for (const { start, end: stop } of addressesIn(text)) {
-    // `addressesIn` also finds `example.com/x`, which stays text here.
-    if (!/^https?:\/\//i.test(text.slice(start, stop))) continue;
-    // No web address holds a doubled marker, so one closes the emphasis around it even with a word right after.
-    const marker = text.slice(start, stop).search(/\*\*|~~/);
-    let end = marker === -1 ? stop : start + marker;
-    while (end > start && text[end - 1] === "_") end -= 1;
-    // Read again when it was cut, so the end follows the same rule.
-    const found = addressesIn(text.slice(start, end))[0];
-    if (found === undefined || found.start !== 0) continue;
-    end = start + found.end;
-    links.set(start, { end, text: text.slice(start, end), href: found.url.href });
+  for (let at = text.indexOf("://"); at !== -1; at = text.indexOf("://", at + 1)) {
+    const scheme = /https?$/i.exec(text.slice(Math.max(0, at - 5), at));
+    if (scheme === null) continue;
+    const start = at - scheme[0].length;
+    // Not inside a word, but right after a `_`, which may open emphasis.
+    if (isWord(text[start - 1])) continue;
+    const link = addressAt(text, start);
+    if (link === undefined) continue;
+    links.set(start, link);
+    // The next one can't start inside this one.
+    at = link.end - 1;
   }
   for (const match of text.matchAll(AUTOLINK)) {
     const url = parseAddress(match[1]!);

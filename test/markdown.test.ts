@@ -101,6 +101,28 @@ describe("addresses without a name (MIPI-216)", () => {
     ]);
   });
 
+  it("keeps emphasis with underscores whole around an address that holds some", () => {
+    const base = "https://example.com/a";
+    for (const url of [`${base}_/b`, `${base}_?x=1`, `${base}__?x=1`, `${base}/__init__.py`]) {
+      expect(parseInline(`_${url}_`), url).toEqual([{ type: "em", children: [link(url)] }]);
+      expect(parseInline(`__${url}__`), url).toEqual([{ type: "strong", children: [link(url)] }]);
+    }
+    expect(parseInline(`__see ${base}__—more`)).toEqual([
+      { type: "strong", children: [text("see "), link(base)] },
+      text("—more"),
+    ]);
+    expect(parseInline(`_${base}`)).toEqual([text("_"), link(base)]);
+    expect(parseInline(`xhttps://example.com/a`)).toEqual([text("xhttps://example.com/a")]);
+    expect(parseInline(`${base}_._ and ${base}_).`)).toEqual([
+      link(base),
+      text("_._ and "),
+      link(base),
+      text("_)."),
+    ]);
+    // A long run of marks is read in time.
+    expect(parseInline(`${base}${"_.".repeat(20_000)}`)[0]).toEqual(link(base));
+  });
+
   it("leaves other schemes, bare hosts, logins, code and a link's own name as they are", () => {
     for (const value of [
       "javascript:alert(1)",

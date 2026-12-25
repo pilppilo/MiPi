@@ -160,6 +160,9 @@ describe("addresses without a name (MIPI-216)", () => {
     expect(renderInline("**https://x.dev/a** and ~~https://x.dev/b~~")).toBe(
       "<b>https://x.dev/a</b> and <s>https://x.dev/b</s>",
     );
+    expect(renderInline("_https://x.dev/a_/b_ and __see https://x.dev/a__—more")).toBe(
+      "<i>https://x.dev/a_/b</i> and <b>see https://x.dev/a</b>—more",
+    );
     expect(renderInline("**https://x.dev/a**—more")).toBe("<b>https://x.dev/a</b>—more");
   });
 });
