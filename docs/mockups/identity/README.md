@@ -10,7 +10,8 @@ Open `docs/mockups/identity/index.html` in a browser. No install or build. The p
 | --------------------------------------------------- | ------------------------------------------------------------------- |
 | `phones`                                            | Three phones side by side, dark and light. Start here.              |
 | `menu`, `chat`, `approval`, `new-bot`, `chat-light` | The phone app, redrawn from the running app                         |
-| `message-box`                                       | The message box in all five states, today's and new                 |
+| `message-box`                                       | The message box in all five states                                  |
+| `appearance`                                        | Bot settings → Appearance: shape, colour and the chat colour option |
 | `model`                                             | The model sheet                                                     |
 | `chat-plans`                                        | Later, not part of MIPI-223: the bar with MIPI-174's plans          |
 | `moods`                                             | Every mood, one button each                                         |
@@ -56,6 +57,8 @@ Keep the motion small. No bounce, spin or confetti: the owner turned those down 
 ## The colours
 
 A chat takes its bot's colour, in place of the violet accent.
+
+**The owner can turn that off for a bot,** in Bot settings → Appearance → Chat colour: "Match Research" (the default) or "MiPi's colour". The avatar keeps its own colour either way. MiPi's colour means whatever MiPi has now, not always jade. MiPi's own page has no such option. A cobot's chat follows its bot's choice, and a side chat uses MiPi's colour. The menu and anything else outside a chat use MiPi's colour.
 
 | Token         | Used for                                                       |
 | ------------- | -------------------------------------------------------------- |

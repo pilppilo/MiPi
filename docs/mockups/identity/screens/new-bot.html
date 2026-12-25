@@ -343,13 +343,13 @@ Plan trips and keep my bookings in one place.</textarea>
           this.setState(s);
           if (!f) return;
           f.shape = n.shape;
-          f.b.style.backgroundPosition = pos(n.col, n.shape);
-          f.eg.forEach((e) => {
+          f.body.style.backgroundPosition = pos(n.col, n.shape);
+          f.eyes.forEach((e) => {
             e.setAttribute("fill", COL[n.col][2]);
             e.setAttribute("stroke", COL[n.col][2]);
           });
-          f.v.sq -= 0.8;
-          f.bl = f.t + 0.1;
+          f.v.squash -= 0.8;
+          f.blinkUntil = f.t + 0.1;
         }
         renderVals() {
           const s = this.state;

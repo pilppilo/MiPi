@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Bot settings: Appearance · MIPI-223</title>
+    <link rel="stylesheet" href="../mockup.css" />
+  </head>
+  <body>
+    <div id="screen">
+      <div
+        style="
+          position: relative;
+          width: 390px;
+          height: 844px;
+          box-sizing: border-box;
+          overflow: hidden;
+          background: #0b0b0c;
+          color: #f2f2f4;
+          font-family: Inter, system-ui, sans-serif;
+          font-size: 16px;
+          line-height: 1.4;
+          padding-top: 24px;
+        "
+      >
+        <div
+          style="
+            height: 820px;
+            box-sizing: border-box;
+            border-radius: 38px 38px 0 0;
+            background: #1b1b1e;
+            padding: 18px 20px 0;
+            overflow: hidden;
+          "
+        >
+          <div
+            style="
+              display: grid;
+              grid-template-columns: 44px 1fr 44px;
+              align-items: center;
+              text-align: center;
+              margin: 0 -4px 14px;
+            "
+          >
+            <a
+              href="chat.html"
+              aria-label="Back to bot settings"
+              style="
+                width: 44px;
+                height: 44px;
+                box-sizing: border-box;
+                border: 0;
+                padding: 0;
+                border-radius: 50%;
+                background: #2a2a2f;
+                color: #f2f2f4;
+                box-shadow:
+                  inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+                  0 4px 18px rgba(0, 0, 0, 0.08);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                flex: none;
+                cursor: pointer;
+                text-decoration: none;
+              "
+              ><svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.9"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                style="display: block; flex: none"
+                aria-hidden="true"
+              >
+                <path d="M15 5l-7 7 7 7" /></svg
+            ></a>
+            <h1 style="margin: 0; font-size: 17px; line-height: 1.25; font-weight: 600">
+              Appearance<span
+                style="display: block; font-size: 13px; font-weight: 400; color: #9a9aa2"
+                >Research</span
+              >
+            </h1>
+            <button
+              type="button"
+              aria-label="Surprise me"
+              onClick="{{ mix }}"
+              style="
+                width: 44px;
+                height: 44px;
+                border: 0;
+                padding: 0;
+                border-radius: 50%;
+                background: transparent;
+                color: #9a9aa2;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                cursor: pointer;
+              "
+            >
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.9"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                style="display: block; flex: none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M4 7h3.500c4 0 5 10 9 10H20M4 17h3.500c1.500 0 2.600-1.400 3.500-3.100M13.500 9.600C14.300 8 15.200 7 16.500 7H20M17.500 4.500L20 7l-2.500 2.500M17.500 14.500L20 17l-2.500 2.500"
+                />
+              </svg>
+            </button>
+          </div>
+          <button
+            type="button"
+            aria-label="Poke the bot"
+            onClick="{{ poke }}"
+            style="
+              display: flex;
+              width: 100%;
+              height: 118px;
+              border: 0;
+              padding: 0;
+              margin-bottom: 14px;
+              background: transparent;
+              cursor: pointer;
+              align-items: center;
+              justify-content: center;
+              touch-action: manipulation;
+            "
+          >
+            <div
+              id="lmain"
+              data-shape="1"
+              style="position: relative; width: 112px; height: 85.9px; flex: none"
+            >
+              <div
+                data-b="1"
+                class="sp"
+                style="
+                  position: absolute;
+                  left: -23.9px;
+                  top: -41px;
+                  width: 159.7px;
+                  height: 159.7px;
+                  transform-origin: 50% 79%;
+                  background-position: 14.286% 14.286%;
+                "
+              >
+                <svg
+                  viewBox="-35 -42 230 230"
+                  style="position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible"
+                  aria-hidden="true"
+                >
+                  <path
+                    data-e="0"
+                    d="M37.74 73.50L60.26 73.50A13 13 0 0 1 49.00 93.00L49.00 93.00A13 13 0 0 1 37.74 73.50Z"
+                    fill="#0b2a3b"
+                    stroke="#0b2a3b"
+                    stroke-width="2.500"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    data-e="1"
+                    d="M99.74 73.50L122.26 73.50A13 13 0 0 1 111.00 93.00L111.00 93.00A13 13 0 0 1 99.74 73.50Z"
+                    fill="#0b2a3b"
+                    stroke="#0b2a3b"
+                    stroke-width="2.500"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </div>
+            </div>
+          </button>
+          <div style="display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px">
+            <sc-for list="{{ shapes }}" as="s" hint-placeholder-count="7"
+              ><button
+                type="button"
+                onClick="{{ s.pick }}"
+                aria-pressed="{{ s.on }}"
+                aria-label="{{ s.name }}"
+                style="height: 46px; padding: 0; border: 0; border-radius: 12px; cursor: pointer; background: #28282c; overflow: hidden; box-shadow: {{ s.ring }}; display: flex; align-items: center; justify-content: center"
+              >
+                <span
+                  class="sp"
+                  style="display: block; flex: none; width: 47px; height: 47px; background-position: {{ s.pos }}"
+                ></span></button
+            ></sc-for>
+          </div>
+          <div
+            style="
+              margin: 6px -4px 16px;
+              display: grid;
+              grid-template-columns: repeat(8, minmax(0, 1fr));
+            "
+          >
+            <sc-for list="{{ colours }}" as="c" hint-placeholder-count="8"
+              ><button
+                type="button"
+                onClick="{{ c.pick }}"
+                aria-pressed="{{ c.on }}"
+                aria-label="{{ c.name }}"
+                style="
+                  height: 44px;
+                  padding: 0;
+                  border: 0;
+                  background: transparent;
+                  cursor: pointer;
+                  display: flex;
+                  align-items: center;
+                  justify-content: center;
+                "
+              >
+                <span
+                  style="display: block; width: 28px; height: 28px; border-radius: 50%; background: {{ c.hex }}; box-shadow: {{ c.ring }}"
+                ></span></button
+            ></sc-for>
+          </div>
+          <div style="border-top: 1px solid rgba(255, 255, 255, 0.1); padding-top: 14px">
+            <h2 style="margin: 0 0 8px; font-size: 13px; font-weight: 400; color: #9a9aa2">
+              Chat colour
+            </h2>
+            <div role="radiogroup" aria-label="Chat colour">
+              <button
+                type="button"
+                role="radio"
+                onClick="{{ toBot }}"
+                aria-checked="{{ isBot }}"
+                style="
+                  display: flex;
+                  align-items: center;
+                  gap: 12px;
+                  width: 100%;
+                  min-height: 56px;
+                  border: 0;
+                  padding: 0;
+                  background: transparent;
+                  color: #f2f2f4;
+                  font:
+                    400 16px/1.3 Inter,
+                    system-ui,
+                    sans-serif;
+                  text-align: left;
+                  cursor: pointer;
+                "
+              >
+                <span
+                  aria-hidden="true"
+                  style="width: 20px; height: 20px; border-radius: 50%; background: {{ tint }}; flex: none"
+                ></span
+                ><span style="flex: 1"
+                  >Match Research<span style="display: block; font-size: 13px; color: #9a9aa2"
+                    >Your messages and buttons take its colour</span
+                  ></span
+                ><span aria-hidden="true" style="color: #f2f2f4; opacity: {{ onBot }}"
+                  ><svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    style="display: block; flex: none"
+                    aria-hidden="true"
+                  >
+                    <path d="M5 12.500l4.500 4.500L19 7.500" /></svg
+                ></span>
+              </button>
+              <div style="border-top: 1px solid rgba(255, 255, 255, 0.1); margin-left: 32px"></div>
+              <button
+                type="button"
+                role="radio"
+                onClick="{{ toMi }}"
+                aria-checked="{{ isMi }}"
+                style="
+                  display: flex;
+                  align-items: center;
+                  gap: 12px;
+                  width: 100%;
+                  min-height: 56px;
+                  border: 0;
+                  padding: 0;
+                  background: transparent;
+                  color: #f2f2f4;
+                  font:
+                    400 16px/1.3 Inter,
+                    system-ui,
+                    sans-serif;
+                  text-align: left;
+                  cursor: pointer;
+                "
+              >
+                <span
+                  aria-hidden="true"
+                  style="
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 50%;
+                    background: #63c2a0;
+                    flex: none;
+                  "
+                ></span
+                ><span style="flex: 1"
+                  >MiPi’s colour<span style="display: block; font-size: 13px; color: #9a9aa2"
+                    >The same as in MiPi’s own chat</span
+                  ></span
+                ><span aria-hidden="true" style="color: #f2f2f4; opacity: {{ onMi }}"
+                  ><svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    style="display: block; flex: none"
+                    aria-hidden="true"
+                  >
+                    <path d="M5 12.500l4.500 4.500L19 7.500" /></svg
+                ></span>
+              </button>
+            </div>
+          </div>
+          <div
+            aria-label="Preview"
+            style="
+              margin-top: 14px;
+              padding: 14px 12px 12px;
+              border-radius: 14px;
+              background: #151517;
+              box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+              display: flex;
+              flex-direction: column;
+              gap: 12px;
+            "
+          >
+            <p
+              style="margin: 0; align-self: flex-end; padding: 8px 14px; border-radius: 19px; background: {{ bub }}; color: {{ on }}; font-size: 15px"
+            >
+              Find me a quiet air purifier
+            </p>
+            <div
+              style="
+                display: flex;
+                align-items: center;
+                height: 44px;
+                box-sizing: border-box;
+                border-radius: 22px;
+                padding: 0 6px 0 16px;
+                background: #222226;
+                box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.11);
+                font-size: 15px;
+              "
+            >
+              <span style="flex: 1">Under 200 dollars</span
+              ><span
+                style="width: 32px; height: 32px; border-radius: 50%; background: {{ act }}; color: {{ on }}; display: flex; align-items: center; justify-content: center"
+                ><svg
+                  width="17"
+                  height="17"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.9"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  style="display: block; flex: none"
+                  aria-hidden="true"
+                >
+                  <path d="M12 19V5M5.500 11.500L12 5l6.500 6.500" /></svg
+              ></span>
+            </div>
+          </div>
+          <div
+            style="
+              display: flex;
+              align-items: center;
+              justify-content: space-between;
+              margin-top: 4px;
+              font-size: 13px;
+              color: #9a9aa2;
+            "
+          >
+            Each pick saves at once.<button
+              type="button"
+              onClick="{{ reset }}"
+              style="
+                height: 44px;
+                border: 0;
+                padding: 0;
+                background: transparent;
+                color: #f2f2f4;
+                font:
+                  500 13px Inter,
+                  system-ui,
+                  sans-serif;
+                cursor: pointer;
+              "
+            >
+              Reset to default
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script src="../face.js"></script>
+    <script>
+      const SH = ["Dip", "Dome", "Peak", "Slope", "Crown", "Tabs", "Crest", "Flat"],
+        COL = [
+          ["Jade", "#63c2a0", "#062a20"],
+          ["Sky", "#7db4d2", "#0b2a3b"],
+          ["Rose", "#d898a8", "#3c1423"],
+          ["Straw", "#efcf6a", "#3b2606"],
+          ["Sand", "#dccbb2", "#33271a"],
+          ["Lilac", "#aaa3dc", "#1c1840"],
+          ["Clay", "#d98a6a", "#3a1408"],
+          ["Slate", "#97a3b0", "#151b23"],
+        ];
+      const pos = (c, s) => ((c / 7) * 100).toFixed(3) + "% " + ((s / 7) * 100).toFixed(3) + "%",
+        RING = "0 0 0 2px #1b1b1e, 0 0 0 4px #f2f2f4";
+      const SOFT = [
+        "#c2e8da",
+        "#c6e1ef",
+        "#f1d1da",
+        "#f9e8b4",
+        "#efe5d6",
+        "#dbd7f3",
+        "#f4cfc0",
+        "#d5dce3",
+      ];
+      class Component {
+        state = { shape: 1, col: 1, own: true };
+        componentDidMount() {
+          this.f = new Face("lmain", 0);
+          run(this, [this.f]);
+        }
+        componentWillUnmount() {
+          cancelAnimationFrame(this.raf);
+        }
+        paint(s) {
+          const n = { ...this.state, ...s },
+            f = this.f;
+          this.setState(s);
+          if (!f) return;
+          f.shape = n.shape;
+          f.body.style.backgroundPosition = pos(n.col, n.shape);
+          f.eyes.forEach((e) => {
+            e.setAttribute("fill", COL[n.col][2]);
+            e.setAttribute("stroke", COL[n.col][2]);
+          });
+          f.v.squash -= 0.8;
+          f.blinkUntil = f.t + 0.1;
+        }
+        renderVals() {
+          const s = this.state;
+          const at = s.own ? s.col : 0;
+          return {
+            bub: SOFT[at],
+            act: COL[at][1],
+            on: COL[at][2],
+            isBot: s.own,
+            isMi: !s.own,
+            onBot: s.own ? 1 : 0,
+            onMi: s.own ? 0 : 1,
+            toBot: () => this.setState({ own: true }),
+            toMi: () => this.setState({ own: false }),
+            reset: () => {
+              this.setState({ own: true });
+              this.paint({ shape: 1, col: 1 });
+            },
+            mix: () =>
+              this.paint({
+                shape: 1 + Math.floor(Math.random() * 7),
+                col: Math.floor(Math.random() * 8),
+              }),
+            tint: COL[s.col][1],
+            ink: COL[s.col][2],
+            poke: () => this.f && this.f.poke(),
+            shapes: SH.map((name, i) => ({
+              name,
+              on: i === s.shape,
+              pos: pos(s.col, i),
+              ring: i === s.shape ? RING : "none",
+              pick: () => this.paint({ shape: i }),
+            })).slice(1),
+            colours: COL.map(([name, hex], i) => ({
+              name,
+              hex,
+              on: i === s.col,
+              ring: i === s.col ? RING : "none",
+              pick: () => this.paint({ col: i }),
+            })),
+          };
+        }
+      }
+    </script>
+    <script src="../mockup.js"></script>
+  </body>
+</html>
