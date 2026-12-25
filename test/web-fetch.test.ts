@@ -55,6 +55,7 @@ import { fencedAnswer } from "../src/extensions/builtin/web-fetch/fenced.ts";
 import {
   ADDRESS_REMOVED,
   readerRequest,
+  MAX_LINKS,
   withPageAddresses,
 } from "../src/extensions/builtin/web-fetch/reader.ts";
 import { addressesIn } from "../src/lib/web-address.ts";
@@ -191,6 +192,113 @@ describe("HTML to text", () => {
     expect(
       await htmlLinks('<base href="/docs/"><a href="x">X</a>', "https://example.com/a/b", 5),
     ).toEqual([{ text: "X", url: "https://example.com/docs/x" }]);
+  });
+
+  it("puts the content's links before the menus', and those within the page last (MIPI-215)", async () => {
+    const page = `<header><a href="/home">Home</a><a href="/both">Menu words</a></header>
+      <nav><ul><li><a href="#one">One</a></li><li><a href="/post?a=1#two">Two</a></li><li><a href="/fr">Français</a></li></ul></nav>
+      <main><p><a href="/first">First</a> <a href="#note">[1]</a> <a href="/both">Both</a>
+      <a href="/other#part">Another page's part</a> <a href="/post?a=2#two">Another query</a></p></main>
+      <footer><a href="/about">About</a></footer>`;
+    const links = async (max: number) =>
+      (await htmlLinks(page, "https://example.com/post?a=1", max)).map(({ url }) =>
+        url.replace("https://example.com", ""),
+      );
+    const content = ["/first", "/both", "/other#part", "/post?a=2#two"];
+    // With room for all of them, the page's own parts still stand on it: an answer may name one.
+    expect(await links(20)).toEqual([
+      ...content,
+      "/home",
+      "/fr",
+      "/about",
+      "/post?a=1#one",
+      "/post?a=1#two",
+      "/post?a=1#note",
+    ]);
+    // With less, they take none from the others, nor do the menus from the content.
+    expect(await links(7)).toEqual([...content, "/home", "/fr", "/about"]);
+    expect(await links(4)).toEqual(content);
+  });
+
+  it("gives the reader a link from the text of a page with long menus and contents (MIPI-215)", async () => {
+    const many = (count: number, href: (at: number) => string) =>
+      Array.from({ length: count }, (_, at) => `<li><a href="${href(at)}">Entry ${at}</a></li>`);
+    const url = "https://example.com/wiki/War";
+    const links = await htmlLinks(
+      `<nav>${many(400, (at) => `#Section_${at}`).join("")}</nav>
+       <header>${many(400, (at) => `https://l${at}.example.com/wiki/A_long_name_for_the_same_page`).join("")}</header>
+       <p>It turned at <a href="/wiki/Battle">the battle</a>.</p>`,
+      url,
+      MAX_LINKS,
+    );
+    expect(links).toHaveLength(MAX_LINKS);
+    expect(
+      readerRequest({ url, text: "It turned at the battle.", links }, "Which battle?"),
+    ).toContain("- the battle: https://example.com/wiki/Battle\n");
+  });
+
+  it("leaves out a link too long to open, however short the page writes it (MIPI-215)", async () => {
+    const link = (length: number) => `https://example.com/${"a".repeat(length - 20)}`;
+    const page = `<a href="${link(2048)}">Fits</a><a href="${link(2049)}">Too long</a>`;
+    expect(await htmlLinks(page, "https://example.com/", 10)).toEqual([
+      { text: "Fits", url: link(2048) },
+    ]);
+    // What counts is the whole address, with the page's base in it. The links after it are still read.
+    const base = `/${"b".repeat(2_020)}/`;
+    expect(
+      await htmlLinks(
+        `<base href="${base}"><a href="fits">Fits</a><a href="too-long">Too long</a><a href="/short">Short</a>`,
+        "https://example.com/",
+        10,
+      ),
+    ).toEqual([
+      { text: "Fits", url: `https://example.com${base}fits` },
+      { text: "Short", url: "https://example.com/short" },
+    ]);
+    // A base that is itself too long changes nothing.
+    expect(
+      await htmlLinks(
+        `<base href="/${"b".repeat(200_000)}/"><a href="x">X</a>`,
+        "https://example.com/a/b",
+        10,
+      ),
+    ).toEqual([{ text: "X", url: "https://example.com/a/x" }]);
+  });
+
+  it("fills in and moves links it already has when there is no room for more (MIPI-215)", async () => {
+    const read = (html: string, max: number) => htmlLinks(html, "https://example.com/", max);
+    // The menu's kind is full at two. A picture's link there still gets its words, and one that the content names
+    // later moves there with them.
+    expect(
+      await read(
+        `<nav><a href="/a"><img src="a.png"></a><a href="/b">B</a><a href="/c">C</a><a href="/a">A</a></nav>
+         <p><a href="/b">B again</a></p>`,
+        2,
+      ),
+    ).toEqual([
+      { text: "B", url: "https://example.com/b" },
+      { text: "A", url: "https://example.com/a" },
+    ]);
+    // One left out of a full menu is taken from the content.
+    expect(
+      await read(
+        `<nav><a href="/a">A</a><a href="/b">B</a><a href="/c">C</a></nav><p><a href="/c">C's own</a></p>`,
+        2,
+      ),
+    ).toEqual([
+      { text: "C's own", url: "https://example.com/c" },
+      { text: "A", url: "https://example.com/a" },
+    ]);
+    // With the content's kind full, a menu's link that the content names too moves nothing.
+    expect(
+      await read(
+        `<nav><a href="/m">M</a></nav><p><a href="/1">1</a><a href="/2">2</a><a href="/m">M</a></p>`,
+        2,
+      ),
+    ).toEqual([
+      { text: "1", url: "https://example.com/1" },
+      { text: "2", url: "https://example.com/2" },
+    ]);
   });
 
   it("leaves unknown or broken entities as written", () => {
