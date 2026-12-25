@@ -24,17 +24,17 @@ Open `docs/mockups/identity/index.html` in a browser. No install or build. The p
 
 ## What is here
 
-| File                                     | What it is                                                                        | In the app                                                                                   |
-| ---------------------------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `assets/avatars.webp`                    | The bodies without eyes: 8 shapes down, 8 colours across, 400px each, transparent | Copy                                                                                         |
-| `assets/tokens.json`                     | The colours, by name, in the sheet's column order; the shapes in its row order    | Copy the values                                                                              |
-| `assets/icons/`                          | App icons: the dip on mint. Plain, maskable (Android) and Apple touch             | Add to `public/icons/` under these new names, and name them in the manifest and `index.html` |
-| `assets/favicon.svg`                     | The flat mark with larger eyes, for a browser tab                                 | Replace `public/icons/mipi.svg`                                                              |
-| `assets/mark.svg`, `assets/wordmark.svg` | The flat mark, and "MiPi" as outlines (Onest 650, SIL Open Font License)          | Copy                                                                                         |
-| `assets/outlines.json`                   | Each shape as one SVG path, for a flat fallback                                   | If needed                                                                                    |
-| `face.js`                                | How an avatar moves: moods, springs, blinks                                       | Port to `src/client/`                                                                        |
-| `render/render.py`                       | Draws `avatars.webp` and the outlines again, the same to the pixel                | Leave out                                                                                    |
-| `mockup.js`, `mockup.css`, `screens/`    | The mockup's own plumbing, with sample chats and bots                             | Never port                                                                                   |
+| File                                     | What it is                                                                                                        | In the app                                                                                   |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `assets/avatars.webp`                    | The bodies without eyes: 8 shapes down, 8 colours across, 400px each, transparent                                 | Copy                                                                                         |
+| `assets/tokens.json`                     | The colours, by name, in the sheet's column order; the shapes in its row order                                    | Copy the values                                                                              |
+| `assets/icons/`                          | App icons: the dip on mint. Plain, maskable (Android), Apple touch, and a white badge for Android's notifications | Add to `public/icons/` under these new names, and name them in the manifest and `index.html` |
+| `assets/favicon.svg`                     | The flat mark with larger eyes, for a browser tab                                                                 | Replace `public/icons/mipi.svg`                                                              |
+| `assets/mark.svg`, `assets/wordmark.svg` | The flat mark, and "MiPi" as outlines (Onest 650, SIL Open Font License)                                          | Copy                                                                                         |
+| `assets/outlines.json`                   | Each shape as one SVG path, for a flat fallback                                                                   | If needed                                                                                    |
+| `face.js`                                | How an avatar moves: moods, springs, blinks                                                                       | Port to `src/client/`                                                                        |
+| `render/render.py`                       | Draws `avatars.webp` and the outlines again, the same to the pixel                                                | Leave out                                                                                    |
+| `mockup.js`, `mockup.css`, `screens/`    | The mockup's own plumbing, with sample chats and bots                                                             | Never port                                                                                   |
 
 ## The avatar
 
@@ -77,7 +77,7 @@ A chat takes its bot's colour, in place of the violet accent.
 The picker keeps the app's slider: the eight colours are quick picks, and the slider gives any hue from 0 to 359. `appearance` has the code.
 
 - **Six of the colours are anchors** around the wheel: clay 17, straw 46, jade 159, sky 201, lilac 247, rose 345. A hue between two of them draws both bodies on top of each other, each turned to that hue with `hue-rotate`, the second faded in by how far along it is. So no colour jumps, and no new images are needed.
-- **The tokens** are mixed the same way, by saturation and lightness, at the picked hue. `ink` stays at least 10.8:1 on `bubble` and 5.9:1 on `action` at every hue. `textOnLight` drops to 3.4:1 around hue 60, so darken it until it reaches 4.5:1.
+- **The tokens** are mixed the same way, by saturation and lightness, at the picked hue. `ink` stays at least 10.8:1 on `bubble` and 5.9:1 on `action` at every hue. `textOnLight` would drop to 3.4:1 around hue 60, so `textOn` in `appearance` darkens it until it reads: at least 4.5:1 on white at every hue, and `textOnDark` the same on a dark page.
 - **Sand (36) and slate (211) are greyer than their neighbours,** so they are quick picks only: the slider steps over those two numbers.
 
 ## Notes for the build
