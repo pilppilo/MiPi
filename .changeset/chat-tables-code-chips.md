@@ -12,7 +12,7 @@ MIPI-212: replies read better in the web door, above all on a phone. Markdown ta
 **Changed**
 
 - **Inline code.** Code of 24 characters or fewer never wraps, so `-pc-servers` can't split at its hyphen. Longer code may still break anywhere, and each line keeps its chip.
-- **Reply shape.** The core preamble now says replies are read in a chat, often on a phone: lead with the answer, keep paragraphs short, prefer a short list to a long paragraph, use a table only to compare a few items on a few short columns, and use backticks only for what the owner might copy. The preamble stays static; its new text changes the cached prompt prefix once.
+- **Reply shape.** The core preamble now says replies are read in a chat, often on a phone: lead with the answer, keep paragraphs short, prefer a short list to a long paragraph, use a table only to compare a few items on a few short columns, use backticks only for what the owner might copy, and write a link as a short name instead of a raw address. The preamble stays static; its new text changes the cached prompt prefix once.
 
 **Pi Durable**
 

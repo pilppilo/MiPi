@@ -78,6 +78,7 @@ describe("proactive evals", () => {
     expect(CORE_PREAMBLE).toContain(
       "Use a table only to compare a few items on a few short columns",
     );
+    expect(CORE_PREAMBLE).toContain("Write a link as [short name](address), not as a raw address.");
   });
 
   it("rejects invalid fixtures and regexes", () => {
