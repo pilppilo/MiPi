@@ -937,12 +937,12 @@
     margin: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    background: light-dark(#ffffff, #323237);
     transform: translateY(var(--from, 0px));
     transition: transform 0.42s var(--spring);
   }
   /* An answer has no bubble in the chat: one spreads under it here. */
   .held-message-preview.transcript-message--assistant {
+    background: light-dark(#ffffff, #323237);
     padding: 12px;
     border-radius: 24px;
   }

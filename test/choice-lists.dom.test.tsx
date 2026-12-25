@@ -132,7 +132,7 @@ describe("the Look editor's picks", () => {
   const edit = (saved: BotLook | undefined, onSave = vi.fn()) => {
     mount(
       <BotMarksContext value={new Map(saved === undefined ? [] : [[6, saved]])}>
-        <LookEditor summary={bot} disabled={false} onSave={onSave} />
+        <LookEditor summary={bot} disabled={false} mipiHue={345} onSave={onSave} />
       </BotMarksContext>,
     );
     return onSave;
@@ -153,6 +153,26 @@ describe("the Look editor's picks", () => {
     click(named("Legacy"));
     expect(onSave).toHaveBeenLastCalledWith(legacy);
     expect(document.querySelector<HTMLInputElement>(".look-letters input")!.value).toBe("WL");
+  });
+
+  it("saves MiPi's color for the chat at once, keeps it through other picks, and Reset clears it", () => {
+    const onSave = edit(legacy);
+    const row = (title: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>(".pick-row")].find((button) =>
+        button.textContent!.startsWith(title),
+      )!;
+    expect(row("Match Groceries").getAttribute("aria-pressed")).toBe("true");
+    click(row("MiPi's color"));
+    expect(onSave).toHaveBeenLastCalledWith({ ...legacy, chatColor: "mipi" });
+    click(named("Jade"));
+    expect(onSave).toHaveBeenLastCalledWith({ ...legacy, hue: 159, chatColor: "mipi" });
+    click(row("Match Groceries"));
+    // Left out, not undefined: what is saved has no trace of it.
+    expect(onSave.mock.lastCall![0]).toStrictEqual({ ...legacy, hue: 159 });
+    click(row("MiPi's color"));
+    click(named("Reset to default"));
+    expect(onSave).toHaveBeenLastCalledWith(null);
+    expect(row("Match Groceries").getAttribute("aria-pressed")).toBe("true");
   });
 
   it("saves the first letter, none, or the owner's own, and says why it can't", () => {

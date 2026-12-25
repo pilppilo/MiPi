@@ -1,11 +1,11 @@
 /**
  * A bot's Appearance (MIPI-39, redrawn on MIPI-225): the owner picks the style of its mark in the web door, Face or
- * Legacy, then the shape, the letters a Legacy mark carries, and the color. The mark at the top follows every change at
+ * Legacy, then the shape, the letters a Legacy mark carries, the color, and whether its chat takes that color or MiPi's. The mark at the top follows every change at
  * once. A pick saves at once, the hue when the slider is let go and the letters on Enter or leaving the field, so a drag
  * or typing never sends a command per step. Reset drops the bot's look, so it goes back to the default. There is no Save.
  */
 import { type KeyboardEvent, useContext, useId, useRef, useState } from "react";
-import { Segmented } from "./settings-ui.tsx";
+import { Group, Segmented } from "./settings-ui.tsx";
 import {
   type BotLook,
   type BotMarkShape,
@@ -16,8 +16,11 @@ import {
   isFaceShape,
   LEGACY_SHAPES,
 } from "../protocol.ts";
+import { colorsOf } from "./bot-colors.ts";
+import { PickRow } from "./BotSheetPages.tsx";
 import { ColorPicker, ShapePicker } from "./LookPicker.tsx";
 import { BotMark, BotMarksContext, defaultLook } from "./marks.tsx";
+import { conversationLabel } from "./names.ts";
 import { LookSync, sameLook, sameText } from "./look-sync.ts";
 
 type Style = "face" | "legacy";
@@ -27,10 +30,13 @@ const styleOf = (shape: BotMarkShape): Style => (isFaceShape(shape) ? "face" : "
 export function LookEditor({
   summary,
   disabled,
+  mipiHue,
   onSave,
   random = Math.random,
 }: {
   readonly summary: ConversationSummary;
+  /** MiPi's hue now, for the Chat color choice (MIPI-226). */
+  readonly mipiHue: number;
   readonly disabled: boolean;
   /** Saves the look, or with null drops it back to the default. */
   readonly onSave: (look: BotLook | null) => void;
@@ -128,6 +134,11 @@ export function LookEditor({
     send(null);
   };
 
+  const pickChatColor = (chatColor: BotLook["chatColor"]): void => {
+    const { chatColor: _dropped, ...own } = draft;
+    save(chatColor === undefined ? own : { ...own, chatColor });
+  };
+
   const unchanged = sync.current.held === null && sameLook(draft, fallback);
   const own = draft.text.kind === "letters" || draft.text.kind === "emoji";
 
@@ -217,6 +228,30 @@ export function LookEditor({
         onSlide={(hue) => setDraft({ ...draft, hue })}
         onSlid={commitHue}
       />
+
+      {/* MiPi's own chat always has its color: nothing to choose. */}
+      {summary.kind === "main" ? null : (
+        <div className="look-chat-color">
+          <Group caption="Chat color">
+            <PickRow
+              title={`Match ${conversationLabel(summary)}`}
+              detail="Your messages and buttons take its color"
+              swatch={colorsOf(draft.hue).action}
+              on={draft.chatColor === undefined}
+              disabled={disabled}
+              onPick={() => pickChatColor(undefined)}
+            />
+            <PickRow
+              title="MiPi's color"
+              detail="The same as in MiPi's own chat"
+              swatch={colorsOf(mipiHue).action}
+              on={draft.chatColor === "mipi"}
+              disabled={disabled}
+              onPick={() => pickChatColor("mipi")}
+            />
+          </Group>
+        </div>
+      )}
 
       <footer className="look-foot">
         <span>Each pick saves at once.</span>

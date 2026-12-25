@@ -20,12 +20,11 @@
   --line: light-dark(#e6e5ea, #303036);
   --soft: light-dark(#f1f0f4, #27272c);
   --sel: light-dark(#e7e6ec, #2e2e34);
-  --accent: light-dark(#4a41c4, #8078ee);
-  /* Filled buttons: in the dark, white on `--accent` would be too faint. */
-  --accent-fill: light-dark(#4a41c4, #5b50e8);
-  --accent-ink: #ffffff;
-  --link: light-dark(#4a41c4, #a9a2ff);
-  --link-hover: light-dark(#332b9e, #c4bfff);
+  /* MiPi's color until the session says otherwise: jade, as `colorsOf(JADE)` in `bot-colors.ts`. */
+  --bot-bubble: #c2e8da;
+  --bot-action: #63c2a0;
+  --bot-ink: #062a20;
+  --bot-text-on-light: #125240;
   --danger: light-dark(#b4261f, #ff8a80);
   --shadow-menu: 0 10px 30px rgb(0 0 0 / 18%);
   /* Settings, the Workbench and the forms (MIPI-130): group fills, row hover, and their marks. */
@@ -44,6 +43,20 @@
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
+}
+
+/*
+ * A bot's color (MIPI-226), from the four `--bot-*` above: `chat-colors.ts` sets them on the page (MiPi's) and, with
+ * `data-bot-colors`, on the open chat and whatever it draws outside itself. Worked out again on each, since a variable
+ * made from others is settled where it is declared.
+ */
+:root,
+[data-bot-colors] {
+  --accent: light-dark(var(--bot-text-on-light), var(--bot-action));
+  --accent-fill: var(--bot-action);
+  --accent-ink: var(--bot-ink);
+  --link: var(--accent);
+  --link-hover: color-mix(in srgb, var(--link) 70%, var(--ink));
 }
 
 :root[data-theme="light"] {
@@ -433,7 +446,7 @@ textarea {
   font-weight: 500;
 }
 
-/* Not the violet of a link in a message. */
+/* Not the color of a link in a message. */
 .bot-link:hover {
   color: inherit;
 }
@@ -1183,7 +1196,7 @@ textarea {
 
 .send-button:hover:not(:disabled),
 .stop-button:last-child:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent-fill) 85%, black);
+  background: color-mix(in srgb, var(--accent-fill) 85%, white);
 }
 
 .send-button:disabled {
@@ -2191,7 +2204,15 @@ ul.diagnostics {
   max-inline-size: 80%;
   padding: 0.625rem 1rem;
   border-radius: 1rem;
-  background: var(--soft);
+  /* The pastel is light in the dark too, so everything on it is drawn as on a light page, in its ink. */
+  color-scheme: light;
+  --ink: var(--bot-ink);
+  --muted: color-mix(in srgb, var(--bot-ink) 80%, var(--bot-bubble));
+  --accent: var(--bot-ink);
+  --link: var(--bot-ink);
+  --link-hover: var(--bot-ink);
+  background: var(--bot-bubble);
+  color: var(--bot-ink);
 }
 
 .transcript-message--sending {
@@ -2801,7 +2822,7 @@ kbd {
 }
 
 .primary-button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent-fill) 85%, black);
+  background: color-mix(in srgb, var(--accent-fill) 85%, white);
 }
 
 .new-bot-actions .primary-button {
@@ -3187,6 +3208,23 @@ kbd {
   border-radius: 50%;
   background: var(--swatch);
   box-shadow: 0 1px 6px rgb(0 0 0 / 40%);
+}
+
+/* The editor's own gap is the space around it, and what a choice does is read in full. */
+.look-chat-color .ui-caption {
+  margin-block: 0 6px;
+}
+
+.look-chat-color .ui-row-detail {
+  white-space: normal;
+}
+
+/* Before a choice of color, the color. */
+.pick-swatch {
+  flex: none;
+  inline-size: 20px;
+  block-size: 20px;
+  border-radius: 50%;
 }
 
 .look-foot {

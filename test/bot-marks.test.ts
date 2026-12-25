@@ -76,6 +76,15 @@ describe("a bot's look on the wire (MIPI-39)", () => {
     expect(() => parseBotLook({ ...look, text: { kind: "logo" } })).toThrow(/text/);
   });
 
+  it("reads a chat color of MiPi's or none, and refuses any other (MIPI-226)", () => {
+    const look = { shape: "dome", hue: 201, text: { kind: "initial" } };
+    expect(parseBotLook({ ...look, chatColor: "mipi" })).toEqual({ ...look, chatColor: "mipi" });
+    expect(parseBotLook(look)).not.toHaveProperty("chatColor");
+    for (const chatColor of ["match", "", null, 159]) {
+      expect(() => parseBotLook({ ...look, chatColor })).toThrow(/chat color/);
+    }
+  });
+
   it("takes bot.mark with a look or null, and refuses a bad look as a bad frame", () => {
     const look = { shape: "circle", hue: 28, text: { kind: "emoji", text: "🥕" } };
     expect(

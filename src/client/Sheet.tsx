@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { useBotColors } from "./chat-colors.ts";
 import { CloseIcon } from "./marks.tsx";
 import { ChevronBackIcon } from "./settings-ui.tsx";
 import { useModalLayer } from "./modal-layer.ts";
@@ -66,6 +67,7 @@ export function Sheet({
   const panelRef = useRef<HTMLElement>(null);
   const dimRef = useRef<HTMLDivElement>(null);
   const [risen, setRisen] = useState(false);
+  const botColors = useBotColors();
   const onCloseRef = useRef(onClose);
   useLayoutEffect(() => {
     onCloseRef.current = onClose;
@@ -159,7 +161,11 @@ export function Sheet({
   }, []);
 
   return createPortal(
-    <div ref={layerRef} className={risen ? "phone-sheet-layer is-risen" : "phone-sheet-layer"}>
+    <div
+      ref={layerRef}
+      className={risen ? "phone-sheet-layer is-risen" : "phone-sheet-layer"}
+      {...botColors}
+    >
       <div ref={dimRef} className="phone-sheet-dim" onClick={() => close()} />
       <section
         ref={panelRef}

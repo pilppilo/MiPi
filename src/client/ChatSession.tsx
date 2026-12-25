@@ -16,6 +16,7 @@ import { ActivityPanel } from "./ActivityPanel.tsx";
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import { ChatHeader } from "./ChatHeader.tsx";
 import { Composer } from "./Composer.tsx";
+import { botColorProps, ChatHueContext, chatHue, mipiHue, usePageColors } from "./chat-colors.ts";
 import { askMiPi } from "./diagnostics.ts";
 import { DRAWER_CLOSED, drawerReducer } from "./drawer.ts";
 import { BotMarksContext, CloseIcon, PHONE_LAYOUT, WIDE_LAYOUT } from "./marks.tsx";
@@ -814,6 +815,13 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     .filter(Boolean)
     .join(" ");
 
+  // The open chat takes its bot's color (MIPI-226). The page, and so the menu, Settings and the Workbench, has MiPi's.
+  usePageColors(mipiHue(session.conversations, session.marks));
+  const hueHere =
+    space === "chat"
+      ? chatHue(session.conversations, session.marks, activeConversationId)
+      : undefined;
+
   const view = (
     <div ref={workspaceRef} className={workspaceClass}>
       <Sidebar
@@ -854,151 +862,155 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       />
 
       <div className="session-main">
-        {/* Behind the open drawer, only the scrim takes a tap: the conversation is inert. */}
-        <main
-          className="conversation-view"
-          inert={drawer.open || newBotOpen || switcherOpen || (phone && settingsOpen)}
-        >
-          <ChatHeader
-            session={session}
-            activeSummary={activeSummary}
-            activity={activity}
-            approvalHere={
-              activeConversationId !== undefined && needsApproval.has(activeConversationId)
-            }
-            // An archived chat can't be typed in, though its message box may still have the focus and a draft.
-            typing={
-              !readOnly &&
-              typingHere &&
-              activeConversationId !== undefined &&
-              (session.drafts.get(activeConversationId) ?? "").trim().length > 0
-            }
-            approvalElsewhere={approvalsElsewhere.length > 0}
-            drawerOpen={drawer.open}
-            space={space}
-            spaces={spaces}
-            showSystem={showSystem}
-            hasActivity={hasActivity}
-            activityOpen={activityOpen}
-            activityCount={activityCount}
-            drawerToggleRef={drawerToggleRef}
-            headingRef={conversationHeadingRef}
-            activityToggleRef={activityToggleRef}
-            onToggleDrawer={toggleSidebar}
-            onShowSystem={setShowSystem}
-            onToggleActivity={toggleActivity}
-            onPickSpace={pickSpace}
-            detailsRef={detailsRef}
-          />
+        <ChatHueContext value={hueHere}>
+          {/* Behind the open drawer, only the scrim takes a tap: the conversation is inert. */}
+          <main
+            className="conversation-view"
+            {...botColorProps(hueHere)}
+            inert={drawer.open || newBotOpen || switcherOpen || (phone && settingsOpen)}
+          >
+            <ChatHeader
+              session={session}
+              activeSummary={activeSummary}
+              activity={activity}
+              approvalHere={
+                activeConversationId !== undefined && needsApproval.has(activeConversationId)
+              }
+              // An archived chat can't be typed in, though its message box may still have the focus and a draft.
+              typing={
+                !readOnly &&
+                typingHere &&
+                activeConversationId !== undefined &&
+                (session.drafts.get(activeConversationId) ?? "").trim().length > 0
+              }
+              approvalElsewhere={approvalsElsewhere.length > 0}
+              drawerOpen={drawer.open}
+              space={space}
+              spaces={spaces}
+              showSystem={showSystem}
+              hasActivity={hasActivity}
+              activityOpen={activityOpen}
+              activityCount={activityCount}
+              drawerToggleRef={drawerToggleRef}
+              headingRef={conversationHeadingRef}
+              activityToggleRef={activityToggleRef}
+              onToggleDrawer={toggleSidebar}
+              onShowSystem={setShowSystem}
+              onToggleActivity={toggleActivity}
+              onPickSpace={pickSpace}
+              detailsRef={detailsRef}
+            />
 
-          {space === "workbench" && activeSummary !== undefined ? (
-            <div className="workbench-scroll" tabIndex={0}>
-              <Workbench
-                bot={activeSummary}
-                label={conversationLabel}
-                bots={topBots}
-                conversations={session.conversations}
-                graph={activityGraph}
-                tools={activeConversation?.tools ?? []}
-                activity={activity}
-                unread={unread}
-                approvals={approvals}
-                needsApproval={needsApproval}
-                paused={paused}
-                canDecideApproval={isConnected && !readOnly}
-                onDecideApproval={session.decideApproval}
-                onOpenBot={openInWorkbench}
-                // Stop on a running card (MIPI-130): only with `run.control`, and never on a read-only chat.
-                {...(session.capabilities.has("run.control") && isConnected && !readOnly
-                  ? { onStop: (conversationId: number) => void session.stopRun(conversationId) }
-                  : {})}
+            {space === "workbench" && activeSummary !== undefined ? (
+              <div className="workbench-scroll" tabIndex={0}>
+                <Workbench
+                  bot={activeSummary}
+                  label={conversationLabel}
+                  bots={topBots}
+                  conversations={session.conversations}
+                  graph={activityGraph}
+                  tools={activeConversation?.tools ?? []}
+                  activity={activity}
+                  unread={unread}
+                  approvals={approvals}
+                  needsApproval={needsApproval}
+                  paused={paused}
+                  canDecideApproval={isConnected && !readOnly}
+                  onDecideApproval={session.decideApproval}
+                  onOpenBot={openInWorkbench}
+                  // Stop on a running card (MIPI-130): only with `run.control`, and never on a read-only chat.
+                  {...(session.capabilities.has("run.control") && isConnected && !readOnly
+                    ? { onStop: (conversationId: number) => void session.stopRun(conversationId) }
+                    : {})}
+                  stopping={session.stopping}
+                  {...(hasBrowser
+                    ? {
+                        browser: {
+                          view: workbenchView,
+                          onView: showWorkbenchView,
+                          panel: (
+                            <WorkbenchBrowser
+                              requests={browserTakeoverRequests(approvals, session.conversations)}
+                              // The owner's one browser, not this conversation's: an archived chat open beside it
+                              // doesn't lock it (a card of an archived chat is refused by the agent).
+                              disabled={!isConnected}
+                              settingsOpen={settingsOpen}
+                              {...(settingsOpen ? {} : { onOpenSettings: toggleSettings })}
+                            />
+                          ),
+                        },
+                      }
+                    : {})}
+                />
+              </div>
+            ) : (
+              <Transcript session={session} showSystem={showSystem} readOnly={readOnly} />
+            )}
+
+            {space === "chat" && usingBrowser !== undefined ? (
+              <button type="button" className="browser-line" onClick={openBrowser}>
+                <span className="ui-dot ui-dot--live" aria-hidden="true" />
+                <span className="browser-line-text">
+                  Using the browser
+                  {usingBrowser.site === undefined ? "" : ` · ${usingBrowser.site}`}
+                </span>
+                <span className="browser-line-open">Open</span>
+              </button>
+            ) : null}
+
+            {space === "chat" ? (
+              <WorkerStatusBar
+                workers={workersOf(session.workers, activeConversationId)}
+                label={(id) => {
+                  const bot = session.conversations.find((summary) => summary.id === id);
+                  return bot === undefined ? "Bot" : conversationLabel(bot);
+                }}
                 stopping={session.stopping}
-                {...(hasBrowser
+                options={session.options}
+                onOpen={openWorker}
+                {...(isConnected && !readOnly && activeConversationId !== undefined
                   ? {
-                      browser: {
-                        view: workbenchView,
-                        onView: showWorkbenchView,
-                        panel: (
-                          <WorkbenchBrowser
-                            requests={browserTakeoverRequests(approvals, session.conversations)}
-                            // The owner's one browser, not this conversation's: an archived chat open beside it
-                            // doesn't lock it (a card of an archived chat is refused by the agent).
-                            disabled={!isConnected}
-                            settingsOpen={settingsOpen}
-                            {...(settingsOpen ? {} : { onOpenSettings: toggleSettings })}
-                          />
-                        ),
-                      },
+                      onStop: (id: number) => void session.stopWorker(activeConversationId, id),
                     }
                   : {})}
               />
-            </div>
-          ) : (
-            <Transcript session={session} showSystem={showSystem} readOnly={readOnly} />
-          )}
+            ) : null}
 
-          {space === "chat" && usingBrowser !== undefined ? (
-            <button type="button" className="browser-line" onClick={openBrowser}>
-              <span className="ui-dot ui-dot--live" aria-hidden="true" />
-              <span className="browser-line-text">
-                Using the browser{usingBrowser.site === undefined ? "" : ` · ${usingBrowser.site}`}
-              </span>
-              <span className="browser-line-open">Open</span>
-            </button>
-          ) : null}
+            {space === "chat" && approvalsHere.length > 0 ? (
+              <ol
+                className="approval-cards approval-cards--chat"
+                aria-label="Waiting for your approval"
+                tabIndex={0}
+              >
+                {approvalsHere.map((approval) => (
+                  <li key={approval.id}>
+                    <ApprovalCard
+                      approval={approval}
+                      disabled={!isConnected || readOnly}
+                      botLabel={(botId) => {
+                        const bot = session.conversations.find(({ id }) => id === botId);
+                        return bot === undefined ? undefined : conversationLabel(bot);
+                      }}
+                      onDecide={(decision, note, choice) =>
+                        session.decideApproval(approval.id, decision, note, choice)
+                      }
+                      {...(canOpenBrowser ? { onOpenBrowser: openBrowser } : {})}
+                    />
+                  </li>
+                ))}
+              </ol>
+            ) : null}
 
-          {space === "chat" ? (
-            <WorkerStatusBar
-              workers={workersOf(session.workers, activeConversationId)}
-              label={(id) => {
-                const bot = session.conversations.find((summary) => summary.id === id);
-                return bot === undefined ? "Bot" : conversationLabel(bot);
-              }}
-              stopping={session.stopping}
-              options={session.options}
-              onOpen={openWorker}
-              {...(isConnected && !readOnly && activeConversationId !== undefined
-                ? {
-                    onStop: (id: number) => void session.stopWorker(activeConversationId, id),
-                  }
-                : {})}
+            <Composer
+              session={session}
+              readOnly={readOnly}
+              name={activeSummary === undefined ? undefined : conversationLabel(activeSummary)}
+              promptRef={promptRef}
+              typingHere={typingHere}
+              onTypingHere={setTypingHere}
             />
-          ) : null}
-
-          {space === "chat" && approvalsHere.length > 0 ? (
-            <ol
-              className="approval-cards approval-cards--chat"
-              aria-label="Waiting for your approval"
-              tabIndex={0}
-            >
-              {approvalsHere.map((approval) => (
-                <li key={approval.id}>
-                  <ApprovalCard
-                    approval={approval}
-                    disabled={!isConnected || readOnly}
-                    botLabel={(botId) => {
-                      const bot = session.conversations.find(({ id }) => id === botId);
-                      return bot === undefined ? undefined : conversationLabel(bot);
-                    }}
-                    onDecide={(decision, note, choice) =>
-                      session.decideApproval(approval.id, decision, note, choice)
-                    }
-                    {...(canOpenBrowser ? { onOpenBrowser: openBrowser } : {})}
-                  />
-                </li>
-              ))}
-            </ol>
-          ) : null}
-
-          <Composer
-            session={session}
-            readOnly={readOnly}
-            name={activeSummary === undefined ? undefined : conversationLabel(activeSummary)}
-            promptRef={promptRef}
-            typingHere={typingHere}
-            onTypingHere={setTypingHere}
-          />
-        </main>
+          </main>
+        </ChatHueContext>
 
         {/* Over the main screen while the drawer is open: a tap anywhere on it closes the drawer. */}
         <button

@@ -25,11 +25,12 @@ const contrast = (a: string, b: string): number => {
 
 describe("a bot's colors (MIPI-225)", () => {
   it("gives each approved hue its own colors and one picture, unturned", () => {
-    BOT_COLORS.forEach(({ hue, action, bubble, ink }, column) => {
+    BOT_COLORS.forEach(({ hue, action, bubble, ink, textOnLight }, column) => {
       expect(colorsOf(hue)).toEqual({
         action,
         bubble,
         ink,
+        textOnLight,
         layers: [{ column, turn: 0, opacity: 1 }],
       });
     });
@@ -52,6 +53,16 @@ describe("a bot's colors (MIPI-225)", () => {
       "Rose",
       "Clay",
     ]);
+  });
+
+  it("keeps links, focus rings and small text readable at every hue, light and dark (MIPI-226)", () => {
+    for (let hue = 0; hue < 360; hue++) {
+      const { action, textOnLight } = colorsOf(hue);
+      expect(contrast(textOnLight, "#ffffff"), `on white at ${hue}`).toBeGreaterThanOrEqual(4.5);
+      // The dark page, and the lightest thing on it: a selected row.
+      for (const page of ["#151517", "#1d1d21", "#323237"])
+        expect(contrast(action, page), `on ${page} at ${hue}`).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   it("steps the slider over sand and slate the way it was going, so an arrow key never sticks", () => {
