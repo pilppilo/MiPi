@@ -190,7 +190,10 @@ export function Sidebar({
               archived: summary.archivedAt !== undefined,
             })}
           />
-        ) : null}
+        ) : summary.kind === "cobot" ? null : (
+          // A side chat has no face: the chat icon keeps its name in the column of the others.
+          <SpaceIcon id="chat" />
+        )}
         <span className="bot-name">{conversationLabel(summary)}</span>
         {here || (session.drafts.get(summary.id) ?? "").trim().length === 0 ? null : (
           <span className="bot-note">Draft</span>

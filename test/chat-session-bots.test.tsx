@@ -116,7 +116,11 @@ it("lists the main bot by its own name first, then purpose bots with their dots,
     expect(html).toMatch(
       />Groceries<\/span>.*?<ul class="bot-cobots" aria-label="Groceries&#x27;s cobots"><li>.*?>Dinner<\/span>/,
     );
-    expect(html).toMatch(/<h2 id="side-chats-heading">Side chats<\/h2>.*>Notes<\/span>/);
+    // A side chat has the chat icon where a bot has its mark; a cobot has neither (MIPI-230).
+    expect(html).toMatch(
+      /<h2 id="side-chats-heading">Side chats<\/h2>.*class="bot-link"[^>]*><svg[^>]*>.*?<\/svg><span class="bot-name">Notes<\/span>/,
+    );
+    expect(html).toMatch(/class="bot-link"[^>]*><span class="bot-name">Dinner<\/span>/);
     expect(html.indexOf(">Dinner<")).toBeLessThan(html.indexOf("Side chats</h2>"));
     expect(html).not.toContain("Helpers");
     expect(html).not.toContain("helper-chats");

@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { BotMarksContext, MiPiLogo, MiPiMark } from "../src/client/marks.tsx";
+import { THEME_COLORS } from "../src/client/session/theme.ts";
 import { GeneralSection } from "../src/client/SettingsPanel.tsx";
 
 /** MIPI-227: the logo, and the icons an installed app, a tab and a notification show. */
@@ -50,4 +51,10 @@ it("gives Android its silhouette badge, and the manifest plain and maskable icon
     ["/icons/mipi-dip-maskable-192.png", "maskable"],
     ["/icons/mipi-dip-maskable-512.png", "maskable"],
   ]);
+});
+
+it("gives an installed app the phone's dark color, which Android shows behind the keyboard (MIPI-230)", () => {
+  const colors = JSON.parse(manifest) as { background_color: string; theme_color: string };
+  expect(colors.background_color).toBe(THEME_COLORS.phone.dark);
+  expect(colors.theme_color).toBe(THEME_COLORS.phone.dark);
 });
