@@ -3058,6 +3058,72 @@ describe("a bot that works for several parents (MIPI-177)", () => {
     }
   });
 
+  it("tells the other parent too when the owner stops the bot from one parent's chat", async () => {
+    const agent = await shared();
+    const { harness, main, worker, from, theirs, asked } = agent;
+    try {
+      const other = planner(agent);
+      const mine = await agent.assign("M-later", "count trains");
+      const steer = await from(other, "P0", "only red kites", "steer");
+      const later = await from(other, "P-later", "count boats");
+      const runs = asked.length;
+      await control(harness).stopWorker(worker, main.id, "stop-1");
+      // All MiPi has there, and of the other's only what the run was on.
+      for (const id of [mine, steer, ...theirs]) {
+        expect(await settled(harness, id)).toMatchObject({ reason: "aborted" });
+      }
+      expect(await settled(harness, later)).toMatchObject({ status: "done" });
+      await harness.waitForIdle(ctx);
+      const [note, ...more] = await stopNotes(other);
+      expect(more).toEqual([]);
+      expect(note).toContain("The owner stopped work you handed Scout");
+      expect(note).toContain("hang on kites 0");
+      expect(note).toContain("Your other work there goes on: P-later.");
+      expect(note).not.toContain("railways");
+      expect(await stopNotes(main)).toHaveLength(1);
+      expect(
+        asked
+          .slice(runs)
+          .map((texts) => texts.at(-1))
+          .join(),
+      ).not.toContain("only red kites");
+      await agent.reconcile();
+      expect((await agent.replies()).map(({ assignmentId }) => assignmentId)).toEqual(["P-later"]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("leaves the other parent's run alone when the owner stops work that only waits behind it", async () => {
+    const agent = await shared();
+    const { harness, worker, live } = agent;
+    try {
+      const other = planner(agent);
+      const before = await live();
+      const id = await agent.from(agent.main, "W", "count trains");
+      const third = await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            { kind: "bot", name: "Writer", purpose: "Texts", profile: "empty", createdBy: "owner" },
+            agent.profiles,
+          ),
+        ctx,
+      );
+      const writer = (await harness.conversation(third, ctx))!;
+      const waiting = await agent.from(writer, "T", "count planes");
+      await control(harness).stopWorker(worker, writer.id, "stop-1");
+      expect(await settled(harness, waiting)).toMatchObject({ reason: "aborted" });
+      expect(await live()).toEqual(before);
+      expect(await stopNotes(other)).toEqual([]);
+      expect(
+        (await workerPending(harness, worker.id)).map((input) => input.submissionId),
+      ).toContain(id);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
   it("says nothing to a parent that stopped its own part at the same time", async () => {
     const agent = await shared();
     const { harness, main, workerId } = agent;
@@ -3081,6 +3147,11 @@ describe("a bot that works for several parents (MIPI-177)", () => {
       expect(await agent.live()).toBeUndefined();
       expect(await stopNotes(other)).toEqual([]);
       expect(await stopNotes(main)).toEqual([]);
+      // Only the first of the two found the run: its note names the work of both, or the model would answer the other's.
+      const forWorker = (await stopNotes(agent.worker)).filter((text) => !text.includes("first"));
+      expect(forWorker).toHaveLength(1);
+      expect(forWorker[0]).toContain("hang on railways");
+      expect(forWorker[0]).toContain("hang on kites 0");
     } finally {
       await harness.close(ctx);
     }

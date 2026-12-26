@@ -624,6 +624,7 @@ export type OwnerStop = {
 /**
  * Step 1 of the owner's own Stop on a worker (PR 4), in `RunControl`'s commit. With `parent` (Stop in the parent's
  * chat): everything that parent has open there. When its work only waits behind someone else's run, that run goes on.
+ * When the run is on its work, all of the run ends, so what it was doing for any other parent is stopped too (MIPI-177).
  * Without (Stop in the worker's own chat): what the run is answering, for whichever parent. The rest goes on after it.
  *
  * A parent's own Stop or Redirect may have been stored and not have aborted the run yet. Its work counts as cancelled
@@ -636,16 +637,16 @@ export async function beginOwnerStop(
   now: number,
 ): Promise<OwnerStop> {
   const parents = new Set<number>(parent === undefined ? [] : [parent]);
-  if (parent === undefined) {
-    for (const id of (await tx.doc(LiveDoc, worker)).run?.inputs ?? []) {
-      const sender = workParent((await tx.submission(id))?.requestId);
-      if (sender !== undefined) parents.add(sender);
-    }
+  for (const id of (await tx.doc(LiveDoc, worker)).run?.inputs ?? []) {
+    const sender = workParent((await tx.submission(id))?.requestId);
+    if (sender !== undefined) parents.add(sender);
   }
   const controls: string[] = [];
   const taken: TakenInput[] = [];
   let aborts = false;
   for (const sender of parents) {
+    // The one named comes first: the run goes on for the others unless it is on that one's work.
+    if (parent !== undefined && sender !== parent && !aborts) break;
     const began = await prepareControl(
       tx,
       {
@@ -653,7 +654,7 @@ export async function beginOwnerStop(
         kind: "stop",
         parent: sender,
         worker,
-        owner: parent === undefined ? "running" : "open",
+        owner: sender === parent ? "open" : "running",
       },
       now,
     );
@@ -827,10 +828,10 @@ async function endRun(
     const holds = await host.commit(async (tx) => {
       const inputs = (await tx.doc(LiveDoc, worker.id)).run?.inputs ?? [];
       if (!inputs.some((id) => aborts.has(id))) return false;
-      // The owner's Stop has a control for each parent, which tells it.
+      // The owner's Stop has a control for each parent in the run, which tells it (`beginOwnerStop`).
       const shared =
         begun.ownerStopped === undefined ? await sharedWork(tx, worker.id, begun.parent) : [];
-      await noteCancelled(tx, worker, begun, shared, now());
+      await noteCancelled(tx, worker, begun, now());
       const kept = await keepQueuedInputs(tx, worker.id);
       await updateRecord(tx, requestId, (stored) => ({
         ...stored,
@@ -950,7 +951,7 @@ async function endedWith(
         (record) =>
           record.worker === worker &&
           record.parent === parent &&
-          record.superseded.includes(item.id),
+          record.aborts.includes(item.submission),
       );
       if (!own) ended.push({ ...item });
     }
@@ -1010,17 +1011,18 @@ async function noteCancelled(
   tx: Tx,
   worker: WorkerHandle,
   { requestId, aborts, ownerStopped }: WorkerControlRecord,
-  shared: readonly SharedWork[],
   now: number,
 ): Promise<void> {
-  // The other parents' work ends with the run too: unnamed, the model would answer it next.
-  const ends = new Set([
-    ...aborts,
-    ...shared.flatMap(({ work }) => work.map(({ submission }) => submission)),
-  ]);
+  const ends = new Set(aborts);
+  // Every parent's work in the run ends with it, also what its parent is cancelling itself, whose own control will find
+  // the run gone (MIPI-177): unnamed, the model would answer it next.
+  const live = new Set<number>((await tx.doc(LiveDoc, worker.id)).run?.inputs ?? []);
   // Every live input of a parent's, and a reminder's, is pending; without one, the note still says what happened.
   const listed = (await tx.doc(Proactive)).pending.filter(
-    (input) => input.conversationId === worker.id && ends.has(input.submissionId),
+    (input) =>
+      input.conversationId === worker.id &&
+      (ends.has(input.submissionId) ||
+        (live.has(input.submissionId) && workParent(input.reminderId) !== undefined)),
   );
   // Not `othersEnded`, which also counts another parent's work, listed here. A parent's own Stop never cancelled a
   // message of the owner's that shared the run: only the owner's does.
