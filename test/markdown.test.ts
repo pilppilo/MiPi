@@ -1,6 +1,6 @@
 /** The markdown parse shared by the web and Telegram doors (COD-190): blocks for the web, inline nodes for both. */
 import { describe, expect, it } from "vitest";
-import { MAX_QUOTE_DEPTH, parseInline, parseMarkdown, tableCells } from "../src/lib/markdown.ts";
+import { MAX_DEPTH, parseInline, parseMarkdown } from "../src/lib/markdown.ts";
 
 describe("inline markdown", () => {
   it("reads code, links and emphasis, and leaves unmatched markers and other schemes as text", () => {
@@ -208,6 +208,225 @@ describe("nested lists and tick boxes (MIPI-216)", () => {
   });
 });
 
+describe("what markdown-it is told to do otherwise (MIPI-221)", () => {
+  const text = (value: string) => ({ type: "text", text: value });
+  const paragraph = (...values: string[]) => ({
+    type: "paragraph",
+    lines: values.map((value) => [text(value)]),
+  });
+
+  it("leaves what a chat has no use for as text", () => {
+    expect(parseMarkdown("Text:\n\n    indented & <b>bold</b> &amp; &#x202E;")).toEqual([
+      paragraph("Text:"),
+      paragraph("indented & <b>bold</b> &amp; &#x202E;"),
+    ]);
+    expect(parseMarkdown("Title\n---\n[a]: https://a.dev/x")).toMatchObject([
+      paragraph("Title"),
+      { type: "rule" },
+      { type: "paragraph", lines: [[{ text: "[a]: " }, { type: "link", bare: true }]] },
+    ]);
+    expect(parseInline("![alt](https://a.dev/x.png)")).toMatchObject([
+      { text: "!" },
+      { type: "link", href: "https://a.dev/x.png" },
+    ]);
+    for (const value of ["[x]()", "get [Symbol.iterator]() {", "me@example.com", "<me@a.dev>"]) {
+      expect(parseInline(value), value).toEqual([text(value)]);
+    }
+  });
+
+  it("drops a backslash only before a character that marks something", () => {
+    expect(parseInline("\\*a\\* b\\_c \\[d\\]")).toEqual([text("*a* b_c [d]")]);
+    for (const value of ["C:\\new\\file.txt", "/^\\.tsx?$/", "a\\\\b", "end\\"]) {
+      expect(parseInline(value), value).toEqual([text(value)]);
+    }
+  });
+
+  it("closes bold after punctuation with a letter right behind it", () => {
+    for (const [value, bold, after] of [
+      ["**Note:**text", "Note:", "text"],
+      ['**"quoted"**text', '"quoted"', "text"],
+      ['**"quoted!"**text', '"quoted!"', "text"],
+      ["**重要：**继续", "重要：", "继续"],
+    ] as const) {
+      expect(parseInline(value), value).toEqual([
+        { type: "strong", children: [text(bold)] },
+        text(after),
+      ]);
+    }
+    expect(parseInline('say "**a**" (**b**)')).toMatchObject([
+      { text: 'say "' },
+      { type: "strong" },
+      { text: '" (' },
+      { type: "strong" },
+      { text: ")" },
+    ]);
+  });
+
+  it("reads a named link whose address has brackets, and longer runs of backticks", () => {
+    expect(parseInline("[Foo](https://en.wikipedia.org/wiki/Foo_(bar))")).toEqual([
+      {
+        type: "link",
+        href: "https://en.wikipedia.org/wiki/Foo_(bar)",
+        children: [text("Foo")],
+      },
+    ]);
+    expect(parseInline("``a`b``")).toEqual([{ type: "code", text: "a`b" }]);
+  });
+
+  it("carries emphasis over a line's end", () => {
+    const strong = (value: string) => [{ type: "strong", children: [text(value)] }];
+    expect(parseMarkdown("**a\nb**")).toEqual([
+      { type: "paragraph", lines: [strong("a"), strong("b")] },
+    ]);
+  });
+
+  it("nests an item under the text of another, by spaces or tabs", () => {
+    const nested = parseMarkdown("1. a\n   - b\n   - c\n2. d");
+    expect(nested).toMatchObject([{ items: [{ lists: [{ items: [{}, {}] }] }, {}] }]);
+    for (const source of ["1. a\n    - b\n    - c\n2. d", "1. a\n\t- b\n\t- c\n2. d"]) {
+      expect(parseMarkdown(source), source).toEqual(nested);
+    }
+    // Two spaces are too few under `1. ` (CommonMark): the item stands beside it, and the numbers go on.
+    expect(parseMarkdown("1. a\n  - b\n2. c")).toMatchObject([
+      { ordered: true, start: 1 },
+      { ordered: false },
+      { ordered: true, start: 2 },
+    ]);
+  });
+
+  it("keeps a second line in its item, and counts on after code in one", () => {
+    expect(parseMarkdown("1. a\n   more\n2. b\n   ```sh\n   ls\n   ```\n3. c")).toMatchObject([
+      {
+        start: 1,
+        items: [
+          { children: [text("a"), { type: "break" }, text("more")] },
+          { children: [text("b")] },
+        ],
+      },
+      { type: "code", language: "sh", text: "ls" },
+      { type: "list", ordered: true, start: 3, items: [{ children: [text("c")] }] },
+    ]);
+  });
+
+  it("keeps what follows code in a nested item after it", () => {
+    const blocks = parseMarkdown("- a\n  - b\n    ```\n    x\n    ```\n  - c\n- d");
+    expect(blocks.map(({ type }) => type)).toEqual(["list", "code", "list", "list"]);
+    expect(JSON.stringify(blocks)).toMatch(/"a".*"b".*"x".*"c".*"d"/);
+  });
+
+  it("leaves no empty bullet before a block in a nested item", () => {
+    const code = { type: "code", text: "x" };
+    const block = "```\n    x\n    ```";
+    expect(parseMarkdown(`- a\n  - ${block}`)).toMatchObject([
+      { items: [{ children: [text("a")], lists: [] }] },
+      code,
+    ]);
+    expect(parseMarkdown(`- a\n  - b\n  - ${block}\n  - c`)).toMatchObject([
+      { items: [{ children: [text("a")], lists: [{ items: [{ children: [text("b")] }] }] }] },
+      code,
+      { items: [{ children: [text("c")] }] },
+    ]);
+  });
+
+  it("reads a marker four or more spaces in as more of the paragraph", () => {
+    expect(parseMarkdown("Hello\n    2. in")).toEqual([
+      { type: "paragraph", lines: [[text("Hello")], [text("2. in")]] },
+    ]);
+    expect(parseMarkdown("1. a\n       2. in\n2. b")).toMatchObject([
+      {
+        type: "list",
+        items: [
+          { children: [text("a"), { type: "break" }, text("2. in")] },
+          { children: [text("b")] },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps code under a list as written", () => {
+    const fence = "```";
+    for (const source of [
+      `- a\n${fence}md\n- b\n      - c\n${fence}`,
+      `- a\n\n  ${fence}md\n  - b\n        - c\n  ${fence}\n- d`,
+      `1. a\n   - b\n     ${fence}md\n     - b\n           - c\n     ${fence}`,
+    ]) {
+      const code = parseMarkdown(source).filter(({ type }) => type === "code");
+      expect(code, source).toEqual([{ type: "code", language: "md", text: "- b\n      - c" }]);
+    }
+    // A fence inside code ends it only when it stands less than four spaces in.
+    expect(parseMarkdown(`${fence}md\n    ${fence}\n${fence}\nDone`)).toEqual([
+      { type: "code", language: "md", text: `    ${fence}` },
+      paragraph("Done"),
+    ]);
+  });
+
+  it("ends a list at a line no further in, and starts one at any number", () => {
+    const types = (source: string) => parseMarkdown(source).map(({ type }) => type);
+    expect(types("1. a\n2. b\nThat is all.")).toEqual(["list", "paragraph"]);
+    expect(types("- a\n| x | y |\n|---|---|\n| 1 | 2 |")).toEqual(["list", "table"]);
+    expect(types("1. a\n   - b\n   text")).toEqual(["list", "paragraph"]);
+    expect(parseMarkdown("Then:\n2. b\n3. c")).toMatchObject([
+      { type: "paragraph" },
+      { type: "list", start: 2, items: [{}, {}] },
+    ]);
+  });
+
+  it("splits a table's cells outside code only", () => {
+    const code = (value: string) => [{ type: "code", text: value }];
+    const row = (source: string) =>
+      parseMarkdown(`| a | b |\n|---|---|\n${source}`).flatMap((block) =>
+        block.type === "table" ? block.rows : [],
+      );
+    expect(row("| `x | ``a | b`` |")).toEqual([[[text("`x")], code("a | b")]]);
+    expect(row("| \\`foo | `bar` |")).toEqual([[[text("`foo")], code("bar")]]);
+    expect(row("| `a\\\\|` | b |")).toEqual([[code("a\\|"), [text("b")]]]);
+    // A text with every character there is still gets read.
+    const every = Array.from({ length: 0x10000 }, (_, unit) => String.fromCharCode(unit)).join("");
+    expect(parseMarkdown(every).length).toBeGreaterThan(0);
+  });
+
+  it("keeps a link without a name or an address as written", () => {
+    expect(parseInline("[](https://a.dev/x)")).toMatchObject([
+      { text: "[](" },
+      { type: "link", bare: true, href: "https://a.dev/x" },
+      { text: ")" },
+    ]);
+    for (const value of ['[x]( "title")', "[x](   )", "[x](<>)", '[x](ftp://a.dev "t")']) {
+      expect(parseInline(value), value).toEqual([text(value)]);
+    }
+  });
+
+  it("leaves a single * between numbers alone", () => {
+    for (const value of ["2*(3+4)*5", "a[i]*[j]*k"]) {
+      expect(parseInline(value), value).toEqual([text(value)]);
+    }
+  });
+
+  it("shows emphasis still open while a reply streams as text", () => {
+    expect(parseMarkdown("**a\nb")).toEqual([paragraph("**a", "b")]);
+    expect(parseMarkdown("see <https://a.dev/x")).toMatchObject([
+      { lines: [[{ text: "see <" }, { type: "link", bare: true }]] },
+    ]);
+  });
+
+  it("reads made-up text in time", () => {
+    for (const source of [
+      "> ",
+      "- ",
+      "*a ",
+      "[",
+      "[a](",
+      "https://",
+      "`|",
+      "\\",
+      "- a\n\n  - b\n",
+    ]) {
+      expect(parseMarkdown(source.repeat(5_000)).length, source).toBeGreaterThan(0);
+    }
+    expect(parseInline(`https://a.dev/${")_".repeat(20_000)}`)[0]).toMatchObject({ type: "link" });
+  });
+});
+
 describe("markdown blocks", () => {
   it("reads headings, paragraphs, lists, quotes, code and rules", () => {
     const blocks = parseMarkdown(
@@ -286,14 +505,14 @@ describe("markdown edge cases", () => {
   });
 
   it("reads quotes nested past the limit as text", () => {
-    const deep = parseMarkdown(`${"> ".repeat(MAX_QUOTE_DEPTH + 4)}deep`);
+    const deep = parseMarkdown(`${"> ".repeat(MAX_DEPTH + 4)}deep`);
     let block = deep[0]!;
     let depth = 0;
     while (block.type === "quote") {
       depth += 1;
       block = block.blocks[0]!;
     }
-    expect(depth).toBe(MAX_QUOTE_DEPTH);
+    expect(depth).toBe(MAX_DEPTH);
     expect(block).toMatchObject({ type: "paragraph" });
   });
 });
@@ -328,12 +547,22 @@ describe("markdown tables", () => {
   });
 
   it("keeps pipes inside code spans and escaped pipes as content", () => {
-    expect(tableCells("| `a|b` | x \\| y | `lone |")).toEqual(["`a|b`", "x | y", "`lone"]);
-    expect(tableCells("a | b")).toEqual(["a", "b"]);
-    // GFM splits cells before it reads code, so models escape a pipe in code too; the backslash must not show.
-    expect(tableCells("| `string \\| null` | `ls \\| grep foo` |")).toEqual([
-      "`string | null`",
-      "`ls | grep foo`",
+    const code = (value: string) => [{ type: "code", text: value }];
+    const cells = (row: string) =>
+      parseMarkdown(`| a | b | c |\n|---|---|---|\n${row}`).flatMap((block) =>
+        block.type === "table" ? block.rows : [],
+      );
+    expect(cells("| `a|b` | x \\| y | `lone |")).toEqual([
+      [code("a|b"), text("x | y"), text("`lone")],
+    ]);
+    // Models escape a pipe in code too, as GFM wants; the backslash must not show.
+    expect(cells("| `string \\| null` | ``a|`b`` | `ls \\| grep foo`")).toEqual([
+      [code("string | null"), code("a|`b"), code("ls | grep foo")],
+    ]);
+    // Outside a table a pipe in code is what it is, with its backslash.
+    expect(parseMarkdown("`a|b` and `c\\|d`\n\n```\n`e|f`\n```")).toEqual([
+      { type: "paragraph", lines: [[...code("a|b"), ...text(" and "), ...code("c\\|d")]] },
+      { type: "code", text: "`e|f`" },
     ]);
   });
 

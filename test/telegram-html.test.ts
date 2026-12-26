@@ -125,7 +125,7 @@ describe("the review's cases", () => {
   });
 
   it("reads triple markers and markers around links", () => {
-    expect(renderInline("***bold italic***")).toBe("<b><i>bold italic</i></b>");
+    expect(renderInline("***bold italic***")).toBe("<i><b>bold italic</b></i>");
     expect(renderInline("**bold *italic***")).toBe("<b>bold <i>italic</i></b>");
     expect(renderInline("*see [docs](https://example.com/a*b) now*")).toBe(
       '<i>see <a href="https://example.com/a*b">docs</a> now</i>',
@@ -154,6 +154,11 @@ describe("addresses without a name (MIPI-216)", () => {
     expect(renderInline("[https://x.dev](https://x.dev/a)")).toBe(
       '<a href="https://x.dev/a">https://x.dev</a>',
     );
+  });
+
+  it("keep a line's end, in emphasis too", () => {
+    expect(renderInline("a\nb")).toBe("a\nb");
+    expect(renderInline("**a\nb**")).toBe("<b>a</b>\n<b>b</b>");
   });
 
   it("keep the emphasis around them", () => {

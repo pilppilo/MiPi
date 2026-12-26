@@ -1,14 +1,19 @@
 /**
  * The markdown the model writes, parsed for the doors that show it formatted: the web transcript renders the tree as
  * React elements (`src/client/Markdown.tsx`), and Telegram renders the inline part as its HTML subset
- * (the Telegram door's `html.ts`). Nothing here produces markup: what a door makes of a node is up to the door, so text can never
- * become a tag.
+ * (the Telegram door's `html.ts`). markdown-it reads it (MIPI-221), and only its tokens are used: nothing here produces
+ * markup. What a door makes of a node is up to the door, so text can never become a tag.
  *
- * Inline: code is read before anything else, so `*` and `_` inside code stay as they are; `_` and `__` are emphasis
- * only at word boundaries, so `MIPI_DAILY_RUN_CAP` keeps its underscores; a marker without its partner stays literal,
- * so spans are always well nested. Links are `[text](http(s)://…)`, `<http(s)://…>` and an `http(s)://` address in the
- * text: any other scheme stays text.
+ * The standard rules (CommonMark, GFM's tables) hold, except where a chat with a model needs others:
+ *
+ * - No indented code, underlined headings, HTML, entities, images or reference links: they stay text, as written.
+ * - A backslash hides only a character that marks something here, so a path or a regular expression keeps its own.
+ * - Links go to `http(s)://` only, and an address without a name is one too. Any other scheme stays text.
+ * - A list starts at any number, ends at a line no further in than its items, and the tree has two levels.
+ * - A pipe inside code in a table is content, and a table ends at a line without a pipe.
+ * - `**` may close after a punctuation mark with a letter right behind it.
  */
+import MarkdownIt, { type StateBlock, type StateInline, type Token } from "markdown-it";
 import { addressesIn, parseAddress } from "./web-address.ts";
 
 export type Inline =
@@ -21,206 +26,9 @@ export type Inline =
       readonly bare?: true;
       readonly children: readonly Inline[];
     }
-  | { readonly type: "strong" | "em" | "strike"; readonly children: readonly Inline[] };
-
-export const LINK = /^\[([^\]\n]+)\]\((https?:\/\/[^\s()<>"]+)\)/;
-
-const AUTOLINK = /<(https?:\/\/[^\s<>]+)>/gi;
-
-/** An address without a name: where it ends (after the `>` of `<…>`), its text as written, and where it goes. */
-type BareLink = { readonly end: number; readonly text: string; readonly href: string };
-
-/**
- * The address that starts at `start`, which must be its scheme. `addressesIn` says where one ends. Here it also ends at
- * a doubled marker or an em dash, which no web address holds, and never keeps a closing `_`.
- */
-function addressAt(text: string, start: number): BareLink | undefined {
-  const stop = text.slice(start).search(/\s|—|\*\*|~~/);
-  let end = stop === -1 ? text.length : start + stop;
-  for (;;) {
-    const found = addressesIn(text.slice(start, end))[0];
-    if (found === undefined || found.start !== 0) return undefined;
-    end = start + found.end;
-    if (text[end - 1] !== "_") {
-      return { end, text: text.slice(start, end), href: found.url.href };
-    }
-    // Without the `_`, what stood before it is at the end now, so it is read again.
-    while ("_.,;:!?*~".includes(text[end - 1]!)) end -= 1;
-  }
-}
-
-/** The addresses in a line that have no name, by where they start (at the `<` of `<…>`). */
-function bareLinks(text: string): ReadonlyMap<number, BareLink> {
-  const links = new Map<number, BareLink>();
-  for (let at = text.indexOf("://"); at !== -1; at = text.indexOf("://", at + 1)) {
-    const scheme = /https?$/i.exec(text.slice(Math.max(0, at - 5), at));
-    if (scheme === null) continue;
-    const start = at - scheme[0].length;
-    // Not inside a word, but right after a `_`, which may open emphasis.
-    if (isWord(text[start - 1])) continue;
-    const link = addressAt(text, start);
-    if (link === undefined) continue;
-    links.set(start, link);
-    // The next one can't start inside this one.
-    at = link.end - 1;
-  }
-  for (const match of text.matchAll(AUTOLINK)) {
-    const url = parseAddress(match[1]!);
-    if (url === undefined) continue;
-    links.set(match.index, {
-      end: match.index + match[0].length,
-      text: match[1]!,
-      href: url.href,
-    });
-  }
-  return links;
-}
-
-const NO_LINKS: ReadonlyMap<number, BareLink> = new Map();
-
-const MARKERS = [
-  { marker: "**", type: "strong" },
-  { marker: "__", type: "strong" },
-  { marker: "~~", type: "strike" },
-  { marker: "*", type: "em" },
-  { marker: "_", type: "em" },
-] as const;
-
-const isSpace = (char: string | undefined): boolean => char === undefined || /\s/.test(char);
-const isWord = (char: string | undefined): boolean =>
-  char !== undefined && /[\p{L}\p{N}]/u.test(char);
-const underscored = (marker: string): boolean => marker.startsWith("_");
-
-function canOpen(text: string, at: number, marker: string): boolean {
-  const after = text[at + marker.length];
-  if (isSpace(after)) return false;
-  // `**` is read before `*`: a lone `*` right before another is not an opener.
-  if (marker.length === 1 && after === marker) return false;
-  return !underscored(marker) || !isWord(text[at - 1]);
-}
-
-function canClose(text: string, at: number, marker: string): boolean {
-  if (isSpace(text[at - 1])) return false;
-  const after = text[at + marker.length];
-  if (marker.length === 1 && (after === marker || text[at - 1] === marker)) return false;
-  return !underscored(marker) || !isWord(after);
-}
-
-/**
- * Where the span opened just before `start` closes, or -1. The span holds at least one character, so `****` stays
- * literal. Code spans and links, named or not, are opaque: a marker inside one closes nothing.
- */
-function closing(
-  text: string,
-  start: number,
-  marker: string,
-  bare: ReadonlyMap<number, BareLink>,
-): number {
-  // From `start` itself, so a code span or link that opens the span is skipped whole too.
-  for (let at = start; at <= text.length - marker.length; at++) {
-    if (text[at] === "`") {
-      const end = text.indexOf("`", at + 1);
-      if (end !== -1) {
-        at = end;
-        continue;
-      }
-    }
-    if (text[at] === "[") {
-      const link = LINK.exec(text.slice(at));
-      if (link !== null) {
-        at += link[0].length - 1;
-        continue;
-      }
-    }
-    const address = bare.get(at);
-    if (address !== undefined) {
-      at = address.end - 1;
-      continue;
-    }
-    // Not right at the start: an empty span (`****`) stays literal.
-    if (at === start) continue;
-    if (!text.startsWith(marker, at) || !canClose(text, at, marker)) continue;
-    // `***`: the double marker closes at its last two, leaving the first to close an inner single one.
-    if (marker.length === 2 && text[at + 2] === marker[0]) continue;
-    return at;
-  }
-  return -1;
-}
-
-/** One line's inline markdown, as nodes. Adjacent text is merged into one node. */
-export const parseInline = (text: string): Inline[] => inlineNodes(text, false);
-
-/** `named`: the text is a link's own name, so an address in it is not a second link. */
-function inlineNodes(text: string, named: boolean): Inline[] {
-  const nodes: Inline[] = [];
-  const bare = named ? NO_LINKS : bareLinks(text);
-  const pushText = (value: string) => {
-    const last = nodes.at(-1);
-    if (last?.type === "text") nodes[nodes.length - 1] = { type: "text", text: last.text + value };
-    else nodes.push({ type: "text", text: value });
-  };
-  let at = 0;
-  while (at < text.length) {
-    const char = text[at]!;
-    if (char === "`") {
-      const end = text.indexOf("`", at + 1);
-      if (end > at + 1) {
-        nodes.push({ type: "code", text: text.slice(at + 1, end) });
-        at = end + 1;
-        continue;
-      }
-    }
-    if (char === "[") {
-      const link = LINK.exec(text.slice(at));
-      if (link !== null) {
-        nodes.push({ type: "link", href: link[2]!, children: inlineNodes(link[1]!, true) });
-        at += link[0].length;
-        continue;
-      }
-    }
-    const address = bare.get(at);
-    if (address !== undefined) {
-      nodes.push({
-        type: "link",
-        href: address.href,
-        bare: true,
-        children: [{ type: "text", text: address.text }],
-      });
-      at = address.end;
-      continue;
-    }
-    const span = MARKERS.find(({ marker }) => text.startsWith(marker, at));
-    if (span !== undefined && canOpen(text, at, span.marker)) {
-      const end = closing(text, at + span.marker.length, span.marker, bare);
-      if (end !== -1) {
-        nodes.push({
-          type: span.type,
-          children: inlineNodes(text.slice(at + span.marker.length, end), named),
-        });
-        at = end + span.marker.length;
-        continue;
-      }
-    }
-    pushText(char);
-    at += 1;
-  }
-  return nodes;
-}
-
-// ---- Blocks (the web door; Telegram has no lists or paragraphs of its own) ----
-
-/** An opening fence: its info string has no backtick (CommonMark), so "```foo```" on one line is not a fence. */
-export const OPEN_FENCE = /^\s*```([^`]*)$/;
-/** A closing fence has nothing after it; a fence with an info string inside a block is content. */
-export const CLOSE_FENCE = /^\s*```\s*$/;
-/** A code block's language is kept only when it is this simple. */
-const LANGUAGE = /^[A-Za-z0-9_+-]{1,20}$/;
-
-/** A fence's language, when it is one a class name may carry. */
-export const languageOf = (info: string): string | undefined => {
-  const word = info.trim().split(/\s+/)[0] ?? "";
-  return LANGUAGE.test(word) ? word : undefined;
-};
+  | { readonly type: "strong" | "em" | "strike"; readonly children: readonly Inline[] }
+  /** A new line inside a list item. */
+  | { readonly type: "break" };
 
 export type Block =
   /** Lines of one paragraph, each its own inline run (shown with line breaks between). */
@@ -261,248 +69,499 @@ export type ListItem = {
 
 export type TableAlign = "left" | "center" | "right" | undefined;
 
-/** A closing run of `#` is dropped only after a space (CommonMark), so `## C#` keeps its `#`. */
-const HEADING = /^\s{0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/;
-const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
-const BULLET = /^(\s*)[-*+]\s+(.*)$/;
-const NUMBERED = /^(\s*)(\d{1,9})[.)]\s+(.*)$/;
-/** A tick box needs a space after it, so `[x](https://…)` stays a link. */
-const TICK_BOX = /^\[([ xX])\]\s+(.*)$/;
-const QUOTE = /^\s{0,3}>\s?(.*)$/;
+/** An opening fence: its info string has no backtick (CommonMark), so "```foo```" on one line is not a fence. */
+export const OPEN_FENCE = /^\s*```([^`]*)$/;
+/** A closing fence has nothing after it; a fence with an info string inside a block is content. */
+export const CLOSE_FENCE = /^\s*```\s*$/;
+/** A code block's language is kept only when it is this simple. */
+const LANGUAGE = /^[A-Za-z0-9_+-]{1,20}$/;
 
-/** A GFM delimiter row: cells of dashes with optional colons, at least one pipe (`---|---` or `| :-- |`). */
-const TABLE_DELIMITER = /^\s{0,3}\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+/** A fence's language, when it is one a class name may carry. */
+export const languageOf = (info: string): string | undefined => {
+  const word = info.trim().split(/\s+/)[0] ?? "";
+  return LANGUAGE.test(word) ? word : undefined;
+};
+
+/** Blocks nested deeper than this (a quote is one level, a list two) are read as text, so none can recurse without end. */
+export const MAX_DEPTH = 16;
+
+// ---- The parser ----
+
+const isWord = (char: string | undefined): boolean =>
+  char !== undefined && /[\p{L}\p{N}]/u.test(char);
+
+const markdown = new MarkdownIt("zero", {
+  // Past MAX_DEPTH, where `tooDeep` takes over: at its own limit markdown-it drops what is left.
+  maxNesting: MAX_DEPTH * 4,
+}).enable(
+  (
+    "fence blockquote hr list heading table " +
+    "newline escape backticks strikethrough emphasis link autolink"
+  ).split(" "),
+);
+
+// Links: http(s) without a login, going where they say.
+markdown.validateLink = (href) => /^https?:\/\//i.test(href) && parseAddress(href) !== undefined;
+markdown.normalizeLink = (href) => (/[\s<>"]/.test(href) ? (URL.parse(href)?.href ?? href) : href);
+markdown.normalizeLinkText = (href) => href;
+
+/** A backslash before anything but these stays, as in `C:\new.txt` and `/\.ts$/`. The escape rule would drop more. */
+const ESCAPABLE = "*_`~[]<>#";
+markdown.inline.ruler.before("escape", "kept_backslash", (state, silent) => {
+  const next = state.src[state.pos + 1];
+  if (state.src[state.pos] !== "\\" || (next !== undefined && ESCAPABLE.includes(next)))
+    return false;
+  if (!silent) state.pending += "\\";
+  state.pos += 1;
+  return true;
+});
 
 /**
- * A table row's cells. A pipe inside a code span or escaped as `\|` is content, not a boundary; one leading and one
- * trailing pipe are optional.
+ * The address that starts at `start`, which must be its scheme. `addressesIn` says where one ends. Here it also ends at
+ * a doubled marker, an em dash or the `](` of a link it names, which no web address holds, and never keeps a closing
+ * `_`.
  */
-export function tableCells(line: string): string[] {
-  const cells: string[] = [];
-  let cell = "";
-  const text = line.trim();
-  for (let at = 0; at < text.length; at++) {
-    const char = text[at]!;
-    const end = char === "`" ? text.indexOf("`", at + 1) : -1;
-    if (char === "\\" && text[at + 1] === "|") {
-      cell += "|";
-      at += 1;
-    } else if (end !== -1) {
-      // A closed code span is copied whole, but `\|` in it is still a pipe (GFM); a lone backtick protects nothing.
-      cell += text.slice(at, end + 1).replaceAll("\\|", "|");
-      at = end;
-    } else if (char === "|") {
-      cells.push(cell);
-      cell = "";
-    } else {
-      cell += char;
-    }
+function addressAt(
+  text: string,
+  start: number,
+): { readonly end: number; readonly href: string } | undefined {
+  const stop = text.slice(start).search(/\s|—|\*\*|~~|\]\(/);
+  let end = stop === -1 ? text.length : start + stop;
+  for (let rounds = 0; ; rounds++) {
+    const found = addressesIn(text.slice(start, end))[0];
+    if (found === undefined || found.start !== 0) return undefined;
+    end = start + found.end;
+    // Only made-up text needs more than a few rounds, and each reads the address again.
+    if (text[end - 1] !== "_" || rounds === 20) return { end, href: found.url.href };
+    // Without the `_`, what stood before it is at the end now, so it is read again.
+    while ("_.,;:!?*~".includes(text[end - 1]!)) end -= 1;
   }
-  cells.push(cell);
-  if (text.startsWith("|")) cells.shift();
-  if (text.endsWith("|") && !text.endsWith("\\|") && cells.length > 0) cells.pop();
-  return cells.map((value) => value.trim());
 }
 
-/** Whether `header` and `delimiter` open a table: a delimiter row with a pipe, and as many cells as the header. */
-function opensTable(header: string, delimiter: string | undefined): boolean {
-  if (delimiter === undefined || !header.includes("|") || !delimiter.includes("|")) return false;
-  if (!TABLE_DELIMITER.test(delimiter)) return false;
-  return tableCells(header).length === tableCells(delimiter).length;
+/**
+ * Leaves a link without a name, or one that goes nowhere, as it was written: `[](https://…)`, `[x]()`, and
+ * `[Symbol.iterator]() {`. The link rule would drop what they hold.
+ */
+function plainBracket(state: StateInline, silent: boolean): boolean {
+  if (state.src[state.pos] !== "[") return false;
+  const { parseLinkLabel, parseLinkDestination } = state.md.helpers;
+  const end = parseLinkLabel(state, state.pos, true);
+  if (end < 0 || state.src[end + 1] !== "(") return false;
+  if (state.src.slice(state.pos + 1, end).trim() !== "") {
+    let at = end + 2;
+    while (at < state.posMax && /\s/.test(state.src[at]!)) at += 1;
+    const { ok, str } = parseLinkDestination(state.src, at, state.posMax);
+    if (ok && state.md.validateLink(state.md.normalizeLink(str))) return false;
+  }
+  if (!silent) state.pending += "[";
+  state.pos += 1;
+  return true;
 }
+markdown.inline.ruler.before("link", "plain_bracket", plainBracket);
 
-const alignOf = (cell: string): TableAlign => {
-  const left = cell.startsWith(":");
-  const right = cell.endsWith(":");
-  return left && right ? "center" : right ? "right" : left ? "left" : undefined;
+/** An address without a name. The text rule stops at its `:`, with the scheme already read as text. */
+function bareLink(state: StateInline, silent: boolean): boolean {
+  if (state.linkLevel > 0 || !state.src.startsWith("://", state.pos)) return false;
+  const before = state.src.slice(Math.max(0, state.pos - 5), state.pos).toLowerCase();
+  const scheme = ["https", "http"].find((one) => before.endsWith(one));
+  if (scheme === undefined) return false;
+  const start = state.pos - scheme.length;
+  // Not inside a word, but right after a `_`, which may open emphasis.
+  if (isWord(state.src[start - 1])) return false;
+  const address = addressAt(state.src, start);
+  if (address === undefined || address.end > state.posMax) return false;
+  if (!silent) {
+    if (!state.pending.toLowerCase().endsWith(scheme)) return false;
+    state.pending = state.pending.slice(0, -scheme.length);
+    const open = state.push("link_open", "a", 1);
+    open.attrs = [["href", address.href]];
+    open.info = "auto";
+    state.push("text", "", 0).content = state.src.slice(start, address.end);
+    state.push("link_close", "a", -1);
+  }
+  state.pos = address.end;
+  return true;
+}
+markdown.inline.ruler.push("bare_link", bareLink);
+
+/**
+ * `**Note:**text` and `text**(note)**`: CommonMark doesn't let a marker close after punctuation, or open before it,
+ * with a letter on its other side, but models write both. `_` keeps the strict rule, for `snake_case`, and so does a
+ * single `*`, for `2*(3+4)*5`.
+ */
+class ChatInline extends markdown.inline.State {
+  override scanDelims(start: number, canSplitWord: boolean) {
+    const scanned = super.scanDelims(start, canSplitWord);
+    if (!canSplitWord || scanned.length < 2) return scanned;
+    const last = this.src[start - 1] ?? " ";
+    const next = this.src[start + scanned.length] ?? " ";
+    const opens = isWord(last) && "\"'“‘([{（「".includes(next);
+    const closes = isWord(next) && !isWord(last) && !/[\s"'“‘([{（「*~_]/.test(last);
+    const closesQuote =
+      isWord(next) && /["']/.test(last) && /[^\s([{]/.test(this.src[start - 2] ?? " ");
+    return {
+      ...scanned,
+      can_open: scanned.can_open || opens,
+      can_close: scanned.can_close || closes || closesQuote,
+    };
+  }
+}
+markdown.inline.State = ChatInline;
+
+/**
+ * What ends a paragraph here but not in CommonMark: a list that starts at any number, and in a list a line that is no
+ * further in than its items. A model often writes its next sentence, or a table, straight under a list.
+ */
+const paragraphEnd = (
+  state: StateBlock,
+  line: number,
+  _endLine: number,
+  silent: boolean,
+): boolean =>
+  silent &&
+  state.parentType === "paragraph" &&
+  (/^(?:[-*+]|\d{1,9}[.)])\s/.test(
+    state.src.slice(state.bMarks[line]! + state.tShift[line]!, state.eMarks[line]),
+  ) ||
+    (state.listIndent >= 0 &&
+      state.sCount[line]! < state.blkIndent &&
+      state.sCount[line]! <= state.listIndent));
+markdown.block.ruler.push("paragraph_end", paragraphEnd, { alt: ["paragraph"] });
+
+/** What is nested too deep, as one paragraph of text. */
+function tooDeep(state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean {
+  if (silent || state.level < MAX_DEPTH) return false;
+  let next = startLine + 1;
+  while (next < endLine && !state.isEmpty(next) && state.sCount[next]! >= state.blkIndent)
+    next += 1;
+  state.push("paragraph_open", "p", 1);
+  const inline = state.push("inline", "", 0);
+  inline.content = state.getLines(startLine, next, state.blkIndent, false).trim();
+  inline.children = [];
+  state.push("paragraph_close", "p", -1);
+  state.line = next;
+  return true;
+}
+markdown.block.ruler.before("table", "too_deep", tooDeep);
+
+/**
+ * Ends a table at a line without a pipe. GFM would take a plain line as a row too, but a model often writes its next
+ * sentence straight under a table. The table rule asks the rules that may interrupt a quote.
+ */
+const tableEnd = (state: StateBlock, line: number, _endLine: number, silent: boolean): boolean =>
+  silent &&
+  state.parentType === "table" &&
+  !state.src.slice(state.bMarks[line], state.eMarks[line]).includes("|");
+markdown.block.ruler.push("table_end", tableEnd, { alt: ["blockquote"] });
+
+/**
+ * The pipes inside code spans, each swapped for a character the text doesn't hold while blocks are read, so the table
+ * rule can't cut a cell at one: models write `string | null` in a table without a backslash. A run of backticks with no
+ * equal one after it protects nothing, nor does one after a backslash, and `\|` is the table rule's own.
+ */
+function shieldPipes(line: string, shield: string): string {
+  if (!line.includes("`") || !line.includes("|")) return line;
+  const runs = Array.from(line.matchAll(/`+/g), ({ 0: { length }, index }) => ({ index, length }));
+  /** Lengths no later run has. */
+  const alone = new Set<number>();
+  let shielded = "";
+  let from = 0;
+  for (let at = 0; at < runs.length; at++) {
+    const escaped = line[runs[at]!.index - 1] === "\\" ? 1 : 0;
+    const start = runs[at]!.index + escaped;
+    const length = runs[at]!.length - escaped;
+    if (length === 0 || alone.has(length)) continue;
+    let close = at + 1;
+    while (close < runs.length && runs[close]!.length !== length) close += 1;
+    if (close === runs.length) {
+      alone.add(length);
+      continue;
+    }
+    const end = runs[close]!.index + length;
+    shielded += line.slice(from, start);
+    shielded += line.slice(start, end).replaceAll(/(?<!\\)\|/g, shield);
+    from = end;
+    at = close;
+  }
+  return shielded + line.slice(from);
+}
+markdown.core.ruler.before("block", "shield_pipes", (state) => {
+  if (state.inlineMode || !state.src.includes("|") || !state.src.includes("`")) return;
+  // The private use area. A text that holds all of it goes without.
+  let code = 0xe000;
+  while (code <= 0xf8ff && state.src.includes(String.fromCharCode(code))) code += 1;
+  if (code > 0xf8ff) return;
+  const shield = String.fromCharCode(code);
+  state.env["shield"] = shield;
+  state.src = state.src
+    .split("\n")
+    .map((line) => shieldPipes(line, shield))
+    .join("\n");
+});
+markdown.core.ruler.after("block", "unshield_pipes", (state) => {
+  const shield: unknown = state.env["shield"];
+  if (typeof shield !== "string") return;
+  for (const token of state.tokens) {
+    token.content = token.content.replaceAll(shield, "|");
+    token.info = token.info.replaceAll(shield, "|");
+  }
+});
+
+// ---- Its tokens, as the tree ----
+
+const SPANS: Readonly<Record<string, "strong" | "em" | "strike">> = {
+  strong_open: "strong",
+  em_open: "em",
+  s_open: "strike",
 };
 
-/** Block quotes nested deeper than this are read as text, so `> > > …` can't recurse without end. */
-export const MAX_QUOTE_DEPTH = 8;
+type Span =
+  | { readonly type: "strong" | "em" | "strike" }
+  | { readonly type: "link"; readonly href: string; readonly bare?: true };
 
-/** Whether `line` starts a block that ends a paragraph or a table: a fence, heading, rule, quote or list item. */
-const startsBlock = (line: string, depth: number): boolean =>
-  OPEN_FENCE.test(line) ||
-  HEADING.test(line) ||
-  RULE.test(line) ||
-  (depth < MAX_QUOTE_DEPTH && QUOTE.test(line)) ||
-  BULLET.test(line) ||
-  NUMBERED.test(line);
-
-type ListLine = {
-  readonly indent: number;
-  /** The item's number; undefined for a bullet. */
-  readonly number: number | undefined;
-  readonly text: string;
-};
-
-function listLine(line: string | undefined): ListLine | undefined {
-  if (line === undefined || RULE.test(line)) return undefined;
-  const bullet = BULLET.exec(line);
-  const numbered = bullet === null ? NUMBERED.exec(line) : null;
-  const found = bullet ?? numbered;
-  if (found === null) return undefined;
-  return {
-    indent: found[1]!.replaceAll("\t", "    ").length,
-    number: numbered === null ? undefined : Number(numbered[2]),
-    text: found.at(-1)!,
+/** Inline tokens as lines of nodes. A span open at a line's end is closed there and opened again on the next. */
+function inlineLines(tokens: readonly Token[]): Inline[][] {
+  const lines: Inline[][] = [];
+  /** The spans open now, outermost first, each with what it holds on this line; the first is the line itself. */
+  let open: { readonly span?: Span; readonly nodes: Inline[] }[] = [{ nodes: [] }];
+  const add = (node: Inline) => {
+    const { nodes } = open.at(-1)!;
+    const last = nodes.at(-1);
+    if (node.type === "text" && last?.type === "text") {
+      nodes[nodes.length - 1] = { type: "text", text: last.text + node.text };
+    } else if (node.type !== "text" || node.text !== "") nodes.push(node);
   };
+  const close = () => {
+    const { span, nodes } = open.pop()!;
+    if (span !== undefined && nodes.length > 0) add({ ...span, children: nodes });
+  };
+  const breakLine = () => {
+    const spans = open.slice(1).map(({ span }) => span!);
+    while (open.length > 1) close();
+    lines.push(open[0]!.nodes);
+    open = [{ nodes: [] }, ...spans.map((span) => ({ span, nodes: [] }))];
+  };
+  for (const token of tokens) {
+    const span = SPANS[token.type];
+    if (span !== undefined) open.push({ span: { type: span }, nodes: [] });
+    else if (token.type === "link_open") {
+      const href = String(token.attrGet("href"));
+      open.push({
+        span: { type: "link", href, ...(token.info === "auto" ? { bare: true } : {}) },
+        nodes: [],
+      });
+    } else if (token.nesting === -1) close();
+    else if (token.type === "softbreak" || token.type === "hardbreak") breakLine();
+    else add({ type: token.type === "code_inline" ? "code" : "text", text: token.content });
+  }
+  while (open.length > 1) close();
+  lines.push(open[0]!.nodes);
+  return lines;
 }
+
+/** The same as one run, its lines apart by a break. Only a list item has more than one. */
+const oneRun = (tokens: readonly Token[]): Inline[] =>
+  inlineLines(tokens).flatMap((line, index) =>
+    index === 0 ? line : [{ type: "break" as const }, ...line],
+  );
+
+/** One line's inline markdown, as nodes. Adjacent text is merged into one node. */
+export const parseInline = (text: string): Inline[] =>
+  oneRun(markdown.parseInline(text, {})[0]?.children ?? []);
+
+/** A block token with what stands inside it: markdown-it gives a flat run of opening and closing ones. */
+type Node = { readonly token: Token; readonly inside: readonly Node[] };
+
+function nest(tokens: readonly Token[]): Node[] {
+  const roots: Node[] = [];
+  const open = [roots];
+  for (const token of tokens) {
+    if (token.nesting === -1) {
+      open.pop();
+      continue;
+    }
+    const inside: Node[] = [];
+    open.at(-1)!.push({ token, inside });
+    if (token.nesting === 1) open.push(inside);
+  }
+  return roots;
+}
+
+/** The inline tokens of a paragraph, heading or cell. */
+const inlineOf = ({ inside }: Node): readonly Token[] => inside[0]?.token.children ?? [];
+
+const isList = ({ token }: Node): boolean =>
+  token.type === "bullet_list_open" || token.type === "ordered_list_open";
 
 type OpenItem = Omit<ListItem, "lists"> & { readonly lists: OpenList[] };
 type OpenList = Omit<List, "items"> & { readonly items: OpenItem[] };
 
-const openList = ({ number }: ListLine): OpenList => ({
+const openList = (ordered: boolean, start: number): OpenList => ({
   type: "list",
-  ordered: number !== undefined,
-  start: number ?? 1,
+  ordered,
+  start,
   items: [],
 });
 
-function listItem(text: string): OpenItem {
-  const box = TICK_BOX.exec(text);
+/** An item's text without its tick box, which needs text after it: `[x](https://…)` is a link. */
+function listItem(tokens: readonly Token[]): OpenItem {
+  const children = oneRun(tokens);
+  const [first, ...rest] = children;
+  const box = first?.type === "text" ? /^\[([ xX])\]\s+/.exec(first.text) : null;
+  if (first?.type !== "text" || box === null) return { checked: undefined, children, lists: [] };
+  const text = first.text.slice(box[0].length);
   return {
-    checked: box === null ? undefined : box[1] !== " ",
-    children: parseInline(box === null ? text : box[2]!),
+    checked: box[1] !== " ",
+    children: text === "" ? rest : [{ type: "text", text }, ...rest],
     lists: [],
   };
 }
 
+const startOf = ({ token }: Node): number => Number(token.attrGet("start") ?? 1);
+
 /**
- * The list that opens with `first` at `index`, and the line after it. An item indented at least two more than the last
- * one of the first level goes under it, however deep, so a numbered list keeps counting across its bullets.
+ * A list as blocks. What the tree has no place for inside an item (a second paragraph, code, a quote) stands between
+ * two lists instead, and a numbered one counts on after it.
  */
-function readList(
-  lines: readonly string[],
-  index: number,
-  first: ListLine,
-): { readonly list: List; readonly next: number } {
-  const list = openList(first);
-  let next = index;
-  let indent = first.indent;
-  for (
-    let line: ListLine | undefined = first;
-    line !== undefined;
-    next += 1, line = listLine(lines[next])
-  ) {
-    const parent = list.items.at(-1);
-    const ordered = line.number !== undefined;
-    if (parent !== undefined && line.indent >= indent + 2) {
-      let under = parent.lists.at(-1);
-      if (under === undefined || under.ordered !== ordered) {
-        under = openList(line);
-        parent.lists.push(under);
+function listBlocks(node: Node, start: number = startOf(node)): Block[] {
+  const ordered = node.token.type === "ordered_list_open";
+  const blocks: Block[] = [];
+  let list = openList(ordered, start);
+  let number = list.start;
+  const flush = () => {
+    if (list.items.length > 0) blocks.push(list);
+    list = openList(ordered, ordered ? number : 1);
+  };
+  /** Every item below the first level, however deep, one after the other. */
+  const under = (parent: OpenItem, child: Node): void => {
+    const childOrdered = child.token.type === "ordered_list_open";
+    let start = startOf(child);
+    for (const [index, { inside }] of child.inside.entries()) {
+      // After something that stands between two lists, the rest comes after it too.
+      if (hoisted.length > 0) {
+        const left = { token: child.token, inside: child.inside.slice(index) };
+        hoisted.push(...listBlocks(left, start));
+        return;
       }
-      under.items.push(listItem(line.text));
-      continue;
+      const { item, rest } = read(inside);
+      // A bullet with nothing but a block in it would stand alone before that block.
+      const alone =
+        !childOrdered && item.children.length === 0 && rest[0] !== undefined && !isList(rest[0]);
+      if (!alone) {
+        const last = parent.lists.at(-1);
+        const target = last?.ordered === childOrdered ? last : openList(childOrdered, start);
+        if (target !== last) parent.lists.push(target);
+        target.items.push(item);
+      }
+      start += 1;
+      for (const one of rest) {
+        if (isList(one) && hoisted.length === 0) under(parent, one);
+        else hoisted.push(...blocksOf([one]));
+      }
     }
-    if (ordered !== list.ordered) break;
-    list.items.push(listItem(line.text));
-    indent = line.indent;
+  };
+  let hoisted: Block[] = [];
+  for (const { inside } of node.inside) {
+    const { item, rest } = read(inside);
+    list.items.push(item);
+    number += 1;
+    for (const one of rest) {
+      if (isList(one) && hoisted.length === 0) under(item, one);
+      else hoisted.push(...blocksOf([one]));
+    }
+    if (hoisted.length > 0) {
+      // A bullet with nothing but a block in it would stand alone before that block.
+      if (!ordered && item.children.length === 0 && item.lists.length === 0) list.items.pop();
+      flush();
+      blocks.push(...hoisted);
+      hoisted = [];
+    }
   }
-  return { list, next };
+  flush();
+  return blocks;
+}
+
+/** An item's own line, and the blocks after it. */
+function read(inside: readonly Node[]): {
+  readonly item: OpenItem;
+  readonly rest: readonly Node[];
+} {
+  const own = inside[0]?.token.type === "paragraph_open" ? inside[0] : undefined;
+  return {
+    item: listItem(own === undefined ? [] : inlineOf(own)),
+    rest: own === undefined ? inside : inside.slice(1),
+  };
+}
+
+const alignOf = ({ token }: Node): TableAlign => {
+  const style = String(token.attrGet("style") ?? "");
+  return (["left", "center", "right"] as const).find((align) => style.endsWith(align));
+};
+
+function blocksOf(nodes: readonly Node[]): Block[] {
+  const blocks: Block[] = [];
+  for (const node of nodes) {
+    const { token, inside } = node;
+    switch (token.type) {
+      case "paragraph_open":
+        blocks.push({ type: "paragraph", lines: inlineLines(inlineOf(node)) });
+        break;
+      case "heading_open":
+        blocks.push({
+          type: "heading",
+          level: Number(token.tag.slice(1)) as 1 | 2 | 3 | 4 | 5 | 6,
+          children: oneRun(inlineOf(node)),
+        });
+        break;
+      case "fence": {
+        const language = languageOf(token.info);
+        blocks.push({
+          type: "code",
+          ...(language === undefined ? {} : { language }),
+          text: token.content.replace(/\n$/, ""),
+        });
+        break;
+      }
+      case "blockquote_open":
+        blocks.push({ type: "quote", blocks: blocksOf(inside) });
+        break;
+      case "hr":
+        blocks.push({ type: "rule" });
+        break;
+      case "bullet_list_open":
+      case "ordered_list_open": {
+        const lists = listBlocks(node);
+        const [first, last] = [lists[0], blocks.at(-1)];
+        // `-` then `*` is a new list in CommonMark; here the bullets go on.
+        if (first?.type === "list" && last?.type === "list" && !first.ordered && !last.ordered) {
+          blocks[blocks.length - 1] = { ...last, items: [...last.items, ...first.items] };
+          lists.shift();
+        }
+        blocks.push(...lists);
+        break;
+      }
+      case "table_open": {
+        const rows = inside.flatMap((part) => part.inside.map((row) => row.inside));
+        const [header = [], ...body] = rows;
+        const cells = (row: readonly Node[]) => row.map((cell) => oneRun(inlineOf(cell)));
+        blocks.push({
+          type: "table",
+          align: header.map(alignOf),
+          header: cells(header),
+          rows: body.map(cells),
+        });
+        break;
+      }
+      default:
+        throw new Error(`Unknown markdown token ${token.type}`);
+    }
+  }
+  return blocks;
 }
 
 /**
  * A reply's markdown as blocks: fenced code, headings, rules, block quotes, bullet and numbered lists (two levels, with
- * tick boxes), GFM tables, and paragraphs. A fence still open at the end (a reply still streaming)
- * runs to the end as code; a table shows once its delimiter row has arrived.
+ * tick boxes), GFM tables, and paragraphs. A fence still open at the end (a reply still streaming) runs to the end as
+ * code; a table shows once its delimiter row has arrived.
  */
-export function parseMarkdown(markdown: string, depth = 0): Block[] {
-  const lines = markdown.replaceAll("\r\n", "\n").split("\n");
-  const blocks: Block[] = [];
-  let index = 0;
-  while (index < lines.length) {
-    const line = lines[index]!;
-    if (line.trim().length === 0) {
-      index += 1;
-      continue;
-    }
-    const fence = OPEN_FENCE.exec(line);
-    if (fence !== null) {
-      let end = lines.findIndex((candidate, at) => at > index && CLOSE_FENCE.test(candidate));
-      if (end === -1) end = lines.length;
-      const language = languageOf(fence[1] ?? "");
-      blocks.push({
-        type: "code",
-        ...(language === undefined ? {} : { language }),
-        text: lines.slice(index + 1, end).join("\n"),
-      });
-      index = end + 1;
-      continue;
-    }
-    const heading = HEADING.exec(line);
-    if (heading !== null) {
-      blocks.push({
-        type: "heading",
-        level: heading[1]!.length as 1 | 2 | 3 | 4 | 5 | 6,
-        children: parseInline(heading[2]!),
-      });
-      index += 1;
-      continue;
-    }
-    if (RULE.test(line)) {
-      blocks.push({ type: "rule" });
-      index += 1;
-      continue;
-    }
-    if (depth < MAX_QUOTE_DEPTH && QUOTE.test(line)) {
-      const quoted: string[] = [];
-      while (index < lines.length && QUOTE.test(lines[index]!)) {
-        quoted.push(QUOTE.exec(lines[index]!)![1]!);
-        index += 1;
-      }
-      blocks.push({ type: "quote", blocks: parseMarkdown(quoted.join("\n"), depth + 1) });
-      continue;
-    }
-    if (opensTable(line, lines[index + 1])) {
-      const header = tableCells(line);
-      const align = tableCells(lines[index + 1]!).map(alignOf);
-      const columns = header.length;
-      const fit = (cells: readonly string[]): Inline[][] =>
-        Array.from({ length: columns }, (_, column) => parseInline(cells[column] ?? ""));
-      const rows: Inline[][][] = [];
-      index += 2;
-      // The table ends at a line without a pipe or one that starts another block. GFM would take a plain line as a
-      // row too, but a model often writes its next sentence straight under a table.
-      while (
-        index < lines.length &&
-        lines[index]!.includes("|") &&
-        !startsBlock(lines[index]!, depth)
-      ) {
-        rows.push(fit(tableCells(lines[index]!)));
-        index += 1;
-      }
-      blocks.push({
-        type: "table",
-        align,
-        header: fit(header),
-        rows,
-      });
-      continue;
-    }
-    const item = listLine(line);
-    if (item !== undefined) {
-      const { list, next } = readList(lines, index, item);
-      blocks.push(list);
-      index = next;
-      continue;
-    }
-    const paragraph: Inline[][] = [];
-    while (index < lines.length) {
-      const next = lines[index]!;
-      if (
-        next.trim().length === 0 ||
-        startsBlock(next, depth) ||
-        // A table interrupts a paragraph (GFM), so "Workers:\n| a | b |\n|---|---|" is text, then a table.
-        opensTable(next, lines[index + 1])
-      ) {
-        break;
-      }
-      paragraph.push(parseInline(next.trim()));
-      index += 1;
-    }
-    blocks.push({ type: "paragraph", lines: paragraph });
-  }
-  return blocks;
-}
+export const parseMarkdown = (text: string): Block[] => blocksOf(nest(markdown.parse(text, {})));
