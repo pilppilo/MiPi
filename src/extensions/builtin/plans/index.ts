@@ -1,11 +1,13 @@
 /**
  * The `plans` built-in (MIPI-174): `update_plan`, the plan each chat keeps (`plan.ts`), and what of it the owner sees
- * from outside the chat (core's `conversationSummary`). A document and a tool, with no task, so nothing is left asleep
+ * from outside the chat (core's `conversationSummary`). A document, a tool and one reminder
+ * (`reminder.ts`), with no task, so nothing is left asleep
  * where it is changed or taken out.
  */
 import type { MipiExtension } from "../../../agent/extensions.ts";
-import { defineExtension, section } from "../../../agent/pi/durable.ts";
+import { defineExtension, GenerationTask, hook, section } from "../../../agent/pi/durable.ts";
 import { planSummary } from "./plan.ts";
+import { withPlanReminder } from "./reminder.ts";
 import { UPDATE_PLAN_TOOL_NAME, updatePlanTool } from "./tool.ts";
 
 /**
@@ -33,7 +35,24 @@ export const plansExtension: MipiExtension = {
   name: "plans",
   tier: "builtin",
   replaceable: true,
-  pi: defineExtension({ name: "plans", tools: [updatePlanTool], sections: [plansSection] }),
+  pi: defineExtension({
+    name: "plans",
+    tools: [updatePlanTool],
+    sections: [plansSection],
+    hooks: [
+      hook(GenerationTask, {
+        beforeRequest: async ({ messages }, api, context) => {
+          const reminded = withPlanReminder(messages);
+          if (reminded === undefined) return undefined;
+          // Only where the tool is offered: a conversation can have the extension without it.
+          const { tools } = await api.agent(context);
+          return tools.some(({ name }) => name === UPDATE_PLAN_TOOL_NAME)
+            ? { messages: reminded }
+            : undefined;
+        },
+      }),
+    ],
+  }),
   conversationSummary: planSummary,
   capabilities: [PLANS_CAPABILITY],
 };

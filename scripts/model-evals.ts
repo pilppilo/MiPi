@@ -64,6 +64,8 @@ export async function converse<Tool extends EvalTool>(
     readonly tools: readonly Tool[];
     readonly maxRounds: number;
     readonly answer: (name: string, args: Record<string, unknown>) => ToolAnswer;
+    /** What MiPi adds to one request and doesn't keep, as its hooks do. */
+    readonly prepare?: (messages: Message[]) => Message[];
     /** How a call is named and what of its arguments counts. Default: as it was made. */
     readonly stepOf?: (
       name: string,
@@ -78,7 +80,11 @@ export async function converse<Tool extends EvalTool>(
   let tokens = 0;
   let cost = 0;
   for (let requests = 1; requests <= maxRounds; requests += 1) {
-    const reply = await complete({ systemPrompt, messages, tools });
+    const reply = await complete({
+      systemPrompt,
+      messages: setup.prepare?.(messages) ?? messages,
+      tools,
+    });
     tokens += reply.usage.totalTokens;
     cost += reply.usage.cost.total;
     const calls = reply.content.filter((part) => part.type === "toolCall");

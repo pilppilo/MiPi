@@ -37,11 +37,12 @@ Call it first, before any other tool, when:
 Call it on the way, before you go on, when a job turns out to have three or more steps left.
 When in doubt, make the plan.
 
-Don't call it for a chat, a question you can answer, or one or two quick actions.
+Don't call it for a chat, a question you can answer, or one or two quick actions, also when the second follows from the first.
 
 Examples:
 - "Compare these three hotels and tell me which to book": plan first, a step for each hotel and one to compare them.
 - "Find a dentist who is open on Mondays, check my notes for the last visit, and draft a message to book": plan first.
+- Another bot: "Check these three suppliers and send back their prices": plan first, the same as for the owner.
 - "What do I need for a visa?", and the first page sends you to a page for each document: plan then, before you open them.
 - "What time does the pharmacy close?": no plan.
 - "Look up tomorrow's weather and remind me to take an umbrella": no plan.

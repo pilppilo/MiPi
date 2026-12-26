@@ -20,6 +20,7 @@ import {
   withIds,
 } from "../src/extensions/builtin/plans/plan.ts";
 import { preparePlanArguments } from "../src/extensions/builtin/plans/prepare.ts";
+import { withPlanReminder } from "../src/extensions/builtin/plans/reminder.ts";
 import { UPDATE_PLAN_TOOL_NAME } from "../src/extensions/builtin/plans/tool.ts";
 import { SCHEDULE_TOOL_NAME } from "../src/extensions/builtin/reminders/schedule.ts";
 import { WEB_FETCH_TOOL_NAME } from "../src/extensions/builtin/web-fetch/definition.ts";
@@ -374,6 +375,7 @@ export async function runPlans(test: PlansEval, complete: Complete): Promise<Eva
       messages: openingMessages(test),
       tools: plansTools(test.as),
       maxRounds: MAX_ROUNDS,
+      prepare: (messages) => [...(withPlanReminder(messages) ?? messages)],
       answer: (name, args) => answerCall(test, name, args, state),
     },
     complete,
