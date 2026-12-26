@@ -24,7 +24,13 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { AnswerSettlement } from "../src/agent/answers.ts";
 import { BOT_REPLY_KIND } from "../src/agent/bot-hops.ts";
-import { admitBotInput, BotReplies, deliverBotReplies } from "../src/agent/bot-messages.ts";
+import {
+  activeAssignmentIds,
+  activeAssignmentsFrom,
+  admitBotInput,
+  BotReplies,
+  deliverBotReplies,
+} from "../src/agent/bot-messages.ts";
 import { createBot, createCobot, ensureBots, liveBots, liveCobots } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { archiveBot } from "../src/agent/archive.ts";
@@ -56,7 +62,12 @@ import { readWorkers, WorkerWatch } from "../src/agent/worker-status.ts";
 import { stampInput } from "../src/agent/stamp.ts";
 import { STOPPED_NOTE } from "../src/agent/stop-notes.ts";
 import { webDoor } from "../src/doors/web/index.ts";
-import { queuedInputs, WORK_CANCELLED_KIND, type WorkerSummary } from "../src/protocol.ts";
+import {
+  QUEUE_RESUMED_KIND,
+  queuedInputs,
+  WORK_CANCELLED_KIND,
+  type WorkerSummary,
+} from "../src/protocol.ts";
 
 const tool = (name: string, args: Record<string, string | boolean> = {}) =>
   fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
@@ -2821,6 +2832,348 @@ describe.each(["bot", "cobot"] as const)("the owner's own Stop on a %s (MIPI-157
       await harness.close(ctx);
     }
   });
+});
+
+describe("a bot that works for several parents (MIPI-177)", () => {
+  /**
+   * Scout, answering MiPi's assignment M and one of each `others` in one run: they waited together behind work that was
+   * stopped. Work that says "hang" goes on until it is aborted.
+   */
+  const shared = async (others: readonly string[] = ["Planner"], storage?: MemoryStorage) => {
+    const asked: string[][] = [];
+    const agent = await scout(
+      async ({ messages }, options) => {
+        asked.push(allText(messages));
+        const text = lastText(messages);
+        return text.includes("hang")
+          ? untilAborted(options?.signal)
+          : say(`Answer to ${text.slice(0, 60)}`);
+      },
+      storage,
+      "bot",
+    );
+    const { harness, profiles, worker, workerId } = agent;
+    const parents: Conversation[] = [];
+    for (const name of others) {
+      const id = await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            { kind: "bot", name, purpose: "Plans", profile: "empty", createdBy: "owner" },
+            profiles,
+          ),
+        ctx,
+      );
+      parents.push((await harness.conversation(id, ctx))!);
+    }
+    const from = (
+      parent: Conversation,
+      id: string,
+      text: string,
+      mode: "followUp" | "steer" = "followUp",
+    ) =>
+      harness.commit(
+        (tx) =>
+          admitBotInput(
+            tx,
+            worker,
+            {
+              requestId: `bot:${parent.id}:${text}`,
+              sender: "A bot",
+              text,
+              hop: 1,
+              destination: {
+                kind: BOT_REPLY_KIND,
+                conversationId: parent.id,
+                name: "Scout",
+                hop: 1,
+              },
+              mode,
+              assignmentId: id,
+              expectedAssignmentId: id,
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
+    await agent.assign("first", "hang on first");
+    await eventually(async () => asked.length === 1, "the first work");
+    const mine = await agent.assign("M", "hang on railways");
+    const theirs: number[] = [];
+    for (const [at, parent] of parents.entries()) {
+      theirs.push(await from(parent, `P${at}`, `hang on kites ${at}`));
+    }
+    await agent.begin("stop-first", { expectedAssignmentId: "first" });
+    await agent.finish("stop-first");
+    await eventually(async () => asked.length === 2, "the shared run");
+    const live = async () => (await harness.snapshot(LiveDoc, workerId, ctx))?.run?.inputs;
+    expect(await live()).toEqual([mine, ...theirs]);
+    return { ...agent, asked, parents, from, mine, theirs, live };
+  };
+  const planner = ({ parents }: { parents: Conversation[] }) => parents[0]!;
+  /** Fails where the harness would restart: before or after the abort lands. */
+  const restarting = (harness: Harness, worker: Conversation, when: "before" | "after") =>
+    new Proxy(harness, {
+      get(target, key) {
+        if (key === "conversation") {
+          return async (id: ConversationId) =>
+            id !== worker.id
+              ? target.conversation(id, ctx)
+              : {
+                  id,
+                  admit: (...args: Parameters<Conversation["admit"]>) => worker.admit(...args),
+                  abort: async () => {
+                    if (when === "after") await worker.abort(ctx);
+                    throw new Error("Restarted.");
+                  },
+                };
+        }
+        const value: unknown = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+
+  it("shows each parent only its own work, and lets it steer or stop nothing else", async () => {
+    const agent = await shared();
+    const { harness, main, workerId, from, live } = agent;
+    try {
+      const before = await live();
+      const read = <T>(work: (tx: Parameters<typeof activeAssignmentIds>[0]) => Promise<T>) =>
+        harness.commit(work, ctx);
+      expect(await read((tx) => activeAssignmentsFrom(tx, workerId, main.id))).toEqual(["M"]);
+      expect(await read((tx) => activeAssignmentsFrom(tx, workerId, planner(agent).id))).toEqual([
+        "P0",
+      ]);
+      // The bot itself is on both.
+      expect(await read((tx) => activeAssignmentIds(tx, workerId))).toEqual(["M", "P0"]);
+      expect(
+        (await read((tx) => openAssignments(tx, workerId, planner(agent).id))).map(({ id }) => id),
+      ).toEqual(["P0"]);
+      await expect(from(planner(agent), "M", "do kites instead", "steer")).rejects.toThrow(
+        "already finished or changed",
+      );
+      await expect(agent.assign("P0", "do railways instead", "steer")).rejects.toThrow(
+        "already finished or changed",
+      );
+      for (const replacement of [undefined, "R"]) {
+        expect(await agent.begin("theirs", { expectedAssignmentId: "P0" }, replacement)).toEqual({
+          kind: "stale",
+        });
+      }
+      expect(await live()).toEqual(before);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it.each([undefined, "R"])(
+    "tells the other parent once when a run they share is ended, and doesn't start its work again (replacement: %s)",
+    async (replacement) => {
+      const agent = await shared();
+      const { harness, main, worker, from, theirs, asked } = agent;
+      try {
+        const other = planner(agent);
+        // Sent just before: a correction of the work that ends, and separate work, which goes on.
+        const steer = await from(other, "P0", "only red kites", "steer");
+        const later = await from(other, "P-later", "count boats");
+        const runs = asked.length;
+        await agent.begin("own", { expectedAssignmentId: "M" }, replacement);
+        const record = await agent.finish("own");
+        expect(record?.phase).toBe("done");
+        for (const id of [...theirs, steer]) {
+          expect(await settled(harness, id)).toMatchObject({
+            status: "unanswered",
+            reason: "aborted",
+          });
+        }
+        expect(await settled(harness, later)).toMatchObject({ status: "done" });
+        await harness.waitForIdle(ctx);
+        const [note, ...more] = await stopNotes(other);
+        expect(more).toEqual([]);
+        expect(note).toContain("Work you handed Scout ended before it was finished");
+        expect(note).toContain(`MiPi ${replacement === undefined ? "stopped" : "replaced"} that`);
+        expect(note).toContain("hang on kites 0");
+        expect(note).toContain("Your other work there goes on: P-later.");
+        // Never what the other parent's work was.
+        expect(note).not.toContain("railways");
+        // The one that stopped it hears of it from its tool.
+        expect(await stopNotes(main)).toEqual([]);
+        // The bot's model is told that both are off.
+        const forWorker = (await stopNotes(worker)).find((text) => text.includes("railways"));
+        expect(forWorker).toContain("hang on railways");
+        expect(forWorker).toContain("hang on kites 0");
+        expect(asked.slice(runs).flat().join()).not.toContain("only red kites");
+        await agent.reconcile();
+        expect((await agent.replies()).map(({ assignmentId }) => assignmentId)).not.toContain("P0");
+        await agent.finish("own");
+        expect(await stopNotes(other)).toHaveLength(1);
+      } finally {
+        await harness.close(ctx);
+      }
+    },
+  );
+
+  it("tells every other parent of a run that three share", async () => {
+    const agent = await shared(["Planner", "Writer"]);
+    try {
+      await agent.begin("own", { expectedAssignmentId: "M" });
+      await agent.finish("own");
+      const [planned, written] = await Promise.all(agent.parents.map(stopNotes));
+      expect(planned).toEqual([expect.stringContaining("hang on kites 0")]);
+      expect(planned![0]).not.toContain("kites 1");
+      expect(written).toEqual([expect.stringContaining("hang on kites 1")]);
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("writes no note twice when it is cut off between two of them", async () => {
+    const agent = await shared(["Planner", "Writer"]);
+    const { harness, main } = agent;
+    try {
+      const [first, second] = agent.parents;
+      await agent.begin("own", { expectedAssignmentId: "M" });
+      const failing = new Proxy(harness, {
+        get(target, key) {
+          if (key === "conversation") {
+            return async (id: ConversationId) =>
+              id !== second!.id
+                ? target.conversation(id, ctx)
+                : { id, admit: () => Promise.reject(new Error("Cut off.")) };
+          }
+          const value: unknown = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      await expect(
+        finishWorkerControl(failing, `bot:${main.id}:own`, ctx, { queue }),
+      ).rejects.toThrow("Cut off.");
+      expect(await stopNotes(first!)).toHaveLength(1);
+      expect(await stopNotes(second!)).toEqual([]);
+      await control(harness).resume();
+      expect(await stopNotes(first!)).toHaveLength(1);
+      expect(await stopNotes(second!)).toHaveLength(1);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("says nothing to a parent that stopped its own part at the same time", async () => {
+    const agent = await shared();
+    const { harness, main, workerId } = agent;
+    try {
+      const other = planner(agent);
+      await agent.begin("own", { expectedAssignmentId: "M" });
+      const requestId = `bot:${other.id}:own`;
+      await harness.commit(
+        (tx) =>
+          beginWorkerControl(
+            tx,
+            { requestId, kind: "stop", parent: other.id, worker: workerId },
+            Date.now(),
+          ),
+        ctx,
+      );
+      await Promise.all([
+        agent.finish("own"),
+        finishWorkerControl(harness, requestId, ctx, { queue }),
+      ]);
+      expect(await agent.live()).toBeUndefined();
+      expect(await stopNotes(other)).toEqual([]);
+      expect(await stopNotes(main)).toEqual([]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it.each(["before", "after"] as const)(
+    "tells the other parent once when a restart comes %s the abort",
+    async (when) => {
+      const agent = await shared(["Planner"], new ReopenableMemoryStorage());
+      const { harness, main, worker, theirs, asked } = agent;
+      const other = planner(agent).id;
+      await agent.begin("own", { expectedAssignmentId: "M" });
+      await expect(
+        finishWorkerControl(restarting(harness, worker, when), `bot:${main.id}:own`, ctx, {
+          queue,
+        }),
+      ).rejects.toThrow("Restarted.");
+      await harness.close(ctx);
+      const reopened = await Harness.open(agent.storage, agent.options, ctx);
+      try {
+        await control(reopened).resume();
+        await control(reopened).resume();
+        await reopened.waitForIdle(ctx);
+        expect(await settled(reopened, theirs[0]!)).toMatchObject({ reason: "aborted" });
+        expect(await stopNotes((await reopened.conversation(other, ctx))!)).toHaveLength(1);
+        expect(await stopNotes((await reopened.conversation(main.id, ctx))!)).toEqual([]);
+        expect(asked.length).toBeLessThanOrEqual(3);
+      } finally {
+        await reopened.close(ctx);
+      }
+    },
+  );
+
+  it.each([undefined, "before", "after"] as const)(
+    "ends the owner's Stop for both parents before what waits starts, once (restart: %s the abort)",
+    async (when) => {
+      const agent = await shared(["Planner"], new ReopenableMemoryStorage());
+      const { harness, main, worker, workerId, asked } = agent;
+      const other = planner(agent).id;
+      const waiting = await agent.assign("W", "count boats");
+      const resumed = async (chat: Conversation) =>
+        (await chat.entries({}, 100, undefined, ctx)).items.filter(
+          ({ kind }) => kind === QUEUE_RESUMED_KIND,
+        ).length;
+      const before = await resumed(worker);
+      let current = harness;
+      try {
+        if (when === undefined) {
+          // The second parent's part is held up: what waits must not start meanwhile.
+          let early = false;
+          const slow = new Proxy(harness, {
+            get(target, key) {
+              if (key === "conversation") {
+                return async (id: ConversationId) => {
+                  if (id === other) {
+                    await new Promise((resolve) => setTimeout(resolve, 100));
+                    early ||= asked.some((texts) => texts.at(-1)?.includes("count boats"));
+                  }
+                  return target.conversation(id, ctx);
+                };
+              }
+              const value: unknown = Reflect.get(target, key, target);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          });
+          await control(slow).stop(worker, "stop-1");
+          expect(early).toBe(false);
+        } else {
+          await expect(
+            control(restarting(harness, worker, when)).stop(worker, "stop-1"),
+          ).rejects.toThrow("Restarted.");
+          await harness.close(ctx);
+          current = await Harness.open(agent.storage, agent.options, ctx);
+          await control(current).resume();
+        }
+        expect(await settled(current, waiting)).toMatchObject({ status: "done" });
+        await current.waitForIdle(ctx);
+        expect(await resumed((await current.conversation(workerId, ctx))!)).toBe(before + 1);
+        for (const [id, own, not] of [
+          [main.id, "railways", "kites"],
+          [other, "kites 0", "railways"],
+        ] as const) {
+          const notes = await stopNotes((await current.conversation(id, ctx))!);
+          expect(notes).toHaveLength(1);
+          expect(notes[0]).toContain("The owner stopped work you handed Scout");
+          expect(notes[0]).toContain(own);
+          expect(notes[0]).not.toContain(not);
+        }
+      } finally {
+        await current.close(ctx);
+      }
+    },
+  );
 });
 
 describe("what bots are doing for one another (MIPI-157 PR 4)", () => {

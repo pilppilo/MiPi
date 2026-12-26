@@ -326,7 +326,8 @@ export class RunControl {
   async #finish(conversation: Conversation, stop: StopRecord): Promise<void> {
     if (stop.phase === "done") return;
     if (stop.controls !== undefined) {
-      // They abort the run and start what waits, or leave that to the next start while MiPi is paused.
+      // They abort the run and start what waits, or leave that to the next start while MiPi is paused. The first ends the
+      // run for all of them before it starts anything (MIPI-177).
       for (const control of stop.controls) {
         await driveWorkerControl(this.#harness, control, context, {
           arm: this.#arm,

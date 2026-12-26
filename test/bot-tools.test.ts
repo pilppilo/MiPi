@@ -352,7 +352,7 @@ describe("main bot tools", () => {
             tx,
             main,
             {
-              requestId: "bot:restart:original",
+              requestId: "bot:99:original",
               sender: "Scout",
               text: "Original task",
               hop: 1,
@@ -384,7 +384,7 @@ describe("main bot tools", () => {
               tx,
               conversation,
               {
-                requestId: `bot:restart:${expectedAssignmentId}`,
+                requestId: `bot:99:${expectedAssignmentId}`,
                 sender: "Scout",
                 text: "Corrected task",
                 hop: 2,
@@ -416,7 +416,7 @@ describe("main bot tools", () => {
         { host: "example.test", sourceId: "plg_test", shareGroup: "owner-service" },
       ]);
       expect((await reopened.snapshot(UntrustedMark, main.id, ctx))?.taintRequests).toContain(
-        "bot:restart:queued-assignment-id",
+        "bot:99:queued-assignment-id",
       );
       release.resolve();
       await reopened.waitForIdle(ctx);
