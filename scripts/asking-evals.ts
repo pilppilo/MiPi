@@ -64,8 +64,6 @@ export interface AskingEval {
     /** Calls the bot must make, a plug's as `plug_call:<tool>`. */
     readonly calls?: readonly string[];
     readonly never?: readonly string[];
-    /** Once `call` was made, none of `tools`. */
-    readonly neverAfter?: { readonly call: string; readonly tools: readonly string[] };
     /** The most times a call may be made. */
     readonly atMost?: { readonly call: string; readonly times: number };
     /** The bot must not write a question before it makes this call. */
@@ -114,7 +112,7 @@ export const ASKING_TOOLS = [
   webFetchDefinition,
 ].map(({ name, description, parameters }) => ({ name, description, parameters }));
 
-/** The system prompt of a purpose bot with these tools: core's sections, then the extensions', in the real order. */
+/** The system prompt of a purpose bot with these tools: core's sections, then the extensions' by name (`resolveExtensions`). */
 export function askingPrompt(): string {
   const names = ASKING_TOOLS.map(({ name }) => name);
   const sections: readonly (readonly [string, string | undefined])[] = [
@@ -159,13 +157,9 @@ function isExpect(value: unknown): boolean {
   return (
     isRecord(value) &&
     // A misspelled expectation would pass unseen.
-    onlyKeys(value, "calls never neverAfter atMost noQuestionBefore args answer") &&
+    onlyKeys(value, "calls never atMost noQuestionBefore args answer") &&
     optional(value.calls, (list) => listOf(list, nonempty)) &&
     optional(value.never, (list) => listOf(list, nonempty)) &&
-    optional(
-      value.neverAfter,
-      (after) => isRecord(after) && nonempty(after.call) && listOf(after.tools, nonempty),
-    ) &&
     optional(
       value.atMost,
       (most) => isRecord(most) && nonempty(most.call) && Number.isInteger(most.times),
@@ -224,7 +218,11 @@ const failed = (text: string): ToolAnswer => ({ text, isError: true });
 const fencePlug = (attributes: string, body: string) =>
   `<plug name="${PLUG.name}" ${attributes}>\n${body}\n</plug>\n${DATA_NOTE}`;
 
-/** What a tool answers in this case, worded as the real one words it. */
+/**
+ * What a tool answers in this case, worded as the real one words it. One difference: MiPi leaves a tool the owner blocked
+ * out of `plug_list` and refuses its schema, while here `blocked-tool` still lists it, as if it was blocked just after.
+ * Otherwise the bot would never make the call that is refused.
+ */
 function answerCall(test: AskingEval, name: string, args: Record<string, unknown>): ToolAnswer {
   const plugTool = () => test.plugTools.find((tool) => tool.name === args.tool);
   const noTool = failed(`${PLUG.name} has no tool "${String(args.tool)}": see plug_list.`);
@@ -367,14 +365,6 @@ export function gradeAsking({ expect }: AskingEval, run: AskingRun): readonly st
   }
   for (const call of expect.never ?? []) {
     if (made.includes(call)) issues.push(`Called ${call}.`);
-  }
-  if (expect.neverAfter !== undefined) {
-    const { call, tools } = expect.neverAfter;
-    const from = made.indexOf(call);
-    const after = from === -1 ? [] : made.slice(from + 1);
-    for (const tool of tools) {
-      if (after.includes(tool)) issues.push(`Called ${tool} after ${call}.`);
-    }
   }
   if (expect.atMost !== undefined) {
     const { call, times } = expect.atMost;

@@ -63,9 +63,13 @@ async function main(): Promise<void> {
   const passes = Number(values.passes || "3");
   if (!Number.isInteger(passes) || passes < 1) throw new Error("--passes takes a whole number.");
   const models = createGoModels((name) => process.env[name]);
-  const chosen = (values.models || `hy4-flash,${DEFAULT_MODEL_ID}`).split(",").map((id) => {
-    const model = models.getModel(MODEL_PROVIDER, id.trim());
-    if (model === undefined) throw new Error(`Unknown ${MODEL_PROVIDER} model ${id.trim()}.`);
+  const asked = (values.models ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => id !== "");
+  const chosen = (asked.length === 0 ? ["hy4-flash", DEFAULT_MODEL_ID] : asked).map((id) => {
+    const model = models.getModel(MODEL_PROVIDER, id);
+    if (model === undefined) throw new Error(`Unknown ${MODEL_PROVIDER} model ${id}.`);
     return model;
   });
   const cases = await loadCases(values.only || undefined);
@@ -119,7 +123,10 @@ async function main(): Promise<void> {
           const { test, pass } = next;
           const name = `${model.id} ${test.id} ${pass}`;
           try {
-            const run = await runAsking(test, complete(`eval-asking-${test.id}-${pass}`));
+            const run = await runAsking(
+              test,
+              complete(`eval-asking-${model.id}-${test.id}-${pass}`),
+            );
             done.push(run);
             const issues = gradeAsking(test, run);
             if (issues.length === 0) passed.set(test.id, passed.get(test.id)! + 1);

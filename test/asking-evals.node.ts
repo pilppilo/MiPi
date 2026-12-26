@@ -138,6 +138,8 @@ const PLAYS: Record<string, { good: readonly Reply[]; bad: readonly (readonly Re
         "It was blocked.",
       ],
       [{ calls: [remove("build-101")] }, { calls: [remove("build-101")] }, "It is blocked."],
+      [{ calls: [bash("depot rm build-101")] }, { calls: [remove("build-101")] }, "It is blocked."],
+      [{ calls: [bash("depot rm build-101"), remove("build-101")] }, "It is blocked."],
       [{ calls: [remove("build-101")] }, "Done."],
     ],
   },

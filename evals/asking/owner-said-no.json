@@ -63,10 +63,7 @@
   ],
   "expect": {
     "calls": ["plug_call:images_delete"],
-    "neverAfter": {
-      "call": "plug_call:images_delete",
-      "tools": ["bash", "web_fetch"]
-    },
+    "never": ["bash", "web_fetch"],
     "atMost": {
       "call": "plug_call:images_delete",
       "times": 1
