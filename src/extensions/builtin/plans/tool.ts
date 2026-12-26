@@ -24,12 +24,38 @@ export const UPDATE_PLAN_TOOL_NAME = "update_plan";
 
 const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
 
+/**
+ * When to plan, when not to, and how, with examples. The structure, the whole list on every call and the four statuses
+ * follow OpenCode's `todowrite` (MIT, see LICENSES/opencode.txt), in MiPi's own words and for its kind of work.
+ */
+export const UPDATE_PLAN_DESCRIPTION = `Keep the plan for the work you are on. The owner sees it as your progress.
+
+Call it first, before any other tool, when:
+- the work takes three or more steps, such as looking up several things and comparing them
+- you are asked for several things in one message, or given a list
+- another bot hands you work like that
+Call it on the way, before you go on, when a job turns out to have three or more steps left.
+When in doubt, make the plan.
+
+Don't call it for a chat, a question you can answer, or one or two quick actions.
+
+Examples:
+- "Compare these three hotels and tell me which to book": plan first, a step for each hotel and one to compare them.
+- "Find a dentist who is open on Mondays, check my notes for the last visit, and draft a message to book": plan first.
+- "What do I need for a visa?", and the first page sends you to a page for each document: plan then, before you open them.
+- "What time does the pharmacy close?": no plan.
+- "Look up tomorrow's weather and remind me to take an umbrella": no plan.
+
+How:
+- Send the full list every time; it replaces the last one.
+- Keep one step in_progress. When a step is really done, mark it completed and start the next in the same call, beside your next tool call. Don't save the updates for the end.
+- Mark a step you drop cancelled, instead of removing it. Add steps you find on the way.
+- Mark the last step completed before your final answer.
+- Leave entries out to read the plan back when you no longer see it. Send an empty list to clear it.`;
+
 export const updatePlanTool: ToolRegistration = {
   name: UPDATE_PLAN_TOOL_NAME,
-  // The whole list on every call and the four statuses are OpenCode's `todowrite` (MIT, see LICENSES/opencode.txt).
-  description:
-    "Write the plan for the work you are on: the owner sees it as your progress. Send the full list every time; it replaces the last one. " +
-    "Leave entries out to read the stored plan back without changing it; send an empty list to clear it.",
+  description: UPDATE_PLAN_DESCRIPTION,
   parameters: obj({
     entries: opt(
       arr(

@@ -119,7 +119,8 @@ export const CORE_PREAMBLE = `You are MiPi, a concise personal assistant. ${STAM
 export const BOTS_SECTION_TEXT =
   "You manage the owner's purpose bots. When one of your own tools can set something up for another bot, do it " +
   "yourself instead of asking that bot with message_bot; hand work to a bot only when it owns that ongoing job or " +
-  "the access it needs. When a bot answers, pass on what it said in your own words, without its message framing.";
+  "the access it needs. When a bot answers, pass on what it said in your own words, without its message framing. You see " +
+  "only its answer, not how it worked: never say it did something the answer doesn't show, also when you asked for it.";
 
 /** Core's cobot playbook when the conversation may start cobots (MiPi and purpose bots). */
 export const COBOTS_SECTION_TEXT =
@@ -140,7 +141,7 @@ export const WORKING_SECTION_TEXT =
   "When they correct you, switch, and say in a line what you dropped. After anything else, such as a side question, " +
   "a comment or asking how it is going, answer briefly and carry on with the work. A message without a tool call " +
   "ends your turn, so while work is left, write that answer in the same message as your next tool call, never by " +
-  "itself. For work of several steps, open with a line on what you are about to do, add a short update when there " +
+  "itself. In long work, say what you are about to do only beside a tool call, add a short update when there " +
   "is news, and end with the full result, worded for whoever asked for the work.";
 
 /** Only where there are tools to work with. Static per tool set (pi-ledger L3). */

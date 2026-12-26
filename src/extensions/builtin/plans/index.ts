@@ -9,16 +9,17 @@ import { planSummary } from "./plan.ts";
 import { UPDATE_PLAN_TOOL_NAME, updatePlanTool } from "./tool.ts";
 
 /**
- * When to keep a plan. Static, so the prefix stays cached: the plan itself is never put in a section (pi-ledger L3).
- * Shown only where the tool is offered. Each round of tool calls counts toward a run's limit, hence "together with".
+ * When to plan. Static, so the prefix stays cached: the plan itself is never put in a section (pi-ledger L3). Shown only
+ * where the tool is offered. The tool's own description says the same with examples (`tool.ts`): models without thinking
+ * skip a rule that stands in one place only. Its wording is measured, not guessed: run `pnpm eval:plans` after a change.
  */
 export const PLANS_SECTION_TEXT =
-  `When work takes three or more real steps, your own or another bot's, keep a plan with ${UPDATE_PLAN_TOOL_NAME}. ` +
-  "Skip it for a question, a short answer or a simple request. Call it only when the plan changes, together with your " +
-  "next tool call where you can. Keep one step in progress at a time, mark a step completed as soon as it is really " +
-  "done, and mark one cancelled when it is dropped, instead of removing it. If you are on such work and no longer see " +
-  `your plan, call ${UPDATE_PLAN_TOOL_NAME} without entries to read it. The owner sees the plan beside the chat, so ` +
-  "don't repeat it in your messages; it never replaces your answer.";
+  `Work that takes three or more steps starts with a plan: call ${UPDATE_PLAN_TOOL_NAME} before any other tool, also when ` +
+  "nobody asked for a plan. It is such work when you are asked for several things, or to look up several things and " +
+  "bring them together, by the owner or by another bot. When a job turns out bigger than it looked, such as a page that " +
+  "sends you to several others, write the plan then, before you go on. Update the plan as each step is done, not all at " +
+  "the end, and mark the last step completed before you write your final answer. Make no plan for a chat, a question " +
+  "you can answer, or one or two quick actions. The owner sees the plan, so don't repeat it in your messages.";
 
 export const plansSection = section("plans", (input) =>
   input.agent.tools.some((tool) => tool.name === UPDATE_PLAN_TOOL_NAME)

@@ -12,7 +12,7 @@ import { visibleAnswer } from "../src/lib/proactive-text.ts";
 
 /** Few at a time, and patient: the provider limits how fast it is asked. */
 const AT_ONCE = 3;
-const TRIES = 4;
+const TRIES = 7;
 /** For the estimate: what a run usually takes, and what each request adds and writes, in tokens. */
 const USUAL_REQUESTS = 5;
 const ADDED_TOKENS = 500;
@@ -196,7 +196,7 @@ export async function evalCommand<Case extends { readonly id: string; readonly r
           if (attempt === TRIES) {
             throw new Error(reply.errorMessage ?? `Model stopped with ${reply.stopReason}.`);
           }
-          await new Promise((resolve) => setTimeout(resolve, 2_000 * attempt));
+          await new Promise((resolve) => setTimeout(resolve, 3_000 * attempt));
         }
       };
     const passed = new Map(cases.map(({ id }) => [id, 0]));
