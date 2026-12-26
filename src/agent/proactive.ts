@@ -58,7 +58,7 @@ import type { Providers } from "./providers.ts";
 import { contextTouched } from "./untrusted.ts";
 import { originsToCarry } from "./egress-lock.ts";
 import { type AddressSources, NO_ADDRESS_SOURCES, seenToCarry } from "./seen-addresses.ts";
-import { BOT_ORIGIN, BOT_REPLY_KIND, BotHops, isBotWork, maxBotHop } from "./bot-hops.ts";
+import { BOT_REPLY_KIND, BotHops, isBotWork, maxBotHop } from "./bot-hops.ts";
 import { isSuperseded } from "./worker-epochs.ts";
 
 export { afterNextChicagoMidnight, CAP_ZONE, chicagoDay } from "../lib/cap-day.ts";
@@ -830,8 +830,7 @@ export async function reconcileAnswers(
   const spend = await tx.doc(Spend);
   const pushable = (destination: DeliveryDestination) =>
     delivery.canPush(destination) ? destination : undefined;
-  const isBot = (input: ProactiveState["pending"][number]) =>
-    origins.originOf(input.reminderId).source === BOT_ORIGIN.source;
+  const isBot = (input: ProactiveState["pending"][number]) => isBotWork(input.reminderId);
   const ownerReply = (input: ProactiveState["pending"][number]) =>
     input.destination.kind === BOT_REPLY_KIND ? input.ownerReply : pushable(input.destination);
   /** A worker's assignment its parent stopped or redirected since (MIPI-157): its answer goes nowhere. */
@@ -861,7 +860,7 @@ export async function reconcileAnswers(
             ...(alsoAnswers.length === 0 ? {} : { alsoAnswers }),
           },
         };
-  /** The other live assignments of the same parent that one answer covers: a run can answer several together. */
+  /** The other live assignments of the same worker and parent that one answer covers: a run can answer several together. */
   const alsoAnswered = async (
     input: ProactiveState["pending"][number],
     group: readonly Settled[],
@@ -869,7 +868,8 @@ export async function reconcileAnswers(
     const ids = new Set<string>();
     for (const item of group) {
       if (item.source !== "proactive") continue;
-      const { assignmentId, destination } = item.input;
+      const { assignmentId, conversationId, destination } = item.input;
+      if (conversationId !== input.conversationId) continue;
       if (assignmentId === undefined || assignmentId === input.assignmentId) continue;
       if (destination.kind !== BOT_REPLY_KIND) continue;
       if (destination.conversationId !== input.destination.conversationId) continue;
@@ -877,7 +877,7 @@ export async function reconcileAnswers(
     }
     return [...ids];
   };
-  /** Tells what a stopped run owes for one input; `group` is what the run answered, and `told` which parents know. */
+  /** Tells what a stopped run owes for one input; `group` is what the run answered, and `told` which parents know of which worker. */
   const stopNotice = async (
     input: ProactiveState["pending"][number],
     reason: StopReason,
@@ -911,11 +911,16 @@ export async function reconcileAnswers(
           // The parent too, or it would wait for an answer that never comes (MIPI-213). Once per parent and owner
           // chat, as an answer goes: reading it is a turn of the parent's own.
           if (input.destination.kind !== BOT_REPLY_KIND) return;
-          const parent = `${delivery.identity(input.destination)}:${prefer === undefined ? "" : delivery.identity(prefer)}`;
+          const parent = `${input.conversationId}:${delivery.identity(input.destination)}:${prefer === undefined ? "" : delivery.identity(prefer)}`;
           if (told.has(parent)) return;
           told.add(parent);
           await send(input.destination, {
             ...notice,
+            // The highest hop of the run, as an answer carries: this one notice may stand for several assignments.
+            botHop: await maxBotHop(
+              tx,
+              group.map((item) => item.input),
+            ),
             ...(prefer === undefined ? {} : { ownerReply: prefer }),
             ...botAssignmentOf(input, await alsoAnswered(input, group)),
           });
@@ -1126,7 +1131,14 @@ export async function reconcileAnswers(
       );
     }
     if (item.source === "proactive" && stop !== undefined) {
-      await stopNotice(item.input, stop, unanswered, toldUnanswered);
+      // `unanswered` spans every chat: only what this chat's run was stopped with stands for the run.
+      const stoppedWith = unanswered.filter(
+        (other) =>
+          other.source === "proactive" &&
+          other.input.conversationId === item.input.conversationId &&
+          stopOf.get(other.input.submissionId) === stop,
+      );
+      await stopNotice(item.input, stop, stoppedWith, toldUnanswered);
       continue;
     }
     const destination = pushable(item.input.destination);

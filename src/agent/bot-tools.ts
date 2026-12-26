@@ -527,11 +527,11 @@ async function sendBotWork(
       const inputs = await origins.runInputs(tx, api.conversationId);
       const hop = 1 + (await maxBotHop(tx, inputs));
       if (hop > BOT_HOP_LIMIT) throw new Error(`The bot message hop limit is ${BOT_HOP_LIMIT}.`);
+      const ownerReply =
+        (await origins.replyTo(tx, api.conversationId)) ?? (await inheritedBotReply(tx, inputs));
       const hold = await botWorkHold(tx, now);
       if (hold !== undefined) {
-        if (hold === "run-cap") {
-          await tellHeld(tx, delivery, hold, await origins.replyTo(tx, api.conversationId), now);
-        }
+        if (hold === "run-cap") await tellHeld(tx, delivery, hold, ownerReply, now);
         return { kind: "held", gate: hold };
       }
       const tainted =
@@ -547,8 +547,7 @@ async function sendBotWork(
         sender,
         text: work.text,
         hop,
-        ownerReply:
-          (await origins.replyTo(tx, api.conversationId)) ?? (await inheritedBotReply(tx, inputs)),
+        ownerReply,
         destination: {
           kind: BOT_REPLY_KIND,
           conversationId: api.conversationId,

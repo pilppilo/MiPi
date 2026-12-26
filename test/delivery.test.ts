@@ -11,7 +11,9 @@ import { AnswerSettlement } from "../src/agent/answers.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { Delivery, type DeliveryAdapter } from "../src/agent/delivery.ts";
 import { tellHeld } from "../src/agent/gates.ts";
-import { CAP_NOTICE, Proactive } from "../src/agent/proactive.ts";
+import { BotHops } from "../src/agent/bot-hops.ts";
+import { BotReplies } from "../src/agent/bot-messages.ts";
+import { CAP_NOTICE, Proactive, reconcileAnswers } from "../src/agent/proactive.ts";
 import { Spend, SPEND_NOTICE } from "../src/agent/spend.ts";
 import { chicagoDay } from "../src/lib/cap-day.ts";
 import { TelegramOutbox } from "../src/doors/telegram/outbox.ts";
@@ -256,6 +258,90 @@ describe("answer settlement", () => {
       expect(
         ((await harness.snapshot(TelegramOutbox, ctx))?.replies ?? []).map(({ id }) => id),
       ).toEqual([`unanswered:999:${CHAT}`]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("keeps the stops of different chats apart when their runs end unanswered together (MIPI-213)", async () => {
+    const { options, connectors } = composeMipi({
+      models: createModels(),
+      model: { provider: "faux", modelId: "faux-1" },
+    });
+    const harness = await Harness.open(new MemoryStorage(), options, ctx);
+    const parent = 1;
+    /** Work of MiPi's on a worker. Its record is gone, so it settles unanswered. */
+    const work = (submissionId: number, worker: number, assignmentId: string, hop = 1) => ({
+      submissionId,
+      reminderId: `bot:${parent}:${assignmentId}`,
+      instruction: assignmentId,
+      conversationId: worker,
+      destination: { kind: "bot", conversationId: parent, name: `Worker ${worker}`, hop },
+      assignmentId,
+      assignmentEpoch: 0,
+    });
+    try {
+      await harness.commit(async (tx) => {
+        const proactive = await tx.doc(Proactive);
+        proactive.pending = [
+          // One run of worker 11 with two assignments, the second further along the hops.
+          work(901, 11, "a-one"),
+          work(902, 11, "a-two", 3),
+          work(903, 12, "b-one"),
+          // It failed for another reason: no part of worker 12's stop.
+          work(904, 12, "b-failed"),
+          {
+            submissionId: 905,
+            reminderId: "reminder:x",
+            instruction: "Stretch",
+            conversationId: 13,
+            destination: { kind: "telegram", chatId: CHAT },
+          },
+        ];
+        proactive.stopped = [901, 902, 903, 905].map((submissionId) => ({
+          submissionId,
+          reason: "run-limit" as const,
+        }));
+        Object.assign(await tx.doc(BotHops), { 901: 1, 902: 3, 903: 1, 904: 1 });
+      }, ctx);
+      await harness.commit((tx) => reconcileAnswers(tx, NOON, connectors), ctx);
+
+      const replies = (await harness.snapshot(BotReplies, ctx))?.pending ?? [];
+      expect(
+        replies.map(({ from, assignmentId, alsoAnswers, hop, text }) => ({
+          from,
+          assignmentId,
+          alsoAnswers: alsoAnswers ?? [],
+          hop,
+          text,
+        })),
+      ).toEqual([
+        {
+          from: 11,
+          assignmentId: "a-one",
+          alsoAnswers: ["a-two"],
+          hop: 3,
+          text: "The bot's work stopped after 20 rounds.",
+        },
+        {
+          from: 12,
+          assignmentId: "b-one",
+          alsoAnswers: [],
+          hop: 1,
+          text: "The bot's work stopped after 20 rounds.",
+        },
+        {
+          from: 12,
+          assignmentId: "b-failed",
+          alsoAnswers: [],
+          hop: 1,
+          text: "The bot couldn't answer (its record is gone).",
+        },
+      ]);
+      const sent = (await harness.snapshot(TelegramOutbox, ctx))?.replies ?? [];
+      expect(sent.flatMap(({ chunks }) => chunks.map(({ text }) => text))).toEqual([
+        'The reminder "Stretch" stopped after 8 rounds.',
+      ]);
     } finally {
       await harness.close(ctx);
     }

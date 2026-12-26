@@ -1893,6 +1893,61 @@ describe("main bot tools", () => {
     },
   );
 
+  it("tells the chat the work came from when a bot's own delegation meets the cap", async () => {
+    const chatId = 5150;
+    const { harness, main, profiles, diag } = await open(({ messages }) => {
+      const last = messages.at(-1)!;
+      if (last.role === "toolResult") return say("Done.");
+      return JSON.stringify(last.content).includes("[bot:MiPi")
+        ? tool("create_cobot", {
+            name: "Scout",
+            purpose: "Study notes",
+            profile: "empty",
+            task: "Read them",
+          })
+        : tool("message_bot", { name: "PiDu", text: "Read the notes." });
+    }, true);
+    try {
+      await harness.commit(async (tx) => {
+        (await tx.doc(Proactive)).limit = 1;
+        await createBot(
+          tx,
+          {
+            kind: "bot",
+            name: "PiDu",
+            purpose: "Read notes",
+            profile: "default",
+            createdBy: "owner",
+          },
+          profiles,
+        );
+      }, ctx);
+      const submissionId = await harness.commit(async (tx) => {
+        const id = await main.admit(tx, {
+          type: "input",
+          requestId: "tg:101",
+          content: "Delegate.",
+        });
+        const telegram = await tx.doc(TelegramChannel);
+        // The owner wrote last from another chat, where a notice goes by default.
+        telegram.lastChat = 9999;
+        telegram.inputs = [{ chatId, conversationId: main.id, submissionId: id, updateId: 101 }];
+        return id;
+      }, ctx);
+      await (await harness.submission(submissionId, ctx))!.wait(ctx);
+      await harness.waitForIdle(ctx);
+      expect(
+        diag.filter(({ kind }) => kind === "gate.held").map(({ detail }) => detail),
+      ).toContainEqual({ gate: "run-cap", at: "create_cobot" });
+      const told = (await harness.snapshot(TelegramOutbox, ctx))!.replies.filter(({ id }) =>
+        id.startsWith("cap:"),
+      );
+      expect(told.map((reply) => reply.chatId)).toEqual([chatId]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
   it("uses the highest hop when distinct bot inputs are queued into one turn", async () => {
     const entered = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
