@@ -239,10 +239,10 @@ It asks you first before:
 
 - **A secret or login on another site** than the ones the chat holds data from, even one set to **Allow reads without
   asking** or a site you approved.
-- **A plug call that changes something**, unless you set its tool to **Allow** or the data may go there
-  ([Plugs](plugs.md#data-trust)). An allowed tool runs without asking on your own turns and reminders, and can carry the
-  data out; on a turn the relay or another bot started it is held or refused. A call that only reads goes without asking,
-  and so does a web search.
+- **A plug call that changes something**, unless you set its tool to **Allow** ([Plugs](plugs.md#permissions)). An
+  allowed tool runs without asking on your own turns and reminders, and can carry the data out, unless its Vault sign-in
+  is set to **Ask every time**. On a turn the relay or another bot started it is held or refused. A call that only reads
+  goes without asking, and so does a web search.
 - **Typing into a page in the browser**, with the text on the card. Clicking doesn't ask: it sends only what the page
   already holds.
 

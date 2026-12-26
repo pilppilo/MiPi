@@ -137,6 +137,8 @@ describe("Settings → Plugs: data trust (MIPI-154)", () => {
     expect(panel.querySelector('[role="alert"]')?.textContent).toContain(
       "Set GitHub as your service?",
     );
+    // Trust changes what a card warns about, not whether a tool asks (MIPI-233).
+    expect(panel.querySelector('[role="alert"]')?.textContent).not.toContain("without asking");
     const rows = [...panel.querySelectorAll(".ui-row")].map((row) => row.textContent ?? "");
     expect(rows.some((row) => row.includes("get_issue") && row.includes("Allowed"))).toBe(true);
     expect(rows.some((row) => row.includes("add_issue_comment") && row.includes("Publishes"))).toBe(

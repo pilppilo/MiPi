@@ -155,6 +155,6 @@ The row in **Settings → Plugs** shows **Yours** or **Public** beside an exact 
 
 - A bot never sees a plug's secret. MiPi sends it, by the same Vault rules as any secret, and hides it from anything the service sends back.
 - Everything a plug says (its tools' descriptions, their arguments, their results) is shown to the bot as data, never as instructions. Nothing from it can be remembered without asking you, and other tools that act outside the chat (scheduling, messaging another bot) still ask after it.
-- Once a chat reads a signed-in plug's answer, that chat holds private data from the plug's site, unless the plug is set to **Public results only**. Where it may go then depends on its trust (above).
+- Once a chat reads a signed-in plug's answer, that chat holds private data from the plug's site, unless the plug is set to **Public results only**. Where it may go then depends on each tool's setting and the plugs' trust (above).
 - Every signed-in call is in the secret's audit in **Settings → Vault**, under `plug_call:<plug>/<tool>`. A refresh from Settings is there as `settings:plug-refresh`.
 - Removing a plug removes its tools. A Vault secret it used stays; an OAuth sign-in goes with it.
