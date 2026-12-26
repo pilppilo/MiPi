@@ -231,8 +231,8 @@ export function LoginRequestCard({
           {/* A warned card approves no read: at full strength, with the warnings it follows from. */}
           {warned && reads.length > 0 ? (
             <CardWarning>
-              Because of this, signing in here approves no read: every read and every change asks
-              you first.
+              Because of the warning above, signing in here approves no read: every read and every
+              change asks you first.
             </CardWarning>
           ) : null}
           <p className="approval-reason">
