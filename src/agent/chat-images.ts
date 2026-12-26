@@ -13,7 +13,8 @@ import {
 } from "../lib/chat-images.ts";
 import { fromBase64 } from "../lib/vault-key.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
-import { createCloudflarePiImages, fitImage, type ImageContent, fitLimits } from "./pi/images.ts";
+import { createCloudflarePiImages } from "./pi/image-fitter.ts";
+import { fitImage, type ImageContent, fitLimits } from "./pi/images.ts";
 import type { ConversationView, Op, JsonValue } from "./pi/shared.ts";
 
 export class ChatImages {

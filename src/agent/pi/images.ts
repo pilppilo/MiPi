@@ -1,7 +1,6 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { imageLimits } from "@earendil-works/pi-durable/tools";
 import { MAX_IMAGE, MAX_SIDE } from "../../lib/chat-images.ts";
-export { createCloudflarePiImages } from "@earendil-works/pi-durable/images/pi-images/cloudflare";
 export { fitImage } from "@earendil-works/pi-durable/images/fit";
 export type { ImageContent } from "@earendil-works/pi-ai";
 

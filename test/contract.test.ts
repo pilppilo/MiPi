@@ -1,9 +1,5 @@
-import {
-  createCloudflarePiImages,
-  fitImage,
-  fitLimits,
-  imagePayloadSize,
-} from "../src/agent/pi/images.ts";
+import { createCloudflarePiImages } from "../src/agent/pi/image-fitter.ts";
+import { fitImage, fitLimits, imagePayloadSize } from "../src/agent/pi/images.ts";
 /**
  * The contract between MiPi and Pi Durable: every name `src/agent/pi/` exports, used once against the real packages
  * on real Durable Object SQLite (only the model is faked). After a Pi Durable upgrade this is the test that fails

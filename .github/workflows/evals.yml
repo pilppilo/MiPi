@@ -5,8 +5,13 @@ on:
     - cron: "17 15 * * 1"
   workflow_dispatch:
     inputs:
+      eval:
+        description: Which evals to run
+        type: choice
+        options: [proactive, asking]
+        default: proactive
       model:
-        description: OpenCode Go model ID override
+        description: OpenCode Go model ID override (asking takes several, with commas)
         type: string
         required: false
 
@@ -16,7 +21,7 @@ permissions:
 jobs:
   proactive:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     environment: staging
     steps:
       - uses: actions/checkout@v7
@@ -25,7 +30,13 @@ jobs:
           node-version-file: .node-version
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
+      - run: pnpm eval:asking --models "$MODELS" --send
+        if: inputs.eval == 'asking'
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          MODELS: ${{ inputs.model }}
       - run: pnpm eval:proactive
+        if: inputs.eval != 'asking'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           MIPI_EVAL_MODEL: ${{ inputs.model }}
