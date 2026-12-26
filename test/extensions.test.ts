@@ -38,7 +38,13 @@ import { MEMORY_IDLE_MS, MemoryPassRuntime } from "../src/extensions/builtin/mem
 const ctx = BACKGROUND_CONTEXT;
 
 /** The default profile's tools with memory switched off, sorted. */
-const EVERYDAY_WITHOUT_MEMORY = ["schedule", "search_history", "web_fetch", "web_search"];
+const EVERYDAY_WITHOUT_MEMORY = [
+  "schedule",
+  "search_history",
+  "update_plan",
+  "web_fetch",
+  "web_search",
+];
 
 const tool = (name: string): ToolRegistration => ({
   name,
@@ -68,6 +74,7 @@ describe("resolveExtensions", () => {
       "provider-limits",
       "browser",
       "history-search",
+      "plans",
       "reminders",
       "vault",
       "web-fetch",
@@ -76,6 +83,7 @@ describe("resolveExtensions", () => {
     expect(resolved.switchable).toEqual([
       "browser",
       "history-search",
+      "plans",
       "reminders",
       "vault",
       "web-fetch",
@@ -112,6 +120,7 @@ describe("resolveExtensions", () => {
     // The built-in browser adds Settings → Browser (MIPI-118); core's own (`CORE_CAPABILITIES`) are added by the agent.
     expect(resolveExtensions(coreExtensions(), BUILT_IN_EXTENSIONS).capabilities).toEqual([
       "browser",
+      "plans",
     ]);
   });
 
@@ -425,7 +434,13 @@ describe("switching an extension off for one conversation", () => {
       await harness.commit((tx) => composition.switchOff(tx, off.id, ["memory"]), ctx);
       await (await off.submit({ type: "input", content: "hi" }, ctx)).wait(ctx);
       const offPrompt = offered(requests.at(-1)!);
-      expect(offPrompt.tools).toEqual(["schedule", "search_history", "web_fetch", "web_search"]);
+      expect(offPrompt.tools).toEqual([
+        "schedule",
+        "search_history",
+        "update_plan",
+        "web_fetch",
+        "web_search",
+      ]);
       expect(offPrompt.prompt).not.toContain("The owner drinks tea.");
 
       const other = await create();
@@ -438,6 +453,7 @@ describe("switching an extension off for one conversation", () => {
         "remember",
         "schedule",
         "search_history",
+        "update_plan",
         "web_fetch",
         "web_search",
       ]);

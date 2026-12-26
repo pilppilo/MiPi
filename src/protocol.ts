@@ -1478,6 +1478,46 @@ export interface WorkerSummary {
   /** The parent's other open tasks there. */
   readonly more: number;
   readonly activity: WorkerActivity;
+  /** The steps it is working through for this parent (MIPI-174). Absent from an older agent, and when it has no plan. */
+  readonly plan?: PlanSummary;
+}
+
+// ---- Plans (MIPI-174) ----
+
+export const PLAN_STEP_STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
+export type PlanStepStatus = (typeof PLAN_STEP_STATUSES)[number];
+
+export interface PlanStep {
+  /** Stays the same while the step's words do, from one list to the next. */
+  readonly id: string;
+  readonly content: string;
+  readonly status: PlanStepStatus;
+}
+
+export interface PlanSummary {
+  readonly entries: readonly PlanStep[];
+  readonly updatedAt: number;
+}
+
+/** The plan of a chat that is open in a tab, whoever it works for. */
+export interface ConversationPlan extends PlanSummary {
+  readonly conversationId: number;
+}
+
+export const isPlanStepOpen = ({ status }: Pick<PlanStep, "status">): boolean =>
+  status === "pending" || status === "in_progress";
+
+/** How far a plan is: a dropped step doesn't count. `current`: the step in progress, or else the next one. */
+export function planProgress<Step extends Pick<PlanStep, "status">>(
+  entries: readonly Step[],
+): { readonly completed: number; readonly total: number; readonly current: Step | undefined } {
+  return {
+    completed: entries.filter(({ status }) => status === "completed").length,
+    total: entries.filter(({ status }) => status !== "cancelled").length,
+    current:
+      entries.find(({ status }) => status === "in_progress") ??
+      entries.find(({ status }) => status === "pending"),
+  };
 }
 
 /** The longest a `WorkerSummary`'s task runs. */
@@ -1549,6 +1589,8 @@ export type ServerEvent =
       /** The work bots are doing for one another (MIPI-157 PR 4, `workers`): on connect, then on each change. */
       readonly type: "workers.list";
       readonly workers: readonly WorkerSummary[];
+      /** The plans of the chats open in any tab (MIPI-174, `plans`). Absent from an older agent, and when there are none. */
+      readonly plans?: readonly ConversationPlan[];
     }
   | CommandResult
   | {
@@ -2935,8 +2977,41 @@ const parseWorkerSummary = (value: unknown): WorkerSummary => {
     task: value.task,
     more: naturalOf(value.more, "worker.more"),
     activity: parseWorkerActivity(value.activity),
+    ...planField(value.plan),
   };
 };
+
+/** A plan this build can't read is left out, never a reason to drop the list it came with. */
+const parsePlan = (value: unknown): PlanSummary | undefined => {
+  if (!isRecord(value) || !Array.isArray(value.entries)) return undefined;
+  if (typeof value.updatedAt !== "number" || !Number.isFinite(value.updatedAt)) return undefined;
+  const entries: PlanStep[] = [];
+  for (const entry of value.entries as unknown[]) {
+    if (!isRecord(entry) || typeof entry.id !== "string" || typeof entry.content !== "string") {
+      return undefined;
+    }
+    const status = PLAN_STEP_STATUSES.find((known) => known === entry.status);
+    if (status === undefined) return undefined;
+    entries.push({ id: entry.id, content: entry.content, status });
+  }
+  return entries.length === 0 ? undefined : { entries, updatedAt: value.updatedAt };
+};
+
+const planField = (value: unknown): { readonly plan?: PlanSummary } => {
+  const plan = parsePlan(value);
+  return plan === undefined ? {} : { plan };
+};
+
+const parsePlans = (value: unknown): readonly ConversationPlan[] =>
+  !Array.isArray(value)
+    ? []
+    : value.flatMap((item: unknown) => {
+        const plan = parsePlan(item);
+        const id = isRecord(item) ? item.conversationId : undefined;
+        return plan === undefined || typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0
+          ? []
+          : [{ conversationId: id, ...plan }];
+      });
 
 const naturalOf = (value: unknown, label: string): number => {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
@@ -3543,7 +3618,12 @@ export function parseServerEventEnvelope(message: string): ReceivedServerEvent {
     }
     case "workers.list": {
       if (!Array.isArray(value.workers)) throw new Error("Workers payload is invalid");
-      return { type: value.type, workers: value.workers.map(parseWorkerSummary) };
+      const plans = parsePlans(value.plans);
+      return {
+        type: value.type,
+        workers: value.workers.map(parseWorkerSummary),
+        ...(plans.length === 0 ? {} : { plans }),
+      };
     }
     case "error":
       return { type: value.type, error: requireError(value.error) };

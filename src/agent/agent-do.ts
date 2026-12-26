@@ -216,7 +216,7 @@ import { HISTORY_SEARCH_SCAN_LIMIT, searchConversations } from "./history-search
 import { listVisible, OWNER_ALL_SCOPE, OWNER_SCOPE } from "./visibility.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
 import { RunControl } from "./run-control.ts";
-import { readWorkers, WorkerWatch } from "./worker-status.ts";
+import { readWork, WorkerWatch, workFrame } from "./worker-status.ts";
 import { BrowserMeter } from "./browser-meter.ts";
 import { BrowserControl, BrowserMeterSource } from "./browser-control.ts";
 import { browserSettingsOf, BrowserSettingsDoc } from "./browser-settings.ts";
@@ -2285,10 +2285,16 @@ export class MipiAgent extends DurableObject<Env> {
       });
       this.#approvals = approvals;
       const workers = new WorkerWatch({
-        read: () => harness.commit(readWorkers, BACKGROUND_CONTEXT),
+        read: () =>
+          harness.commit(
+            (tx) => readWork(tx, composition.connectors.summaries, this.#openConversations()),
+            BACKGROUND_CONTEXT,
+          ),
+        summaryKinds: composition.connectors.summaries.docKinds,
+        open: () => this.#openConversations(),
         watched: () => this.#connections().length > 0,
-        onList: (list) => {
-          if (this.#harness === harness) this.#broadcast({ type: "workers.list", workers: list });
+        onList: (work) => {
+          if (this.#harness === harness) this.#broadcast(workFrame(work));
         },
         report: (error) => {
           if (this.#harness === harness && this.#state.kind === "open") {
@@ -3167,10 +3173,7 @@ export class MipiAgent extends DurableObject<Env> {
       approvals: (this.#approvals?.list ?? []).map(wireApprovalSummary),
     });
     this.#send(server, { type: "bot.marks", marks: await readBotMarks(this.#harness) });
-    this.#send(server, {
-      type: "workers.list",
-      workers: (await this.#workers?.refresh()) ?? [],
-    });
+    this.#send(server, workFrame((await this.#workers?.refresh()) ?? { workers: [], plans: [] }));
     await this.#watchConversation(server, bound);
   }
 
@@ -4361,6 +4364,9 @@ export class MipiAgent extends DurableObject<Env> {
     });
     if (restoreTyping) this.#typingConnections.add(socket);
     this.#send(socket, { type: "conversation.view", conversationId, view: display(view.value) });
+    // Its plan (MIPI-174) isn't in the view: it goes to every tab with the bots' work, if it has one.
+    const plans = this.#workers?.opened();
+    if (plans !== undefined) this.ctx.waitUntil(plans);
     view.start(async (call) => {
       if (this.#views.get(socket) !== view || call.kind !== "value") return;
       this.#send(socket, {
@@ -4477,6 +4483,17 @@ export class MipiAgent extends DurableObject<Env> {
         });
       }
     }
+    // Sockets that outlived the last agent may still show its list: said again, also when there is nothing to show.
+    if (this.#connections().length === 0) return;
+    const work = await this.#workers?.refresh();
+    if (work !== undefined) this.#broadcast(workFrame(work));
+  }
+
+  /** The conversations the web door's tabs show. */
+  #openConversations(): ReadonlySet<number> {
+    return new Set(
+      this.#connections().flatMap((socket) => connectionState(socket)?.conversationId ?? []),
+    );
   }
 
   /** The web door's open sockets: never a gateway's (MIPI-153), which carry their own tags. */

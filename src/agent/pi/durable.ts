@@ -97,6 +97,8 @@ export type CallAction =
   | { readonly kind: "open"; readonly address: string }
   /** The next step on a page that is already open, such as a click: it sends only what that page holds. */
   | { readonly kind: "step" }
+  /** Changes only what this chat keeps for itself, such as its plan: nothing another chat, the owner's memory or a service has. */
+  | { readonly kind: "local" }
   | { readonly kind: "change" };
 
 /**

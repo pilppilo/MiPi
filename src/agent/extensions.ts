@@ -22,6 +22,7 @@ import type { DiagSink } from "./diag.ts";
 import type { ExtensionRouteRegistration } from "./routes.ts";
 import type { BrowserBackendRegistration } from "./browser.ts";
 import type { GatewayRegistration } from "./gateways.ts";
+import type { ConversationSummarySource } from "./conversation-summaries.ts";
 import type { AddressToolKind } from "./seen-addresses.ts";
 import { capabilityList, isCapabilityId } from "../protocol.ts";
 
@@ -93,6 +94,11 @@ export interface MipiExtension {
    * the ids it stored still mean the same.
    */
   readonly origins?: readonly OriginRegistration[];
+  /**
+   * What the owner sees of a conversation from outside it (`conversation-summaries.ts`, MIPI-174), such as its plan. Not
+   * registered for an extension that was replaced.
+   */
+  readonly conversationSummary?: ConversationSummarySource;
   /** Background work that needs the alarm. Not started for an extension that was replaced. */
   readonly wakeSources?: (context: BackgroundContext) => readonly ExtensionSource[];
   /** Read-only schedule health for an active extension. */

@@ -33,6 +33,7 @@ export type CapabilityId =
   | "reminders"
   | "logins"
   | "services"
+  | "plans"
   | "cobots"
   | "browser"
   | "bots"
@@ -76,6 +77,12 @@ const CAPABILITIES: readonly Capability[] = [
     label: "Use connected services",
     detail: "Works with the plugs you allow for this bot",
     short: "services",
+  },
+  {
+    id: "plans",
+    label: "Plan its work",
+    detail: "Keeps a checklist for jobs of several steps",
+    short: "plans",
   },
   {
     id: "cobots",
@@ -139,6 +146,13 @@ const TOOLS: Readonly<Record<string, Named>> = {
     summary: "Drop something it was asked to remember",
     doing: "forgetting a memory",
     group: "memory",
+  },
+  update_plan: {
+    label: "Plan",
+    summary: "Keep a checklist of the steps it is working through",
+    doing: "updating its plan",
+    group: "plans",
+    ask: "update its plan",
   },
   web_search: {
     label: "Web search",

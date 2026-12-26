@@ -1227,6 +1227,25 @@ describe("drafts and instant send (MIPI-129)", () => {
       expect(made.client.getState().workers).toEqual([]);
     });
 
+    it("keeps the plans that come with the work, and lets them go with it (MIPI-174)", () => {
+      const made = working();
+      expect(made.client.getState().plans.size).toBe(0);
+      const plan = {
+        entries: [{ id: "s1", content: "Read", status: "in_progress" }],
+        updatedAt: 5,
+      };
+      made.transport.receive({
+        type: "workers.list",
+        workers: [{ ...row("thinking"), plan }],
+        plans: [{ conversationId: 1, ...plan }],
+      });
+      expect(made.client.getState().workers[0]?.plan).toEqual(plan);
+      expect(made.client.getState().plans.get(1)).toEqual(plan);
+      made.transport.receive({ type: "workers.list", workers: [row("thinking")] });
+      expect(made.client.getState().plans.size).toBe(0);
+      expect(made.client.getState().workers).toHaveLength(1);
+    });
+
     it("reads an activity a newer agent added as plain work", () => {
       expect(working("dreaming").client.getState().workers[0]?.activity).toEqual({
         kind: "thinking",

@@ -14,6 +14,7 @@
  *   whose arguments name one, runs only if MiPi has already seen that address (`seen-addresses.ts`). Any other is
  *   refused, since the bot could have put the data in it. In a chat with no private data, every address is fine.
  * - A step on a page that is already open runs.
+ * - What changes only the chat's own state (`local`, MIPI-174) runs. `test/permission.test.ts` pins which tools say so.
  * - A change is left to the tool, which still asks as it did before, until MIPI-201 and MIPI-203 decide it here.
  *
  * Core code: it names no tool, door or extension.
@@ -85,6 +86,7 @@ export async function decide(
       };
     }
     case "step":
+    case "local":
       return RUN;
     case "change":
       return OWN;

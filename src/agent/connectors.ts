@@ -8,6 +8,7 @@
  * between compositions or left behind by an earlier one. Core code: it names no door and no extension.
  */
 import type { Extension, HookApi, RegistrySnapshot, Tx } from "./pi/durable.ts";
+import { ConversationSummaries } from "./conversation-summaries.ts";
 import { Delivery, type DeliveryAdapter, type DeliveryDestination } from "./delivery.ts";
 import { type OriginRegistration, Origins } from "./origin.ts";
 import { CORE_EXTENSION_NAME } from "./untrusted.ts";
@@ -71,6 +72,8 @@ export interface Connectors {
   readonly awaited: readonly NonNullable<DoorRegistration["awaited"]>[];
   /** Every document kind a pending source watches. */
   readonly pendingDocKinds: ReadonlySet<string>;
+  /** What extensions say of a conversation for the owner to see from outside it (MIPI-174). */
+  readonly summaries: ConversationSummaries;
   /** Where diagnostic events go: the agent's log, or nowhere (`NOOP_DIAG`) outside a Durable Object. */
   readonly diag: DiagSink;
   /**
@@ -110,6 +113,7 @@ export function createConnectors(
   browsers: BrowserLane = new BrowserLane(),
   toolImages = new ToolImages(),
   gateway: GatewayLookup = () => undefined,
+  summaries = new ConversationSummaries(),
 ): Connectors {
   const names = new Set<string>();
   for (const { name } of doors) {
@@ -138,6 +142,7 @@ export function createConnectors(
     pending,
     awaited: doors.flatMap(({ awaited }) => (awaited === undefined ? [] : [awaited])),
     pendingDocKinds: new Set(pending.flatMap(({ docKinds }) => docKinds)),
+    summaries,
     diag,
     readEnv,
     browsers,

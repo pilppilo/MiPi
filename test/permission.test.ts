@@ -101,6 +101,20 @@ describe("the decision", () => {
     expect(withPermissions(silent)).toBe(silent);
   });
 
+  it("lets only the chat's own plan change without a decision (MIPI-174)", async () => {
+    // A tool that says `local` always runs: one that joins this list must change nothing outside its own chat.
+    const { extensions } = composeMipi();
+    const local: string[] = [];
+    for (const { name, action } of extensions.tools.values()) {
+      if (action === undefined) continue;
+      // One that has to look something up first isn't local: what it does depends on the call.
+      const said = await (async () => action({}, {} as ToolExecutionApi, ctx))().catch(() => {});
+      if (said?.kind === "local") local.push(name);
+    }
+    expect(local).toEqual(["update_plan"]);
+    expect(await decide({ kind: "local" }, mayOpen(false))).toEqual({ kind: "run" });
+  });
+
   it("doesn't run the tool when what the call does can't be told", async () => {
     const { run, seen } = wrapped({
       action: () => {
@@ -134,6 +148,7 @@ describe("the decision", () => {
       "browser_click",
       "browser_open",
       "plug_call",
+      "update_plan",
       "web_fetch",
       "web_search",
     ]);

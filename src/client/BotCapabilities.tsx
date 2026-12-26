@@ -14,6 +14,7 @@ const PATHS: Readonly<Record<CapabilityId | "other", string>> = {
   reminders: "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 21h4",
   logins: "M8.5 11.5a4 4 0 1 0 0 8a4 4 0 1 0 0-8M11.5 12.5L19.5 4.5M16 8l2.5 2.5",
   services: "M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0zM12 17v4",
+  plans: "M4 6.5l1.5 1.5L8 5M11 6.5h9M4 12.5L5.5 14 8 11M11 12.5h9M4 18.5L5.5 20 8 17M11 18.5h9",
   cobots:
     "M9 5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7M3 19.5c.5-4 3-5.5 6-5.5s5.5 1.5 6 5.5M16 5.5a3.5 3.5 0 0 1 0 6M18 14.5c2 .8 3 2.5 3.3 5",
   browser: ICONS.browser,

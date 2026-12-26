@@ -3283,7 +3283,7 @@ describe("a bot that works for several parents (MIPI-177)", () => {
 });
 
 describe("what bots are doing for one another (MIPI-157 PR 4)", () => {
-  const list = (harness: Harness) => harness.commit(readWorkers, ctx);
+  const list = (harness: Harness) => harness.commit((tx) => readWorkers(tx), ctx);
 
   it("drops an archived bot at once, and keeps the task's words when only the Stop still has them (#228 review)", async () => {
     const run = hangsOn("railways");
@@ -3291,9 +3291,9 @@ describe("what bots are doing for one another (MIPI-157 PR 4)", () => {
     const { harness, workerId } = agent;
     const sent: (readonly WorkerSummary[])[] = [];
     const watch = new WorkerWatch({
-      read: () => list(harness),
+      read: async () => ({ workers: await list(harness), plans: [] }),
       watched: () => true,
-      onList: (workers) => sent.push(workers),
+      onList: ({ workers }) => sent.push(workers),
       report: (error) => {
         throw error;
       },
@@ -3404,12 +3404,12 @@ describe("what bots are doing for one another (MIPI-157 PR 4)", () => {
     let reads = 0;
     let watched = true;
     const watch = new WorkerWatch({
-      read: () => {
+      read: async () => {
         reads++;
-        return list(harness);
+        return { workers: await list(harness), plans: [] };
       },
       watched: () => watched,
-      onList: (workers) => sent.push(workers),
+      onList: ({ workers }) => sent.push(workers),
       report: (error) => {
         throw error;
       },
@@ -3451,9 +3451,9 @@ describe("what bots are doing for one another (MIPI-157 PR 4)", () => {
     const sent: (readonly WorkerSummary[])[] = [];
     let watched = true;
     const watch = new WorkerWatch({
-      read: () => list(harness),
+      read: async () => ({ workers: await list(harness), plans: [] }),
       watched: () => watched,
-      onList: (workers) => sent.push(workers),
+      onList: ({ workers }) => sent.push(workers),
       report: (error) => {
         throw error;
       },

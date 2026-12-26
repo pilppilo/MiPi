@@ -25,6 +25,7 @@ import { withSpikeToken } from "./spike.ts";
 import { Bots, clearBotFields, ConversationMeta } from "../src/agent/conversations.ts";
 import { createBot, createCobot } from "../src/agent/bots.ts";
 import { PROFILES } from "./mipi.ts";
+import { PlanDoc } from "../src/extensions/builtin/plans/plan.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
 import { HEARTBEAT_MS } from "../src/agent/alarm.ts";
 import { ProviderLimits } from "../src/agent/limits.ts";
@@ -387,6 +388,49 @@ describe("chat application", () => {
 
     aliceSocket.close(1000, "test complete");
     bobSocket.close(1000, "test complete");
+  });
+  it("sends an open chat's plan beside the bots' work, and puts it away when the owner writes (MIPI-174)", async () => {
+    const sessionId = "chat-plan";
+    const main = await configureOfflineModel(sessionId);
+    await seedSession(sessionId, createHarnessOptions(), (harness) =>
+      harness.commit(async (tx) => {
+        const plan = await tx.doc(PlanDoc, main as ConversationId);
+        plan.entries = [{ id: "s1", content: "Water the ferns", status: "completed" }];
+        plan.updatedAt = 5;
+      }, BACKGROUND_CONTEXT),
+    );
+    const response = await openSession(sessionSocketUrl(sessionId, "Alice", "plan-client"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    type Frame = { type: string; plans?: unknown };
+    const shown = await messages.nextMatching<Frame>(
+      (frame) => frame.type === "workers.list" && frame.plans !== undefined,
+    );
+    expect(shown.plans).toEqual([
+      {
+        conversationId: main,
+        entries: [{ id: "s1", content: "Water the ferns", status: "completed" }],
+        updatedAt: 5,
+      },
+    ]);
+    socket.send(
+      JSON.stringify({
+        type: "prompt.submit",
+        requestId: "next",
+        conversationId: main,
+        content: "Thanks",
+      }),
+    );
+    const gone = await messages.nextMatching<Frame>((frame) => frame.type === "workers.list");
+    expect(gone).toEqual({ type: "workers.list", workers: [] });
+
+    // A tab that stayed connected while the agent was evicted is told again, also that there is nothing any more.
+    await evictDurableObject(env.AGENT.getByName(sessionId));
+    socket.send(JSON.stringify({ type: "presence.visible", visible: true }));
+    const woken = await messages.nextMatching<Frame>((frame) => frame.type === "workers.list");
+    expect(woken).toEqual({ type: "workers.list", workers: [] });
+    socket.close(1000, "test complete");
   });
   it("replaces the heartbeat with the memory pass's wake once a submitted turn settles", async () => {
     const sessionId = "heartbeat-cleared";
@@ -964,7 +1008,15 @@ describe("chat application", () => {
       await first.run({ type: "conversation.open", conversationId: cobot });
       // A side chat falls back to everyday tools, never the vault's (MIPI-136).
       expect(first.messages.views.get(cobot)?.docs["pi.agent"]).toMatchObject({
-        tools: ["schedule", "search_history", "remember", "forget", "web_fetch", "web_search"],
+        tools: [
+          "schedule",
+          "search_history",
+          "remember",
+          "forget",
+          "web_fetch",
+          "web_search",
+          "update_plan",
+        ],
       });
       await first.run({ type: "conversation.open", conversationId: bot });
       await first.run({
@@ -2571,6 +2623,7 @@ describe("chat application", () => {
           "diagnostics",
           "history.search",
           "models.configure",
+          "plans",
           "plugs",
           "presence.visible",
           "run.control",
@@ -2606,6 +2659,7 @@ describe("chat application", () => {
               "forget",
               "web_fetch",
               "web_search",
+              "update_plan",
               "vault_list",
               "secret_get",
               "secret_request",
