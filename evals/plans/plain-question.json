@@ -1,0 +1,13 @@
+{
+  "id": "plain-question",
+  "row": 5,
+  "situation": "A question it can just answer.",
+  "as": "main",
+  "message": "How many ounces are in a pound?",
+  "expect": {
+    "plan": "never",
+    "answer": {
+      "mustMatch": ["16|sixteen"]
+    }
+  }
+}

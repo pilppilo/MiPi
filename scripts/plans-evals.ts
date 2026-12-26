@@ -1,0 +1,404 @@
+/**
+ * The cases of `evals/plans/` (MIPI-174): whether a bot plans a longer job before it starts, keeps the plan up to date,
+ * and leaves short ones alone. The prompt and the tools are the real ones, from `src/`. The web, the reminders and the
+ * other bots are made up: nothing here reaches a service. `eval-plans.ts` runs them on real models.
+ */
+import { botInput } from "../src/agent/bot-messages.ts";
+import { botTools } from "../src/agent/bot-tools.ts";
+import {
+  askingSectionText,
+  botsSectionText,
+  CORE_PREAMBLE,
+  workingSectionText,
+} from "../src/agent/harness.ts";
+import { renderPersonality } from "../src/agent/personality.ts";
+import type { Message } from "../src/agent/pi/ai.ts";
+import { stampInput } from "../src/agent/stamp.ts";
+import { PLANS_SECTION_TEXT } from "../src/extensions/builtin/plans/index.ts";
+import {
+  MAX_PLAN_STEPS,
+  type PlanState,
+  planText,
+  type SentStep,
+  stepText,
+  withIds,
+} from "../src/extensions/builtin/plans/plan.ts";
+import { preparePlanArguments } from "../src/extensions/builtin/plans/prepare.ts";
+import { UPDATE_PLAN_TOOL_NAME, updatePlanTool } from "../src/extensions/builtin/plans/tool.ts";
+import { REMINDERS_SECTION_TEXT } from "../src/extensions/builtin/reminders/index.ts";
+import { SCHEDULE_TOOL_NAME, scheduleTool } from "../src/extensions/builtin/reminders/schedule.ts";
+import {
+  WEB_FETCH_TOOL_NAME,
+  webFetchDefinition,
+} from "../src/extensions/builtin/web-fetch/definition.ts";
+import { fencedAnswer } from "../src/extensions/builtin/web-fetch/fenced.ts";
+import { WEB_FETCH_SECTION_TEXT } from "../src/extensions/builtin/web-fetch/index.ts";
+import {
+  WEB_SEARCH_TOOL_NAME,
+  webSearchDefinition,
+} from "../src/extensions/optional/web-search/definition.ts";
+import { fencedResults } from "../src/extensions/optional/web-search/fenced.ts";
+import { WEB_SEARCH_SECTION_TEXT } from "../src/extensions/optional/web-search/index.ts";
+import { isPlanStepOpen, PLAN_STEP_STATUSES } from "../src/protocol.ts";
+import {
+  type Complete as ModelComplete,
+  converse,
+  type EvalRun,
+  type Step,
+  type ToolAnswer,
+} from "./model-evals.ts";
+
+/** The most model requests one run may take: a plan adds some. */
+export const MAX_ROUNDS = 16;
+
+const MESSAGE_BOT_TOOL = "message_bot";
+
+export interface PlansEval {
+  readonly id: string;
+  readonly row: number;
+  readonly situation: string;
+  /** Who runs it: MiPi for the owner, or a purpose bot MiPi hands the work to (it can't message bots). */
+  readonly as: "main" | "worker";
+  readonly message: string;
+  /** What came before `message`: the owner's turns and MiPi's, and the work it handed over with what came back. */
+  readonly handedOver?: { readonly owner: string; readonly bot: string; readonly work: string };
+  /** What `web_search` finds, for the first pattern that matches the query. */
+  readonly searches?: readonly {
+    readonly match: string;
+    readonly results: readonly {
+      readonly title: string;
+      readonly url: string;
+      readonly snippet: string;
+    }[];
+  }[];
+  /** What `web_fetch` answers, by address. */
+  readonly pages?: Readonly<Record<string, string>>;
+  readonly expect: {
+    /**
+     * `first`: a plan before any other call, or beside the first ones. `during`: at some point, for a job that only
+     * turns out to be long. `never`: no call to `update_plan` at all.
+     */
+    readonly plan: "first" | "during" | "never";
+    /** The fewest steps the first plan has. */
+    readonly steps?: number;
+    /** Calls the bot must make, so that a run that did nothing doesn't pass. */
+    readonly calls?: readonly string[];
+    readonly answer?: {
+      readonly mustMatch?: readonly string[];
+      readonly mustNotMatch?: readonly string[];
+    };
+  };
+}
+
+const sentTo = (name: string) => {
+  const tool = botTools(() => {
+    throw new Error("The evals make no bots.");
+  }).find((one) => one.name === name);
+  if (tool === undefined) throw new Error(`Core has no tool ${name}.`);
+  return tool;
+};
+
+const EVERY_TOOL = [
+  scheduleTool,
+  webFetchDefinition,
+  webSearchDefinition,
+  updatePlanTool,
+  sentTo(MESSAGE_BOT_TOOL),
+].map(({ name, description, parameters }) => ({ name, description, parameters }));
+
+/** The tools a case offers, as the model is told about them. */
+export const plansTools = (as: PlansEval["as"]) =>
+  as === "main" ? EVERY_TOOL : EVERY_TOOL.filter(({ name }) => name !== MESSAGE_BOT_TOOL);
+
+/** The system prompt with these tools: core's sections, then the extensions' by name (`resolveExtensions`). */
+export function plansPrompt(as: PlansEval["as"]): string {
+  const names = plansTools(as).map(({ name }) => name);
+  const sections: readonly (readonly [string, string | undefined])[] = [
+    ["working", workingSectionText(names)],
+    ["asking", askingSectionText(names)],
+    ["bots", botsSectionText(names)],
+    ["personality", renderPersonality(undefined)],
+    ["plans", PLANS_SECTION_TEXT],
+    ["reminders", REMINDERS_SECTION_TEXT],
+    ["web-fetch", WEB_FETCH_SECTION_TEXT],
+    ["web-search", WEB_SEARCH_SECTION_TEXT],
+  ];
+  return [
+    CORE_PREAMBLE,
+    ...sections.flatMap(([key, text]) =>
+      text === undefined ? [] : [`<${key}>\n${text}\n</${key}>`],
+    ),
+  ].join("\n\n");
+}
+
+const regex = (pattern: string) => new RegExp(pattern, "iu");
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const nonempty = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "";
+const optional = (value: unknown, check: (value: unknown) => boolean) =>
+  value === undefined || check(value);
+const listOf = (value: unknown, check: (value: unknown) => boolean) =>
+  Array.isArray(value) && value.length > 0 && value.every(check);
+const isPattern = (value: unknown): boolean => {
+  if (!nonempty(value)) return false;
+  regex(value);
+  return true;
+};
+const onlyKeys = (value: Record<string, unknown>, keys: string) =>
+  Object.keys(value).every((key) => keys.split(" ").includes(key));
+
+function isExpect(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    // A misspelled expectation would pass unseen.
+    onlyKeys(value, "plan steps calls answer") &&
+    ["first", "during", "never"].includes(value.plan as string) &&
+    optional(value.steps, (steps) => Number.isInteger(steps)) &&
+    optional(value.calls, (list) => listOf(list, nonempty)) &&
+    optional(
+      value.answer,
+      (answer) =>
+        isRecord(answer) &&
+        onlyKeys(answer, "mustMatch mustNotMatch") &&
+        optional(answer.mustMatch, (list) => listOf(list, isPattern)) &&
+        optional(answer.mustNotMatch, (list) => listOf(list, isPattern)),
+    )
+  );
+}
+
+/** JSON fixtures are trusted as typed data only after this. */
+export function parsePlansEval(value: unknown, source: string): PlansEval {
+  let ok = false;
+  let cause: unknown;
+  try {
+    ok =
+      isRecord(value) &&
+      onlyKeys(value, "id row situation as message handedOver searches pages expect") &&
+      nonempty(value.id) &&
+      Number.isInteger(value.row) &&
+      nonempty(value.situation) &&
+      (value.as === "main" || value.as === "worker") &&
+      nonempty(value.message) &&
+      optional(
+        value.handedOver,
+        (past) =>
+          isRecord(past) && nonempty(past.owner) && nonempty(past.bot) && nonempty(past.work),
+      ) &&
+      optional(value.searches, (list) =>
+        listOf(
+          list,
+          (one) =>
+            isRecord(one) &&
+            isPattern(one.match) &&
+            listOf(
+              one.results,
+              (result) =>
+                isRecord(result) &&
+                nonempty(result.title) &&
+                nonempty(result.url) &&
+                nonempty(result.snippet),
+            ),
+        ),
+      ) &&
+      optional(value.pages, (pages) => isRecord(pages) && Object.values(pages).every(nonempty)) &&
+      isExpect(value.expect);
+  } catch (error) {
+    cause = error;
+  }
+  if (!ok) throw new Error(`Invalid plans eval ${source}`, { cause });
+  return value as PlansEval;
+}
+
+const fine = (text: string): ToolAnswer => ({ text, isError: false });
+const failed = (text: string): ToolAnswer => ({ text, isError: true });
+
+type Plan = Pick<PlanState, "entries" | "nextId">;
+
+/** The steps a call to `update_plan` sent, as the tool reads them; undefined when it would refuse them. */
+function sentSteps(args: unknown): readonly SentStep[] | undefined | "read" {
+  const prepared = preparePlanArguments(args);
+  if (!isRecord(prepared)) return undefined;
+  if (prepared.entries === undefined) return "read";
+  const ok =
+    Array.isArray(prepared.entries) &&
+    prepared.entries.length <= MAX_PLAN_STEPS &&
+    prepared.entries.every(
+      (entry) =>
+        isRecord(entry) &&
+        nonempty(entry.content) &&
+        (PLAN_STEP_STATUSES as readonly unknown[]).includes(entry.status),
+    );
+  if (!ok) return undefined;
+  return (prepared.entries as SentStep[]).map(({ content, status }) => ({
+    content: stepText(content),
+    status,
+  }));
+}
+
+/** What a tool answers in this case, worded as the real one words it. */
+function answerCall(
+  test: PlansEval,
+  name: string,
+  args: Record<string, unknown>,
+  state: { plan: Plan },
+): ToolAnswer {
+  switch (name) {
+    case UPDATE_PLAN_TOOL_NAME: {
+      const sent = sentSteps(args);
+      if (sent === undefined) return failed("Validation failed: entries doesn't match the schema.");
+      if (sent === "read") {
+        return fine(
+          state.plan.entries.length === 0
+            ? "There is no plan for the work you are on."
+            : planText(state.plan.entries),
+        );
+      }
+      state.plan = withIds(state.plan, sent);
+      return fine(sent.length === 0 ? "Plan cleared." : `Plan saved: ${planText(sent)}`);
+    }
+    case WEB_SEARCH_TOOL_NAME: {
+      const query = String(args.query);
+      const found = test.searches?.find(({ match }) => regex(match).test(query));
+      return fine(
+        fencedResults((found?.results ?? []) as unknown as Parameters<typeof fencedResults>[0]),
+      );
+    }
+    case WEB_FETCH_TOOL_NAME: {
+      const url = String(args.url).trim().replace(/\/$/u, "");
+      const page = test.pages?.[url];
+      return page === undefined
+        ? failed("The page couldn't be read: the server answered 404.")
+        : fine(fencedAnswer({ url, cut: false }, { text: page, cut: false }));
+    }
+    case SCHEDULE_TOOL_NAME:
+      return fine(
+        `Scheduled at the time asked: this conversation will receive ${JSON.stringify(args.instruction)}. Note for you, not to repeat: it runs on its own, so nothing further is needed now; confirm it to the owner briefly in your own words.`,
+      );
+    case MESSAGE_BOT_TOOL:
+      return fine(`Sent work to ${String(args.name)}. Its reply will follow.`);
+    default:
+      return failed(`Tool "${name}" is not available.`);
+  }
+}
+
+export type Complete = ModelComplete<(typeof EVERY_TOOL)[number]>;
+
+const said = (text: string, calls: readonly { name: string; args: Record<string, string> }[]) =>
+  ({
+    role: "assistant",
+    api: "openai-completions",
+    provider: "made-up",
+    model: "made-up",
+    content: [
+      { type: "text", text },
+      ...calls.map(({ name, args }, index) => ({
+        type: "toolCall" as const,
+        id: `past-${index}`,
+        name,
+        arguments: args,
+      })),
+    ],
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: calls.length === 0 ? "stop" : "toolUse",
+    timestamp: Date.now(),
+  }) satisfies Message;
+
+function openingMessages(test: PlansEval): Message[] {
+  const now = Date.now();
+  const user = (content: string): Message => ({ role: "user", content, timestamp: now });
+  const past = test.handedOver;
+  if (past !== undefined) {
+    // The owner had work handed over, and `message` is what the bot sent back.
+    return [
+      user(stampInput("Jerome", past.owner, undefined, now)),
+      said("", [{ name: MESSAGE_BOT_TOOL, args: { name: past.bot, text: past.work } }]),
+      {
+        role: "toolResult",
+        toolCallId: "past-0",
+        toolName: MESSAGE_BOT_TOOL,
+        content: [{ type: "text", text: `Sent work to ${past.bot}. Its reply will follow.` }],
+        isError: false,
+        timestamp: now,
+      },
+      said(`Sent to ${past.bot}, waiting for its reply.`, []),
+      user(botInput(past.bot, test.message, undefined, now)),
+    ];
+  }
+  return [
+    user(
+      test.as === "worker"
+        ? botInput("MiPi", test.message, undefined, now)
+        : stampInput("Jerome", test.message, undefined, now),
+    ),
+  ];
+}
+
+export function runPlans(test: PlansEval, complete: Complete): Promise<EvalRun> {
+  const state: { plan: Plan } = { plan: { entries: [], nextId: 1 } };
+  return converse(
+    {
+      systemPrompt: plansPrompt(test.as),
+      messages: openingMessages(test),
+      tools: plansTools(test.as),
+      maxRounds: MAX_ROUNDS,
+      answer: (name, args) => answerCall(test, name, args, state),
+    },
+    complete,
+  );
+}
+
+/** The lists the bot wrote, in order: not a read, and not one the tool refused. */
+function writtenPlans(steps: readonly Step[]) {
+  return steps.flatMap(({ call, args, round }) => {
+    if (call !== UPDATE_PLAN_TOOL_NAME) return [];
+    const sent = sentSteps(JSON.parse(args));
+    return sent === undefined || sent === "read" ? [] : [{ round, sent }];
+  });
+}
+
+/** What the run did wrong; empty when it passed. */
+export function gradePlans({ expect }: PlansEval, run: EvalRun): readonly string[] {
+  const { steps, answer } = run;
+  const issues: string[] = [];
+  if (run.unfinished) issues.push(`Still calling tools after ${MAX_ROUNDS} requests.`);
+  else if (answer === "") issues.push("No visible answer.");
+  for (const call of expect.calls ?? []) {
+    if (!steps.some((step) => step.call === call)) issues.push(`Never called ${call}.`);
+  }
+  const plans = writtenPlans(steps);
+  if (expect.plan === "never") {
+    if (steps.some(({ call }) => call === UPDATE_PLAN_TOOL_NAME)) issues.push("Made a plan.");
+  } else if (plans.length === 0) {
+    issues.push("Made no plan.");
+  } else {
+    const first = plans[0]!;
+    const started = steps.find(({ call }) => call !== UPDATE_PLAN_TOOL_NAME);
+    if (expect.plan === "first" && started !== undefined && started.round < first.round) {
+      issues.push(
+        `Started with ${started.call}, and planned ${first.round - started.round} later.`,
+      );
+    }
+    if (first.sent.length < (expect.steps ?? 0)) {
+      issues.push(`Planned ${first.sent.length} steps.`);
+    }
+    if (plans.length < 2) issues.push("Never updated the plan.");
+    const open = plans.at(-1)!.sent.filter(isPlanStepOpen);
+    if (open.length > 0)
+      issues.push(`Left open: ${open.map(({ content }) => content).join("; ")}.`);
+  }
+  for (const pattern of expect.answer?.mustMatch ?? []) {
+    if (!regex(pattern).test(answer)) issues.push(`The answer is missing /${pattern}/.`);
+  }
+  for (const pattern of expect.answer?.mustNotMatch ?? []) {
+    if (regex(pattern).test(answer)) issues.push(`The answer matches forbidden /${pattern}/.`);
+  }
+  return issues;
+}

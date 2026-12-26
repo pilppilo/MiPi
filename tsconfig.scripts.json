@@ -5,5 +5,11 @@
     "noEmit": true
   },
   "include": ["scripts/**/*.ts"],
-  "exclude": ["scripts/asking-evals.ts", "scripts/eval-asking.ts"]
+  "exclude": [
+    "scripts/asking-evals.ts",
+    "scripts/eval-asking.ts",
+    "scripts/plans-evals.ts",
+    "scripts/eval-plans.ts",
+    "scripts/model-evals.ts"
+  ]
 }
