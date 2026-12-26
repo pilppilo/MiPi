@@ -314,6 +314,35 @@ describe("what markdown-it is told to do otherwise (MIPI-221)", () => {
     expect(JSON.stringify(blocks)).toMatch(/"a".*"b".*"x".*"c".*"d"/);
   });
 
+  it("leaves no empty bullet before a block in a nested item", () => {
+    const code = { type: "code", text: "x" };
+    const block = "```\n    x\n    ```";
+    expect(parseMarkdown(`- a\n  - ${block}`)).toMatchObject([
+      { items: [{ children: [text("a")], lists: [] }] },
+      code,
+    ]);
+    expect(parseMarkdown(`- a\n  - b\n  - ${block}\n  - c`)).toMatchObject([
+      { items: [{ children: [text("a")], lists: [{ items: [{ children: [text("b")] }] }] }] },
+      code,
+      { items: [{ children: [text("c")] }] },
+    ]);
+  });
+
+  it("reads a marker four or more spaces in as more of the paragraph", () => {
+    expect(parseMarkdown("Hello\n    2. in")).toEqual([
+      { type: "paragraph", lines: [[text("Hello")], [text("2. in")]] },
+    ]);
+    expect(parseMarkdown("1. a\n       2. in\n2. b")).toMatchObject([
+      {
+        type: "list",
+        items: [
+          { children: [text("a"), { type: "break" }, text("2. in")] },
+          { children: [text("b")] },
+        ],
+      },
+    ]);
+  });
+
   it("keeps code under a list as written", () => {
     const fence = "```";
     for (const source of [

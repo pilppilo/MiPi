@@ -444,10 +444,15 @@ function listBlocks(node: Node, start: number = startOf(node)): Block[] {
         return;
       }
       const { item, rest } = read(inside);
-      const last = parent.lists.at(-1);
-      const target = last?.ordered === childOrdered ? last : openList(childOrdered, start);
-      if (target !== last) parent.lists.push(target);
-      target.items.push(item);
+      // A bullet with nothing but a block in it would stand alone before that block.
+      const alone =
+        !childOrdered && item.children.length === 0 && rest[0] !== undefined && !isList(rest[0]);
+      if (!alone) {
+        const last = parent.lists.at(-1);
+        const target = last?.ordered === childOrdered ? last : openList(childOrdered, start);
+        if (target !== last) parent.lists.push(target);
+        target.items.push(item);
+      }
       start += 1;
       for (const one of rest) {
         if (isList(one) && hoisted.length === 0) under(parent, one);
