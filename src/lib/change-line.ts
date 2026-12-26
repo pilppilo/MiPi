@@ -23,10 +23,17 @@ export const MAX_CHANGES_NAMED = 10;
 const MAX_NAME = 60;
 const MAX_ACTION = 40;
 
-/** A name as the line shows it: letters, digits and plain joining marks, so it can hold no link, markup or line break. */
+/**
+ * A name as the line shows it: letters, digits and plain joining marks, on one line. Nothing in it becomes a link, since
+ * a chat app makes one of a bare address by itself: a scheme's slashes go, a leading slash (a bot command) goes, and a
+ * dot inside a word, as in a host name, shows as a middle dot.
+ */
 export function changeName(text: string): string {
   const plain = text
     .replace(/[^\p{L}\p{N}_.:/ -]+/gu, " ")
+    .replace(/:?\/{2,}/g, " ")
+    .replace(/(^|\s)\/+/g, "$1")
+    .replace(/(?<=\S)\.(?=\S)/g, "·")
     .replace(/\s+/g, " ")
     .trim();
   const characters = [...plain];
@@ -100,11 +107,15 @@ export function readChangeEntry(value: unknown): ChangeEntryData | undefined {
   const read = changes.flatMap((change: unknown): ChangeTally[] => {
     if (change === null || typeof change !== "object") return [];
     const { service, tool, action, outcome, times } = change as Record<string, unknown>;
-    if (typeof service !== "string" || typeof tool !== "string" || typeof times !== "number")
-      return [];
+    if (typeof service !== "string" || typeof tool !== "string") return [];
+    if (typeof times !== "number" || !Number.isInteger(times) || times < 1) return [];
     if (outcome !== "changed" && outcome !== "uncertain") return [];
     return [{ service, tool, outcome, times, ...(typeof action === "string" ? { action } : {}) }];
   });
   if (read.length === 0) return undefined;
-  return { subject, changes: read, ...(typeof answer === "number" ? { answer } : {}) };
+  return {
+    subject,
+    changes: read,
+    ...(typeof answer === "number" && Number.isInteger(answer) ? { answer } : {}),
+  };
 }

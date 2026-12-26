@@ -13,6 +13,7 @@ import {
   clampRawBytes,
   readCapped,
   refusedUrl,
+  type SendWatch,
 } from "../../../agent/outbound.ts";
 import { fetchNoRedirect, RedirectRefused } from "../../../lib/fetch-no-redirect.ts";
 import { MIPI_VERSION } from "../../../version.ts";
@@ -41,6 +42,7 @@ export type McpPost = (
   body: string,
   headers: Readonly<Record<string, string>>,
   maxRawBytes?: number,
+  watch?: SendWatch,
 ) => Promise<McpHttpReply>;
 
 /**
@@ -57,6 +59,8 @@ export type McpOutcome =
 
 /** HTTP answers that turn a request away before anything runs. Any other failure may come after the work was done. */
 const TURNED_AWAY: ReadonlySet<number> = new Set([400, 401, 403, 404, 405, 429]);
+
+const REDIRECTED = "the server answered with a redirect, which MiPi doesn't follow";
 
 type Session = { readonly id: string | undefined; readonly protocolVersion: string };
 
@@ -168,6 +172,7 @@ async function exchange(
   session: Session | undefined,
   extra: Readonly<Record<string, string>>,
   maxRawBytes?: number,
+  watch?: SendWatch,
 ): Promise<
   | McpOutcome
   | { readonly kind: "stale" }
@@ -182,6 +187,7 @@ async function exchange(
     JSON.stringify({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) }),
     headersFor(session, extra),
     maxRawBytes,
+    watch,
   );
   switch (reply.kind) {
     case "ask":
@@ -202,6 +208,8 @@ async function exchange(
   // A session the server forgot: start again (the caller retries once).
   if (reply.status === 404 && session?.id !== undefined) return { kind: "stale" };
   if (reply.status >= 400) return statusFailure(reply.status, method === "initialize");
+  // The Vault hands a change's redirect back as it is. Whatever its body says, it isn't this request's answer.
+  if (reply.status >= 300) return { kind: "refused", reason: REDIRECTED, mayHaveRun: true };
   if (reply.cut && maxRawBytes !== undefined)
     return { kind: "failed", reason: "the server's answer was too large", mayHaveRun: true };
   const found = findAnswer(reply.body, header(reply, "content-type"), id);
@@ -330,7 +338,7 @@ function notSent(outcome: McpOutcome): McpOutcome {
 
 /**
  * One MCP request on a plug's session: initializes when there is none, and once more when the server forgot it.
- * `sending` is awaited right before the request itself goes out, each time it does, and never for a handshake alone.
+ * `watch` hears of the request itself, never of a handshake.
  */
 export async function mcpRequest(
   key: string,
@@ -339,13 +347,12 @@ export async function mcpRequest(
   params: Record<string, unknown> | undefined,
   extra: Readonly<Record<string, string>> = {},
   maxRawBytes?: number,
-  sending?: () => Promise<void>,
+  watch?: SendWatch,
 ): Promise<McpOutcome> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const opened = await openSession(key, post, extra);
     if (opened.kind !== "session") return notSent(opened);
     const session = opened.session;
-    await sending?.();
     const answer = await exchange(
       post,
       method,
@@ -353,8 +360,10 @@ export async function mcpRequest(
       session,
       extra,
       method === "tools/call" ? maxRawBytes : undefined,
+      watch,
     );
     if (answer.kind === "stale") {
+      await watch?.turnedAway();
       sessions.delete(key);
       continue;
     }
@@ -421,13 +430,14 @@ export function publicPost(
   ownHosts: readonly string[],
   fetcher: typeof fetch = fetch,
 ): McpPost {
-  return async (body, headers, maxRawBytes) => {
+  return async (body, headers, maxRawBytes, watch) => {
     const parsed = URL.parse(url);
     if (parsed === null || parsed.protocol !== "https:") {
       return { kind: "refused", reason: "a plug's address must be https" };
     }
     const refused = refusedUrl(parsed, ownHosts);
     if (refused !== undefined) return { kind: "refused", reason: refused };
+    await watch?.sending();
     try {
       const response = await fetchNoRedirect(
         parsed,
@@ -446,7 +456,7 @@ export function publicPost(
       if (error instanceof RedirectRefused) {
         return {
           kind: "refused",
-          reason: "the server answered with a redirect, which MiPi doesn't follow",
+          reason: REDIRECTED,
           sent: true,
         };
       }

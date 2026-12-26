@@ -7,10 +7,19 @@ import {
   type FauxResponseStep,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import type { ConversationId, Harness } from "@earendil-works/pi-durable";
+import type { ConversationId, Harness, ToolExecutionApi } from "@earendil-works/pi-durable";
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MIXED_FALLBACK, Proactive, RUN_ROUND_LIMIT } from "../src/agent/proactive.ts";
+import {
+  expectProactive,
+  MIXED_FALLBACK,
+  Proactive,
+  RUN_ROUND_LIMIT,
+} from "../src/agent/proactive.ts";
 import { createBot } from "../src/agent/bots.ts";
+import { composeMipi } from "../src/agent/composition.ts";
+import { Vault } from "../src/agent/vault.ts";
 import { RunChanges } from "../src/agent/run-changes.ts";
 import { WebPushOutbox } from "../src/doors/web-push/outbox.ts";
 import { WebPushSubscriptions } from "../src/doors/web-push/state.ts";
@@ -21,14 +30,13 @@ import {
 import { plugsExtension } from "../src/extensions/optional/plugs/index.ts";
 import {
   forgetSession,
-  type McpHttpReply,
   type McpPost,
   mcpRequest,
   publicPost,
   sessionKey,
 } from "../src/extensions/optional/plugs/mcp.ts";
 import { PlugsDoc, PlugTools } from "../src/extensions/optional/plugs/state.ts";
-import { endingOf } from "../src/extensions/optional/plugs/tools.ts";
+import { endingOf, vaultPost } from "../src/extensions/optional/plugs/tools.ts";
 import {
   actionOf,
   changeLine,
@@ -106,7 +114,12 @@ describe("the change line", () => {
   });
 
   it("makes a server's own name one short, plain line", () => {
-    expect(changeName("a\n[b](https://x.example) *c*")).toBe("a b https://x.example c");
+    // Nothing a chat app would turn into a link or a bot command.
+    expect(changeName("a\n[b](https://x.example/p) *c*")).toBe("a b https x·example/p c");
+    expect(changeName("evil.example.com")).toBe("evil·example·com");
+    expect(changeName("/stop //x")).toBe("stop x");
+    expect(changeName("service:action")).toBe("service:action");
+    expect(changeName("repos/create_issue")).toBe("repos/create_issue");
     expect(changeName("x".repeat(200))).toHaveLength(60);
   });
 
@@ -122,6 +135,11 @@ describe("the change line", () => {
     ).toEqual({ subject: "S", changes });
     for (const value of [null, "x", {}, { subject: "S", changes: [] }]) {
       expect(readChangeEntry(value)).toBeUndefined();
+    }
+    for (const times of [0, -1, 1.5, Number.NaN]) {
+      expect(readChangeEntry({ subject: "S", changes: [{ ...changes[0], times }] })).toBe(
+        undefined,
+      );
     }
   });
 
@@ -151,6 +169,13 @@ const status =
       status: code,
       ...(headers === undefined ? {} : { headers }),
     });
+const redirectedResult =
+  (code: number): Answer =>
+  (id) =>
+    new Response(JSON.stringify({ jsonrpc: "2.0", id, result: { content: [] } }), {
+      status: code,
+      headers: { Location: "https://plane.example.com/done", "Content-Type": "application/json" },
+    });
 const lost: Answer = () => Promise.reject(new TypeError("connection lost"));
 
 /** The service: a handshake, then `answers` for its calls in turn, the last for all that follow. */
@@ -173,33 +198,77 @@ function service(...answers: Answer[]) {
 }
 
 describe("how a plug call ended", () => {
-  /** The same service through a public plug's own request, and as the Vault hands its answer over. */
-  const throughPublic = (handle: ReturnType<typeof service>["handle"]): McpPost =>
-    publicPost(PLUG.url, [], handle as typeof fetch);
-  const throughVault =
-    (handle: ReturnType<typeof service>["handle"]): McpPost =>
-    async (body, headers): Promise<McpHttpReply> => {
-      try {
-        const response = await handle(PLUG.url, { method: "POST", body, headers });
-        return {
-          kind: "response",
-          status: response.status,
-          headers: [...response.headers],
-          body: await response.text(),
-          cut: false,
-        };
-      } catch {
-        return { kind: "failed", reason: "connection lost" };
-      }
-    };
+  type Handle = ReturnType<typeof service>["handle"];
+  type Path = (handle: Handle, botAccess?: "auto" | "approve") => Promise<McpPost>;
+  const throughPublic: Path = async (handle) =>
+    publicPost(PLUG.url, [], handle as unknown as typeof fetch);
 
+  const BOT = 7;
+  /** The Vault's own request, as `plug_call` sends a signed-in plug's: its policy, its audit and its redirect rules. */
+  const throughVault =
+    (sql: SqlStorage): Path =>
+    async (handle, botAccess = "auto") => {
+      const vault = new Vault(sql, { fetch: (request) => handle(request) });
+      await vault.open({ current: env.MIPI_VAULT_KEY, previous: undefined });
+      const saved = await vault.saveBotSecret({
+        name: `Key ${Math.random()}`,
+        category: "token",
+        value: "plane-api-key-0123456789abcdef",
+        policy: {
+          botAccess,
+          bots: [BOT],
+          hosts: ["plane.example.com"],
+          methods: ["POST"],
+          paths: ["/mcp"],
+          inject: { header: "X-Api-Key", template: "{}" },
+        },
+      });
+      if (!saved.ok) throw new Error(saved.reason);
+      const registry = composeMipi({ vault: () => vault }).options.registry.snapshot();
+      return vaultPost(
+        { registry } as unknown as ToolExecutionApi,
+        saved.id,
+        PLUG.url,
+        true,
+        false,
+        false,
+        {
+          conversationId: BOT,
+          botId: BOT,
+          tool: "plug_call:Plane/workitem",
+          facts: {
+            untrustedRun: false,
+            nonOwnerInput: false,
+            externalInput: false,
+            externalSources: [],
+            automated: true,
+            privateOrigins: [],
+          },
+        },
+      );
+    };
+  /** Runs `test` on both paths, the Vault's over a real object's SQLite. */
+  const onBothPaths = (test: (path: Path) => Promise<void>): Promise<void> =>
+    runInDurableObject(
+      env.AGENT.getByName(`plug-paths-${Math.random()}`),
+      async (_instance, state) => {
+        await state.blockConcurrencyWhile(async () => {});
+        await test(throughPublic);
+        await test(throughVault(state.storage.sql));
+      },
+    );
+
+  const request = async (post: McpPost, told: string[] = []) => {
+    const outcome = await mcpRequest("k", post, "tools/call", {}, {}, undefined, {
+      sending: async () => void told.push("sending"),
+      turnedAway: async () => void told.push("turned away"),
+    });
+    return { ending: endingOf(outcome), told, outcome };
+  };
   const ended = async (post: McpPost) => {
     forgetSession("k");
-    let sending = 0;
-    const outcome = await mcpRequest("k", post, "tools/call", {}, {}, undefined, async () => {
-      sending += 1;
-    });
-    return { ending: endingOf(outcome), sending };
+    const { ending, told } = await request(post);
+    return { ending, told };
   };
 
   it.each<[string, Answer, "changed" | "uncertain" | "none"]>([
@@ -221,21 +290,70 @@ describe("how a plug call ended", () => {
     ["503", status(503), "uncertain"],
     ["302", status(302, { Location: "https://plane.example.com/done" }), "uncertain"],
     ["303", status(303, { Location: "https://plane.example.com/done" }), "uncertain"],
+    ["302 with a result in its body", redirectedResult(302), "uncertain"],
+    ["307 with a result in its body", redirectedResult(307), "uncertain"],
     ["an unreadable answer", status(200), "uncertain"],
     ["a lost connection", lost, "uncertain"],
-  ])("%s, on the public and the Vault path", async (_name, answer, expected) => {
-    for (const path of [throughPublic, throughVault]) {
-      expect(await ended(path(service(answer).handle))).toEqual({ ending: expected, sending: 1 });
-    }
-  });
+  ])("%s, on the public and the Vault path", (_name, answer, expected) =>
+    onBothPaths(async (path) => {
+      expect(await ended(await path(service(answer).handle))).toEqual({
+        ending: expected,
+        told: ["sending"],
+      });
+    }),
+  );
 
-  it("counts a handshake that failed as never sent", async () => {
-    for (const answer of [lost, status(500), status(302, { Location: "https://x.example" })]) {
-      for (const path of [throughPublic, throughVault]) {
-        expect(await ended(path(async () => answer(1)))).toEqual({ ending: "none", sending: 0 });
+  it("says that a redirect wasn't followed, in the same words on both paths", () =>
+    onBothPaths(async (path) => {
+      forgetSession("k");
+      const { outcome } = await request(await path(service(redirectedResult(302)).handle));
+      expect(outcome).toMatchObject({
+        kind: "refused",
+        reason: "the server answered with a redirect, which MiPi doesn't follow",
+      });
+    }));
+
+  it("counts a handshake that failed as never sent", () =>
+    onBothPaths(async (path) => {
+      for (const answer of [lost, status(500), status(302, { Location: "https://x.example" })]) {
+        expect(await ended(await path(async () => answer(1)))).toEqual({
+          ending: "none",
+          told: [],
+        });
       }
-    }
-  });
+    }));
+
+  it("takes the note back when the server forgot the session, before it shakes hands again", () =>
+    onBothPaths(async (path) => {
+      forgetSession("k");
+      const told: string[] = [];
+      let calls = 0;
+      const handle: Handle = async (input, init) => {
+        const sent = new Request(input as RequestInfo, init);
+        const { id, method } = (await sent.json()) as { id?: number; method: string };
+        if (method === "initialize") {
+          told.push("handshake");
+          return rpc(id, { result: { protocolVersion: "2025-06-18" } }, { "Mcp-Session-Id": "s" });
+        }
+        if (method !== "tools/call") return new Response(null, { status: 202 });
+        return (calls += 1) === 1 ? new Response("gone", { status: 404 }) : worked(id);
+      };
+      expect((await request(await path(handle), told)).ending).toBe("changed");
+      expect(told).toEqual(["handshake", "sending", "turned away", "handshake", "sending"]);
+    }));
+
+  it("isn't noted while the Vault asks, also on a session that is open already", () =>
+    runInDurableObject(env.AGENT.getByName("plug-asks"), async (_instance, state) => {
+      await state.blockConcurrencyWhile(async () => {});
+      forgetSession("k");
+      const plane = service(worked);
+      await request(await throughPublic(plane.handle));
+      const asks = await throughVault(state.storage.sql)(plane.handle, "approve");
+      const { ending, told, outcome } = await request(asks);
+      expect(outcome.kind).toBe("ask");
+      expect({ ending, told }).toEqual({ ending: "none", told: [] });
+      expect(plane.calls).toHaveLength(1);
+    }));
 });
 
 // ---- Whole runs ----
@@ -605,6 +723,163 @@ describe("a reminder that changed something", () => {
         await agent.close();
       }
     }));
+});
+
+describe("whose change it was", () => {
+  it("follows a plug sign-in's return like a reminder, under its own name", () =>
+    inObject(async (storage) => {
+      vi.stubGlobal("fetch", service(worked).handle);
+      const agent = await open(storage, { responses: [change(), ...said("NO_SEND")] });
+      try {
+        const chat = await chatOf(agent.harness);
+        const label = "The sign-in to Plane";
+        await agent.harness.commit(async (tx) => {
+          const submissionId = await chat.admit(tx, {
+            type: "input",
+            requestId: "plug:1",
+            content: "[plug sign-in · now]\nPlane is connected.",
+            whenBusy: "followUp",
+            onAbort: "keep",
+          });
+          await expectProactive(
+            tx,
+            {
+              submissionId,
+              sourceId: "plug:1",
+              instruction: label,
+              conversationId: chat.id,
+              destination: telegram,
+              label,
+            },
+            clock.now,
+          );
+        }, ctx);
+        await agent.settle();
+        expect(sentTexts(agent)).toEqual([`${label}:\n${LINE}`]);
+        expect(await lines(agent.harness)).toMatchObject([{ subject: label, line: LINE }]);
+      } finally {
+        await agent.close();
+      }
+    }));
+
+  it("goes with the notice of a one-time reminder that then hit a plan limit", () =>
+    inObject(async (storage) => {
+      vi.stubGlobal("fetch", service(worked).handle);
+      const limited = fauxAssistantMessage([], {
+        stopReason: "error",
+        errorMessage: '429 {"error":{"type":"GoUsageLimitError"}}',
+      });
+      const agent = await open(storage, { responses: [change(), limited] });
+      try {
+        await remind(agent.harness, "Tidy", telegram);
+        await agent.advance(60_000);
+        expect(sentTexts(agent)).toEqual([
+          expect.stringMatching(/^Reminder: Tidy \(sent without MiPi: [^\n]+\n\nChanged: /),
+        ]);
+      } finally {
+        await agent.close();
+      }
+    }));
+
+  /**
+   * Reminders of one chat that end together, without an answer; `took` are those in the run that changed something.
+   * What Telegram and the web got, and how many alerts.
+   */
+  const endTogether = async (
+    took: readonly string[],
+    all: Readonly<Record<string, ReminderInput["destination"]>>,
+  ) => {
+    let result = { sent: [] as string[], subjects: [] as string[], alerts: -1 };
+    await inObject(async (storage) => {
+      let started = Promise.withResolvers<void>();
+      const hang: FauxResponseStep = (_context, options) => {
+        started.resolve();
+        return new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("Request interrupted", "AbortError")),
+          );
+        });
+      };
+      const agent = await open(storage, {
+        responses: Object.keys(all).map(() => hang),
+        watched: () => false,
+        push: true,
+      });
+      try {
+        await subscribe(agent.harness);
+        const chat = await chatOf(agent.harness);
+        const ids = new Map<string, number>();
+        for (const name of Object.keys(all)) {
+          const submission = await chat.submit(
+            { type: "input", requestId: `sched:${name}`, content: name },
+            ctx,
+          );
+          ids.set(name, submission.id);
+          await started.promise;
+          started = Promise.withResolvers<void>();
+          await chat.abort(ctx);
+          await submission.wait(ctx);
+        }
+        // Noted only now, so one settlement finds them all.
+        await agent.harness.commit(async (tx) => {
+          (await tx.doc(RunChanges)).changes = [
+            {
+              call: 1,
+              inputs: took.map((name) => ids.get(name)!),
+              service: "Plane",
+              tool: "workitem_comment",
+              action: "create",
+              outcome: "changed",
+            },
+          ];
+          for (const [name, destination] of Object.entries(all)) {
+            await expectProactive(
+              tx,
+              {
+                submissionId: ids.get(name)!,
+                sourceId: `reminder:${name}`,
+                instruction: name,
+                conversationId: chat.id,
+                destination,
+              },
+              clock.now,
+            );
+          }
+        }, ctx);
+        await agent.settle();
+        result = {
+          sent: sentTexts(agent),
+          subjects: (await lines(agent.harness)).map(({ subject }) => subject),
+          alerts: await alerts(agent.harness),
+        };
+      } finally {
+        await agent.close();
+      }
+    });
+    return result;
+  };
+  const inWeb = () => ({ kind: "web" as const, conversationId: bot });
+
+  it("is never put on a reminder that only waited behind the run", async () => {
+    const result = await endTogether(["First"], { First: inWeb(), Second: telegram });
+    expect(result.subjects).toEqual(['The reminder "First"']);
+    expect(result.sent).toEqual([expect.stringMatching(/^The reminder "Second" couldn't run /)]);
+    expect(result.sent[0]).not.toContain("Changed");
+    expect(result.alerts).toBe(1);
+  });
+
+  it("alerts once for a run, and not for a reminder that only waited", async () => {
+    expect(await endTogether(["First", "Second"], { First: inWeb(), Second: inWeb() })).toEqual({
+      sent: [],
+      subjects: ['The reminder "First", The reminder "Second"'],
+      alerts: 1,
+    });
+    expect(await endTogether(["First"], { First: inWeb(), Second: inWeb() })).toEqual({
+      sent: [],
+      subjects: ['The reminder "First"'],
+      alerts: 1,
+    });
+  });
 });
 
 describe("a web reminder's alert", () => {

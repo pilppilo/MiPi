@@ -13,6 +13,7 @@
 import type { Context } from "./pi/context.ts";
 import { defineDoc, type ToolExecutionApi } from "./pi/durable.ts";
 import { connectorsOf } from "./connectors.ts";
+import type { SendWatch } from "./outbound.ts";
 import { changeName, type ChangeTally, tallyChanges } from "../lib/change-line.ts";
 
 export type NotedChange = {
@@ -37,10 +38,8 @@ export const RunChanges = defineDoc<{ changes: NotedChange[] }>({
 /** How a noted change ended. `none`: it never went out, or was turned away before anything ran. */
 export type ChangeEnding = "changed" | "uncertain" | "none";
 
-/** One call's note. */
-export interface ChangeNote {
-  /** Stores the note. Await it right before the request goes out; again for a request that is sent once more. */
-  sending(): Promise<void>;
+/** One call's note: stored as its request goes out, and taken back when that one was turned away. */
+export interface ChangeNote extends SendWatch {
   /** Says how the request ended. Does nothing when none went out, or the owner was told meanwhile. */
   ended(ending: ChangeEnding): Promise<void>;
 }
@@ -52,7 +51,23 @@ export function changeNote(
 ): ChangeNote {
   const call = Number(api.taskId);
   let noted = false;
+  const ended = async (ending: ChangeEnding): Promise<void> => {
+    // Already stored as uncertain.
+    if (!noted || ending === "uncertain") return;
+    await api.commit(async (tx) => {
+      const doc = await tx.doc(RunChanges);
+      if (ending === "none") {
+        doc.changes = doc.changes.filter((change) => change.call !== call);
+        return;
+      }
+      const change = doc.changes.find((one) => one.call === call);
+      if (change !== undefined) change.outcome = ending;
+    }, context);
+    if (ending === "none") noted = false;
+  };
   return {
+    ended,
+    turnedAway: () => ended("none"),
     async sending() {
       if (noted) return;
       noted = await api.commit(async (tx) => {
@@ -73,35 +88,24 @@ export function changeNote(
         return true;
       }, context);
     },
-    async ended(ending) {
-      // Already stored as uncertain.
-      if (!noted || ending === "uncertain") return;
-      await api.commit(async (tx) => {
-        const doc = await tx.doc(RunChanges);
-        if (ending === "none") {
-          doc.changes = doc.changes.filter((change) => change.call !== call);
-          return;
-        }
-        const change = doc.changes.find((one) => one.call === call);
-        if (change !== undefined) change.outcome = ending;
-      }, context);
-    },
   };
 }
 
-/** What the runs of these inputs changed, as the owner is told it. */
+/** What the runs of these inputs changed, and every input that was in one of them when it did. */
 export function changesOf(
   changes: readonly NotedChange[],
   submissionIds: ReadonlySet<number>,
-): ChangeTally[] {
-  return tallyChanges(
-    changes
-      .filter(({ inputs }) => inputs.some((id) => submissionIds.has(id)))
-      .map(({ service, tool, action, outcome }) => ({
+): { readonly tallies: ChangeTally[]; readonly inputs: ReadonlySet<number> } {
+  const theirs = changes.filter(({ inputs }) => inputs.some((id) => submissionIds.has(id)));
+  return {
+    tallies: tallyChanges(
+      theirs.map(({ service, tool, action, outcome }) => ({
         service,
         tool,
         outcome,
         ...(action === undefined ? {} : { action }),
       })),
-  );
+    ),
+    inputs: new Set(theirs.flatMap(({ inputs }) => inputs)),
+  };
 }

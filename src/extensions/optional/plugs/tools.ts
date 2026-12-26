@@ -758,7 +758,7 @@ export const plugCallTool: ToolRegistration = {
       { name: tool.name, arguments: toolArgs },
       staticHeadersOf(plug),
       MAX_EXTENDED_RAW_BYTES,
-      note?.sending,
+      note,
     );
     await note?.ended(endingOf(outcome));
     // A signed-in plug's answer is private data from its host (MIPI-119), recorded before the model reads it with
@@ -809,7 +809,7 @@ export function vaultPost(
   reads = false,
 ): McpPost {
   const vault = vaultOf(api.registry);
-  return async (body, headers, maxRawBytes) => {
+  return async (body, headers, maxRawBytes, watch) => {
     const result = await vault.fetchWithSecret(
       {
         secretId,
@@ -826,7 +826,7 @@ export function vaultPost(
         ...(target.sharePolicy === undefined ? {} : { sharePolicy: target.sharePolicy }),
       },
       caller,
-      { approved },
+      { approved, ...(watch === undefined ? {} : { watch }) },
     );
     switch (result.kind) {
       case "ask":

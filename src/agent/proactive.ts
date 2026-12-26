@@ -837,7 +837,10 @@ export async function reconcileAnswers(
   type Changed = {
     readonly key: string;
     readonly line: string;
+    /** The reminders that were in the run when it changed something, by name. */
     readonly subject: string;
+    /** The inputs that were. One that only waited behind the run, or joined it later, isn't here. */
+    readonly inputs: ReadonlySet<number>;
     /** The destinations that have the line already. */
     readonly told: Set<string>;
   };
@@ -847,16 +850,16 @@ export async function reconcileAnswers(
     items: readonly Settled[],
     answer?: number,
   ): Promise<Changed | undefined> => {
-    const inputs = items.flatMap((item) =>
+    const reminders = items.flatMap((item) =>
       item.source === "proactive" && !isBot(item.input) ? [item.input] : [],
     );
+    const { tallies: changes, inputs: took } = changesOf(
+      noted.changes,
+      new Set(reminders.map(({ submissionId }) => submissionId)),
+    );
+    const inputs = reminders.filter(({ submissionId }) => took.has(submissionId));
     const first = inputs[0];
     if (first === undefined) return undefined;
-    const changes = changesOf(
-      noted.changes,
-      new Set(inputs.map(({ submissionId }) => submissionId)),
-    );
-    if (changes.length === 0) return undefined;
     const subject = inputs.map(subjectOf).join(", ");
     const conversationId = first.conversationId as ConversationId;
     if ((await tx.conversation(conversationId)) !== undefined) {
@@ -869,6 +872,7 @@ export async function reconcileAnswers(
       key: answer === undefined ? `run:${first.submissionId}` : `answer:${answer}`,
       line: changeLine(changes),
       subject,
+      inputs: took,
       told: new Set(),
     };
   };
@@ -887,7 +891,8 @@ export async function reconcileAnswers(
   const tellRest = async (changed: Changed | undefined, items: readonly Settled[]) => {
     if (changed === undefined) return;
     for (const item of items) {
-      if (item.source !== "proactive" || isBot(item.input)) continue;
+      if (item.source !== "proactive" || !changed.inputs.has(item.input.submissionId)) continue;
+      if (isBot(item.input)) continue;
       const destination = pushable(item.input.destination);
       if (destination === undefined) continue;
       const identity = delivery.identity(destination);
@@ -924,7 +929,9 @@ export async function reconcileAnswers(
   ) => {
     if (isBot(input) || pushable(input.destination) !== undefined) return;
     const failed = stop !== "paused" && errorsOf(input.submissionId).length > 0;
-    if (changed !== undefined || failed) await alertWeb(input, `stopped:${input.submissionId}`);
+    // One alert for a run, however many reminders it answered.
+    if (changed !== undefined || failed)
+      await alertWeb(input, `stopped:${changed?.key ?? input.submissionId}`);
   };
   /** A destination's part of a message id, kept as 0.1.0-beta.1 built it (Telegram: the chat id). */
   const keyOf = (destination: DeliveryDestination) => delivery.key(destination);
@@ -1248,7 +1255,9 @@ export async function reconcileAnswers(
       continue;
     }
     const stop = item.source === "proactive" ? stopOf.get(item.input.submissionId) : undefined;
-    const changed = cutShort.get(item.input.conversationId)?.changed;
+    const its = cutShort.get(item.input.conversationId)?.changed;
+    // Only an input of the run that changed something: another may have waited behind it.
+    const changed = its?.inputs.has(item.input.submissionId) === true ? its : undefined;
     if (item.source === "proactive") {
       await alertStopped(item.input, stop, changed);
       recordOutcome(
@@ -1327,7 +1336,11 @@ export async function reconcileAnswers(
     ) {
       await send(destination, {
         id: `reminder-limit:${item.input.submissionId}`,
-        text: `Reminder: ${item.input.instruction} (sent without MiPi: ${notice.text.replace(/\.$/, "")}).`,
+        text: withLine(
+          changed,
+          destination,
+          `Reminder: ${item.input.instruction} (sent without MiPi: ${notice.text.replace(/\.$/, "")}).`,
+        ),
       });
       continue;
     }
