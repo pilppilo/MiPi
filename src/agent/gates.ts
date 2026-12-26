@@ -187,7 +187,6 @@ export async function tellHeld(
 ): Promise<void> {
   switch (held) {
     case "run-cap":
-      if (await botWorkOff(tx)) return;
       await noticeCap(tx, await tx.doc(Proactive), delivery, prefer, now);
       return;
     case "spend-cap":

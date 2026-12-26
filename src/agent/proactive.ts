@@ -233,7 +233,7 @@ export function takeRound(state: ProactiveState, now: number): boolean {
 /**
  * Today's one cap notice: at `prefer` when the blocked run answers somewhere that can push, otherwise wherever delivery
  * says the owner is. With nobody to tell, nothing is sent and the day isn't marked noticed, so a later blocked run can
- * still tell. In the caller's commit.
+ * still tell. A cap of 0 is the owner's own pause, not a cap reached: it tells nothing. In the caller's commit.
  */
 export async function noticeCap(
   tx: Tx,
@@ -242,6 +242,7 @@ export async function noticeCap(
   prefer: DeliveryDestination | undefined,
   now: number,
 ): Promise<void> {
+  if (state.limit === 0) return;
   const cap = today(state, now);
   if (cap.noticeSent) return;
   if (
@@ -877,7 +878,7 @@ export async function reconcileAnswers(
     }
     return [...ids];
   };
-  /** Tells what a stopped run owes for one input; `group` is what the run answered, and `told` which parents know of which worker. */
+  /** Tells what a stopped run owes for one input; `group` is what the run answered, and `told` who knows already. */
   const stopNotice = async (
     input: ProactiveState["pending"][number],
     reason: StopReason,
@@ -907,11 +908,16 @@ export async function reconcileAnswers(
             id: `bot-run-limit:${input.submissionId}`,
             text: `The bot's work stopped after ${rounds} rounds.`,
           };
-          await delivery.tellOwner(tx, notice, now, prefer);
+          // One run can answer several assignments: the owner hears of it once in each chat the work came from.
+          const chat = `${input.conversationId}:${prefer === undefined ? "" : delivery.identity(prefer)}`;
+          if (!told.has(`owner:${chat}`)) {
+            told.add(`owner:${chat}`);
+            await delivery.tellOwner(tx, notice, now, prefer);
+          }
           // The parent too, or it would wait for an answer that never comes (MIPI-213). Once per parent and owner
           // chat, as an answer goes: reading it is a turn of the parent's own.
           if (input.destination.kind !== BOT_REPLY_KIND) return;
-          const parent = `${input.conversationId}:${delivery.identity(input.destination)}:${prefer === undefined ? "" : delivery.identity(prefer)}`;
+          const parent = `parent:${delivery.identity(input.destination)}:${chat}`;
           if (told.has(parent)) return;
           told.add(parent);
           await send(input.destination, {
@@ -1132,6 +1138,7 @@ export async function reconcileAnswers(
     }
     if (item.source === "proactive" && stop !== undefined) {
       // `unanswered` spans every chat: only what this chat's run was stopped with stands for the run.
+      // Work cancelled since stays in: it was part of the run, so it counts for the run's limit and its hop.
       const stoppedWith = unanswered.filter(
         (other) =>
           other.source === "proactive" &&

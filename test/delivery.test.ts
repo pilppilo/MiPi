@@ -8,6 +8,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { AnswerSettlement } from "../src/agent/answers.ts";
+import { bumpWorkerEpoch } from "../src/agent/worker-epochs.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { Delivery, type DeliveryAdapter } from "../src/agent/delivery.ts";
 import { tellHeld } from "../src/agent/gates.ts";
@@ -297,8 +298,20 @@ describe("answer settlement", () => {
             conversationId: 13,
             destination: { kind: "telegram", chatId: CHAT },
           },
+          // One run of a reminder and work its parent cancelled since: it still had the bot's 20 rounds.
+          {
+            submissionId: 906,
+            reminderId: "reminder:y",
+            instruction: "Water",
+            conversationId: 14,
+            destination: { kind: "telegram", chatId: CHAT },
+          },
+          work(907, 14, "c-cancelled"),
         ];
-        proactive.stopped = [901, 902, 903, 905].map((submissionId) => ({
+        // Where the owner is told of a bot's stopped work.
+        (await tx.doc(TelegramChannel)).lastChat = CHAT;
+        await bumpWorkerEpoch(tx, 14, parent);
+        proactive.stopped = [901, 902, 903, 905, 906, 907].map((submissionId) => ({
           submissionId,
           reason: "run-limit" as const,
         }));
@@ -340,7 +353,11 @@ describe("answer settlement", () => {
       ]);
       const sent = (await harness.snapshot(TelegramOutbox, ctx))?.replies ?? [];
       expect(sent.flatMap(({ chunks }) => chunks.map(({ text }) => text))).toEqual([
+        // Once for each worker's run, however many assignments it answered.
+        "The bot's work stopped after 20 rounds.",
+        "The bot's work stopped after 20 rounds.",
         'The reminder "Stretch" stopped after 8 rounds.',
+        'The reminder "Water" stopped after 20 rounds.',
       ]);
     } finally {
       await harness.close(ctx);

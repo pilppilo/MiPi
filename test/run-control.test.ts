@@ -753,6 +753,25 @@ describe("steering (MIPI-71)", () => {
     });
   });
 
+  it("ends a bot's run without a word when the owner sets the cap to 0 meanwhile", async () => {
+    const round = toolRound();
+    await withAgent([round.step], async (agent) => {
+      const { harness } = agent;
+      const chat = await main(harness);
+      await handOver(harness, chat);
+      await round.started;
+      await harness.commit(async (tx) => {
+        (await tx.doc(Proactive)).limit = 0;
+      }, ctx);
+      round.release();
+      await agent.settle();
+      const state = await harness.snapshot(Proactive, ctx);
+      expect(state).toMatchObject({ pending: [], lastRun: { outcome: "stopped" } });
+      expect(state?.cap?.noticeSent).toBe(false);
+      expect(agent.sent).toEqual([]);
+    });
+  });
+
   it("never ends a run of a reminder and bot work at the daily cap, only at the bot's round limit", async () => {
     const run = hanging();
     const loop = Array.from({ length: BOT_RUN_ROUND_LIMIT + 2 }, () => toolRound());
