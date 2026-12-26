@@ -13,6 +13,8 @@ const EVERYDAY = [
   "web_fetch",
   // MIPI-145: optional; offers nothing in a build without the web-search extension.
   "web_search",
+  // MIPI-174: a plan of the chat's own work. It changes nothing outside the chat.
+  "update_plan",
 ] as const;
 
 const VAULT = [

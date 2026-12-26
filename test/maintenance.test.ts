@@ -390,6 +390,7 @@ describe("export and restore", () => {
         "computers",
         "history-search",
         "opencode-go",
+        "plans",
         "plugs",
         "reminders",
         "vault",

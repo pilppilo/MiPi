@@ -1227,6 +1227,43 @@ describe("drafts and instant send (MIPI-129)", () => {
       expect(made.client.getState().workers).toEqual([]);
     });
 
+    it("keeps the plans that come with the work, and lets them go with it (MIPI-174)", () => {
+      const made = working();
+      made.transport.receive(snapshot([...CONTROL, "workers", "plans"]));
+      expect(made.client.getState().plans.size).toBe(0);
+      const plan = {
+        entries: [{ id: "s1", content: "Read", status: "in_progress" }],
+        updatedAt: 5,
+      };
+      made.transport.receive({
+        type: "workers.list",
+        workers: [{ ...row("thinking"), plan }],
+        plans: [{ conversationId: 1, ...plan }],
+      });
+      expect(made.client.getState().workers[0]?.plan).toEqual(plan);
+      expect(made.client.getState().plans.get(1)).toEqual(plan);
+      made.transport.receive({ type: "workers.list", workers: [row("thinking")] });
+      expect(made.client.getState().plans.size).toBe(0);
+      expect(made.client.getState().workers).toHaveLength(1);
+      // An agent that no longer says it has plans: what was kept goes at once, and what still comes is left out.
+      const full = {
+        type: "workers.list",
+        workers: [{ ...row("thinking"), plan }],
+        plans: [{ conversationId: 1, ...plan }],
+      };
+      const none = () => {
+        const { plans, workers } = made.client.getState();
+        expect(plans.size).toBe(0);
+        expect(workers).toEqual([row("thinking")]);
+      };
+      made.transport.receive(full);
+      expect(made.client.getState().plans.size).toBe(1);
+      made.transport.receive(snapshot([...CONTROL, "workers"]));
+      none();
+      made.transport.receive(full);
+      none();
+    });
+
     it("reads an activity a newer agent added as plain work", () => {
       expect(working("dreaming").client.getState().workers[0]?.activity).toEqual({
         kind: "thinking",

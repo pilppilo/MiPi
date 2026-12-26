@@ -5,10 +5,14 @@
  *
  * Only a parent's own open work counts (`openAssignments`): a bot busy with a reminder or the owner isn't in the list,
  * and nobody else's text is.
+ *
+ * A bot's plan goes on its row, and the plans of the chats open in a tab go beside the list (MIPI-174), from the
+ * extensions that keep one (`conversation-summaries.ts`).
  */
 import { waitsForApproval } from "./approvals.ts";
 import { isArchived } from "./archive.ts";
-import { workParent } from "./bot-messages.ts";
+import { activeAssignmentsFrom, workParent } from "./bot-messages.ts";
+import { ConversationSummaries } from "./conversation-summaries.ts";
 import { Bots } from "./conversations.ts";
 import {
   type CommitPublication,
@@ -16,14 +20,18 @@ import {
   InboxDoc,
   LiveDoc,
   type Tx,
+  UserEntry,
 } from "./pi/durable.ts";
+import { ResetEntry } from "./pi/shared.ts";
 import { Proactive } from "./proactive.ts";
 import { openAssignments, WorkerControlDoc } from "./worker-control.ts";
 import { WorkerEpochs } from "./worker-epochs.ts";
 import { snippet } from "../lib/fence.ts";
 import {
   isPauseCall,
+  type ConversationPlan,
   MAX_WORKER_TASK_CHARACTERS,
+  type PlanSummary,
   type WorkerActivity,
   type WorkerSummary,
 } from "../protocol.ts";
@@ -47,8 +55,24 @@ async function runningActivity(tx: Tx, worker: ConversationId): Promise<WorkerAc
   return { kind: "tools", names: [...new Set(names)] };
 }
 
+/** The worker's plan, when it is for work this parent sent: another parent's is never on this one's row. */
+async function planFor(
+  tx: Tx,
+  worker: ConversationId,
+  parent: number,
+  summaries: ConversationSummaries,
+): Promise<{ readonly plan?: PlanSummary }> {
+  const summary = await summaries.read(tx, worker);
+  if (summary?.assignmentIds === undefined) return {};
+  const own = await activeAssignmentsFrom(tx, worker, parent);
+  return summary.assignmentIds.some((id) => own.includes(id)) ? { plan: summary.plan } : {};
+}
+
 /** Every parent's open work on every bot, by bot. */
-export async function readWorkers(tx: Tx): Promise<readonly WorkerSummary[]> {
+export async function readWorkers(
+  tx: Tx,
+  summaries: ConversationSummaries = new ConversationSummaries(),
+): Promise<readonly WorkerSummary[]> {
   const { pending } = await tx.doc(Proactive);
   const { records } = await tx.doc(WorkerControlDoc);
   const pairs = new Map<string, { worker: ConversationId; parent: number }>();
@@ -96,12 +120,42 @@ export async function readWorkers(tx: Tx): Promise<readonly WorkerSummary[]> {
       task: line(shown.text),
       more: open.length - 1,
       activity: running === undefined ? { kind: "queued" } : await runningActivity(tx, worker),
+      ...(running === undefined ? {} : await planFor(tx, worker, parent, summaries)),
     });
   }
   return workers.sort(
     (left, right) => left.conversationId - right.conversationId || left.parentId - right.parentId,
   );
 }
+
+/** The bots' work and the open chats' plans, as one `workers.list` frame carries them. */
+export interface WorkState {
+  readonly workers: readonly WorkerSummary[];
+  readonly plans: readonly ConversationPlan[];
+}
+
+/** `open`: the conversations a tab shows. */
+export async function readWork(
+  tx: Tx,
+  summaries: ConversationSummaries,
+  open: ReadonlySet<number>,
+): Promise<WorkState> {
+  const plans: ConversationPlan[] = [];
+  for (const conversationId of [...open].sort((a, b) => a - b)) {
+    const summary = await summaries.read(tx, conversationId as ConversationId);
+    if (summary !== undefined) plans.push({ conversationId, ...summary.plan });
+  }
+  return { workers: await readWorkers(tx, summaries), plans };
+}
+
+/** The frame for a state. No `plans` when there are none, as an older agent sends it. */
+export const workFrame = ({ workers, plans }: WorkState) => ({
+  type: "workers.list" as const,
+  workers,
+  ...(plans.length === 0 ? {} : { plans }),
+});
+
+const NO_WORK: WorkState = { workers: [], plans: [] };
 
 type Live = {
   readonly run?: { readonly inputs: readonly number[] };
@@ -119,18 +173,28 @@ const liveKey = (live: Live | undefined): string =>
     ]),
   ]);
 
+/** What of a live run an open chat's plan goes by: which inputs it answers. */
+const runKey = (live: Live | undefined): string => JSON.stringify(live?.run?.inputs ?? null);
+
 const LIST_KINDS: ReadonlySet<string> = new Set(
   // `Bots` for an archive: the bot leaves the list in that commit, not once its run has ended.
   [Proactive, WorkerControlDoc, WorkerEpochs, Bots].map(({ definition }) => definition.kind),
 );
 
 export interface WorkerWatchOptions {
-  readonly read: () => Promise<readonly WorkerSummary[]>;
+  readonly read: () => Promise<WorkState>;
   /** Whether anyone is looking: without, nothing is read, and `refresh` brings the list up to date for the next one. */
   readonly watched: () => boolean;
-  readonly onList: (workers: readonly WorkerSummary[]) => void;
+  readonly onList: (work: WorkState) => void;
   readonly report: (error: unknown) => void;
+  /** The documents the extensions' summaries are read from. Empty: no plans, and no open chat is looked at. */
+  readonly summaryKinds?: ReadonlySet<string>;
+  /** The conversations open in a tab, whose own plan is sent. */
+  readonly open?: () => ReadonlySet<number>;
 }
+
+const NONE: ReadonlySet<string> = new Set();
+const NO_CHATS: ReadonlySet<number> = new Set();
 
 /**
  * Keeps the list for the doors that show it. A commit that may change it has it read again, one read at a time, and it
@@ -138,9 +202,10 @@ export interface WorkerWatchOptions {
  */
 export class WorkerWatch {
   readonly #options: WorkerWatchOptions;
-  readonly #lives = new Map<number, string>();
-  #list: readonly WorkerSummary[] = [];
-  #sent = "[]";
+  /** Each run as last seen, both ways, so which one is compared never makes an unchanged run look changed. */
+  readonly #lives = new Map<number, { readonly run: string; readonly full: string }>();
+  #work = NO_WORK;
+  #sent = JSON.stringify(NO_WORK);
   #dirty = false;
   #reading: Promise<void> | undefined;
 
@@ -156,30 +221,53 @@ export class WorkerWatch {
       return undefined;
     }
     // Every change is looked at, not only up to the first that matters: each brings `#lives` up to date.
-    const matters = publication.changes.filter((change) => this.#matters(change));
+    const open = this.#open();
+    const matters = publication.changes.filter((change) => this.#matters(change, open));
     return matters.length === 0 ? undefined : this.#read();
   }
 
   /** The list as it is now, for a socket that just connected. */
-  async refresh(): Promise<readonly WorkerSummary[]> {
+  async refresh(): Promise<WorkState> {
     await this.#read();
-    return this.#list;
+    return this.#work;
   }
 
-  #matters(change: CommitPublication["changes"][number]): boolean {
+  /** A tab opened another chat: its plan is read, and sent if there is one. Returns the read, if any is needed. */
+  opened(): Promise<void> | undefined {
+    return this.#kinds.size === 0 ? undefined : this.#read();
+  }
+
+  get #kinds(): ReadonlySet<string> {
+    return this.#options.summaryKinds ?? NONE;
+  }
+
+  #open(): ReadonlySet<number> {
+    return this.#kinds.size === 0 ? NO_CHATS : (this.#options.open?.() ?? NO_CHATS);
+  }
+
+  #matters(change: CommitPublication["changes"][number], open: ReadonlySet<number>): boolean {
+    // The owner's next message, or a reset, may put an open chat's finished plan away.
+    if (change.type === "entry") {
+      const entry = change.value;
+      return open.has(entry.conversationId) && (UserEntry.is(entry) || ResetEntry.is(entry));
+    }
     if (change.type !== "document") return false;
     if (change.record !== undefined && LIST_KINDS.has(change.record.kind)) return true;
     const { conversationId } = change;
     if (conversationId === undefined || change.record === undefined) return false;
     // While a read is under way, any bot may be about to join the list.
-    const listed = this.#list.some((worker) => worker.conversationId === conversationId);
-    if (!listed && this.#reading === undefined) return false;
-    if (change.record.kind === InboxDoc.definition.kind) return true;
+    const listed =
+      this.#reading !== undefined ||
+      this.#work.workers.some((worker) => worker.conversationId === conversationId);
+    if (!listed && !open.has(conversationId)) return false;
+    if (this.#kinds.has(change.record.kind)) return true;
+    if (change.record.kind === InboxDoc.definition.kind) return listed;
     if (change.record.kind !== LiveDoc.definition.kind) return false;
-    const key = liveKey(change.kind === "change" ? (change.value as unknown as Live) : undefined);
-    if (this.#lives.get(conversationId) === key) return false;
-    this.#lives.set(conversationId, key);
-    return true;
+    const live = change.kind === "change" ? (change.value as unknown as Live) : undefined;
+    const before = this.#lives.get(conversationId);
+    const now = { run: runKey(live), full: liveKey(live) };
+    this.#lives.set(conversationId, now);
+    return listed ? before?.full !== now.full : before?.run !== now.run;
   }
 
   #read(): Promise<void> {
@@ -192,17 +280,20 @@ export class WorkerWatch {
     while (this.#dirty) {
       this.#dirty = false;
       try {
-        this.#list = await this.#options.read();
+        this.#work = await this.#options.read();
       } catch (error) {
         this.#options.report(error);
         break;
       }
-      const shown = new Set(this.#list.map(({ conversationId }) => conversationId));
+      const shown = new Set([
+        ...this.#work.workers.map(({ conversationId }) => conversationId),
+        ...this.#open(),
+      ]);
       for (const id of this.#lives.keys()) if (!shown.has(id)) this.#lives.delete(id);
-      const next = JSON.stringify(this.#list);
+      const next = JSON.stringify(this.#work);
       if (next === this.#sent) continue;
       this.#sent = next;
-      this.#options.onList(this.#list);
+      this.#options.onList(this.#work);
     }
     // In step with the last look at `#dirty`, so a commit from here on starts a read of its own.
     this.#reading = undefined;

@@ -38,6 +38,8 @@ import {
   type DailyCapsChange,
   type UsageReadout,
   type BotPersonality,
+  type ConversationPlan,
+  type PlanSummary,
   type WorkerSummary,
 } from "../../protocol.ts";
 import { CommandOutbox, type RetriableCommand } from "./command-outbox.ts";
@@ -180,6 +182,12 @@ type PendingPage = {
 const terminalProtocolClose = (code: number): boolean => code === 1002 || code === 1009;
 
 const NO_WORKERS: readonly WorkerSummary[] = [];
+const NO_PLANS: ReadonlyMap<number, PlanSummary> = new Map();
+
+const withoutPlan = (worker: WorkerSummary): WorkerSummary => {
+  const { plan: _, ...rest } = worker;
+  return rest;
+};
 
 const CONNECTION_FAILED = "The session connection failed.";
 
@@ -198,6 +206,8 @@ export interface SessionClientState {
   readonly approvals: readonly ApprovalSummary[];
   /** The work bots are doing for one another (MIPI-157 PR 4), of every parent. */
   readonly workers: readonly WorkerSummary[];
+  /** The plans of the chats open in any of the owner's tabs, by conversation (MIPI-174). */
+  readonly plans: ReadonlyMap<number, PlanSummary>;
   /** One unsent text per conversation (`drafts.ts`). */
   readonly drafts: Drafts;
   readonly pictures: ReadonlyMap<number, readonly Attachment[]>;
@@ -245,6 +255,7 @@ export class SessionClient {
     diag: initialDiagState,
     approvals: NO_APPROVALS,
     workers: NO_WORKERS,
+    plans: NO_PLANS,
     drafts: NO_DRAFTS,
     pictures: new Map(),
     sending: [],
@@ -515,9 +526,22 @@ export class SessionClient {
     }
   }
 
-  #setWorkers(workers: readonly WorkerSummary[]): void {
-    const next = workers.length === 0 ? NO_WORKERS : workers;
-    if (next !== this.#state.workers) this.#update({ ...this.#state, workers: next });
+  #setWorkers(workers: readonly WorkerSummary[], sent: readonly ConversationPlan[] = []): void {
+    // Without `plans`, a plan that comes anyway is left out wherever it is: on a row as beside the list.
+    const planned = this.#capabilities.has("plans");
+    const next =
+      workers.length === 0
+        ? NO_WORKERS
+        : planned || workers.every(({ plan }) => plan === undefined)
+          ? workers
+          : workers.map(withoutPlan);
+    const plans =
+      !planned || sent.length === 0
+        ? NO_PLANS
+        : new Map(sent.map(({ conversationId, ...plan }) => [conversationId, plan]));
+    if (next !== this.#state.workers || plans !== this.#state.plans) {
+      this.#update({ ...this.#state, workers: next, plans });
+    }
   }
 
   /** No usage read is in flight or waiting any more; the last readout and error stay. */
@@ -620,7 +644,9 @@ export class SessionClient {
       return;
     }
     if (parsed.type === "workers.list") {
-      if (this.#capabilities.has("workers")) this.#setWorkers(parsed.workers);
+      if (this.#capabilities.has("workers")) {
+        this.#setWorkers(parsed.workers, parsed.plans);
+      }
       return;
     }
     if (parsed.type === "command.result" && this.#mutations.has(parsed.requestId)) {
@@ -739,6 +765,7 @@ export class SessionClient {
       for (const pending of this.#pendingImages.values()) pending.lookup = undefined;
       if (!this.#capabilities.has("approvals")) this.#resetApprovals(APPROVALS_UNAVAILABLE);
       if (!this.#capabilities.has("workers")) this.#setWorkers(NO_WORKERS);
+      else if (!this.#capabilities.has("plans")) this.#setWorkers(this.#state.workers);
       if (!this.#capabilities.has("usage")) {
         this.#cancelUsage();
         if (this.#state.usage !== undefined || this.#state.usageError !== undefined) {

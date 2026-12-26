@@ -45,6 +45,7 @@ import {
   type DoorRegistration,
   type GatewayLookup,
 } from "./connectors.ts";
+import { ConversationSummaries } from "./conversation-summaries.ts";
 import { createProviders, type Providers } from "./providers.ts";
 import { providerLimitsExtension } from "./limits.ts";
 import { botTools } from "./bot-tools.ts";
@@ -306,6 +307,12 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     browsers,
     toolImages,
     config.gateway,
+    new ConversationSummaries(
+      extensions.active.flatMap(({ conversationSummary }) =>
+        conversationSummary === undefined ? [] : [conversationSummary],
+      ),
+      addressSources.owner,
+    ),
   );
   bindConnectors(core[0]!, connectors);
   // A replaced extension isn't running, so its providers aren't registered (as with wake sources).

@@ -525,7 +525,7 @@ describe("a tool call the owner stops on a bot that works for another (MIPI-157 
     return { ...agent, worker };
   };
   const activity = async (harness: Harness) =>
-    (await harness.commit(readWorkers, ctx)).map((row) => row.activity);
+    (await harness.commit((tx) => readWorkers(tx), ctx)).map((row) => row.activity);
 
   it.each([
     ["acts", true],

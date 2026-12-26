@@ -6,6 +6,7 @@ import type { MipiExtension } from "../agent/extensions.ts";
 import { browserExtension } from "./builtin/browser/index.ts";
 import { historySearchExtension } from "./builtin/history-search/index.ts";
 import { memoryExtension } from "./builtin/memory/index.ts";
+import { plansExtension } from "./builtin/plans/index.ts";
 import { remindersExtension } from "./builtin/reminders/index.ts";
 import { vaultExtension } from "./builtin/vault/index.ts";
 import { webFetchExtension } from "./builtin/web-fetch/index.ts";
@@ -17,4 +18,5 @@ export const BUILT_IN_EXTENSIONS: readonly MipiExtension[] = [
   webFetchExtension,
   vaultExtension,
   browserExtension,
+  plansExtension,
 ];

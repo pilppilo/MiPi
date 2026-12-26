@@ -352,6 +352,7 @@ describe("tool profiles", () => {
         "remember",
         "schedule",
         "search_history",
+        "update_plan",
         "web_fetch",
         "web_search",
       ]);
@@ -502,6 +503,7 @@ describe("profile tools at startup", () => {
         "remember",
         "schedule",
         "search_history",
+        "update_plan",
         "web_fetch",
         "web_search",
       ]);
