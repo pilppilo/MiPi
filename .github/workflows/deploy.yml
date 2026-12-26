@@ -27,7 +27,8 @@ jobs:
   deploy:
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Room for a slow image upload (below), which took over 13 minutes on 2026-12-26.
+    timeout-minutes: 45
     # Each lane's secrets live in its GitHub Environment (repository secrets are the fallback). Auto-deploys from main
     # have no inputs, hence the default.
     environment: ${{ inputs.target || 'staging' }}
@@ -176,6 +177,25 @@ jobs:
         run: |
           if [ "$TARGET" = staging ]; then export CLOUDFLARE_ENV=staging; fi
           pnpm build
+
+      # Stopgap until MIPI-232: `wrangler deploy` would build the cloud browser image and upload a new copy on every
+      # merge, and a slow upload blocks the deploy. While the image's files are the ones the stored copy was built from,
+      # deploy that copy (tag wrangler-my4sgdlu: keep it). Once they change, the image is built and uploaded as before.
+      - name: Reuse the stored browser image
+        if: env.TARGET == 'staging'
+        env:
+          IMAGE_FILES: 31652cbc0c834875a0d07eccff12086a9c2a1dc7
+          IMAGE: mipi-staging-mipisandbox-browser@sha256:6c64597a07321dd066921a434d4d2eb5a584d2a04cba46240c4c9b0c9108289a
+        run: |
+          if [ "$(git rev-parse HEAD:src/extensions/optional/cloudflare-sandbox/image)" != "$IMAGE_FILES" ]; then
+            echo "::notice::The browser image's files changed: this deploy builds and uploads it"
+            exit 0
+          fi
+          config="dist/mipi/wrangler.json"
+          jq --arg image "registry.cloudflare.com/$CLOUDFLARE_ACCOUNT_ID/$IMAGE" \
+            '.containers[0].images.browser = {image: $image}' "$config" > "$RUNNER_TEMP/wrangler.json"
+          mv "$RUNNER_TEMP/wrangler.json" "$config"
+          echo "Deploying the stored browser image: no build, no upload"
 
       - name: Deploy with secrets
         env:
