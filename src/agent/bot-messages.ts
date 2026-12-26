@@ -84,16 +84,36 @@ export const BotReplies = defineDoc<{ pending: BotReply[] }>({
   checkpointWhen: () => true,
 });
 
-/** All assignments being answered by the current run. Queued work does not count until it joins. */
+/**
+ * All assignments being answered by the current run, whoever sent them: for a bot asking about its own work. Queued work
+ * does not count until it joins. What one parent may see or steer is `activeAssignmentsFrom`.
+ */
 export async function activeAssignmentIds(
   tx: Tx,
   conversationId: ConversationId,
+): Promise<string[]> {
+  return activeAssignments(tx, conversationId, () => true);
+}
+
+/** `parent`'s assignments being answered by the worker's current run: never another parent's (MIPI-177). */
+export async function activeAssignmentsFrom(
+  tx: Tx,
+  worker: ConversationId,
+  parent: number,
+): Promise<string[]> {
+  return activeAssignments(tx, worker, (requestId) => workParent(requestId) === parent);
+}
+
+async function activeAssignments(
+  tx: Tx,
+  conversationId: ConversationId,
+  counts: (requestId: string) => boolean,
 ): Promise<string[]> {
   const inputs = new Set<number>((await tx.doc(LiveDoc, conversationId)).run?.inputs ?? []);
   const active = new Set<string>();
   for (const input of (await tx.doc(Proactive)).pending) {
     if (input.conversationId !== conversationId || !inputs.has(input.submissionId)) continue;
-    if (typeof input.assignmentId !== "string") continue;
+    if (typeof input.assignmentId !== "string" || !counts(input.reminderId)) continue;
     // Stopped or redirected, its run not aborted yet: a steer into it now would outlive the Stop (MIPI-157).
     const superseded = await isSuperseded(tx, {
       worker: conversationId,
@@ -218,10 +238,12 @@ export async function admitBotInput(
   if (steering) {
     const targetAssignment = input.expectedAssignmentId?.trim() || undefined;
     if (targetAssignment === undefined) throw new AssignmentChanged();
-    // Pi Durable rejects an idle admission below. If busy, the target must be among the live inputs.
+    // Pi Durable rejects an idle admission below. If busy, the target must be among the sender's own live inputs.
+    const steeredBy = workParent(requestId);
+    if (steeredBy === undefined) throw new AssignmentChanged();
     if (
       (await tx.doc(LiveDoc, conversation.id)).run !== undefined &&
-      !(await activeAssignmentIds(tx, conversation.id)).includes(targetAssignment)
+      !(await activeAssignmentsFrom(tx, conversation.id, steeredBy)).includes(targetAssignment)
     ) {
       throw new AssignmentChanged();
     }

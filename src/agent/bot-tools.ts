@@ -3,7 +3,7 @@ import { waitsForApproval } from "./approvals.ts";
 import { archiveBot, archivedWith, isArchived } from "./archive.ts";
 import { BOT_HOP_LIMIT, BOT_REPLY_KIND, maxBotHop } from "./bot-hops.ts";
 import {
-  activeAssignmentIds,
+  activeAssignmentsFrom,
   admitBotInput,
   AssignmentChanged,
   inheritedBotReply,
@@ -439,7 +439,7 @@ async function staleTarget(
   switch (mode) {
     case "steer":
       return assignmentId === undefined ||
-        !(await activeAssignmentIds(tx, target)).includes(assignmentId)
+        !(await activeAssignmentsFrom(tx, target, api.conversationId)).includes(assignmentId)
         ? result(staleAssignment)
         : undefined;
     case "redirect": {

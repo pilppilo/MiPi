@@ -29,6 +29,11 @@
  * The owner's own Stop uses the same control (PR 4, `beginOwnerStop`), begun by `RunControl` in the commit that also
  * takes their unread messages back. Nobody asked the parent, so once the run is aborted the parent's chat gets a note of
  * what the owner stopped: it was promised an answer that won't come.
+ *
+ * A worker may answer several parents in one run (MIPI-177). An abort ends all of it, so a parent whose work ended with
+ * another's Stop or Redirect gets a note too (`SharedWork`), and that work isn't started again: part of it may be done.
+ * Every control of the worker that is still to abort ends its part before any of them starts what waits, so that none
+ * reads the next run's tools as its own.
  */
 import { admitChecked } from "./admission.ts";
 import { isArchived } from "./archive.ts";
@@ -76,8 +81,8 @@ import { QUEUE_RESUMED_KIND, WORK_CANCELLED_KIND } from "../protocol.ts";
 /** Finished controls kept for a retried call: how many, and for how long. Unfinished ones are always kept. */
 const MAX_FINISHED = 16;
 const FINISHED_TTL_MS = 10 * 60_000;
-/** How much of each task the owner stopped is kept for the parent's note. */
-const OWNER_STOPPED_TEXT = 200;
+/** How much of each stopped task is kept for a parent's note. */
+const STOPPED_TEXT = 200;
 /** The replacement a Redirect admits once the worker's run is aborted: everything `admitBotInput` needs but its ids. */
 export type WorkerReplacement = {
   assignmentId: string;
@@ -101,6 +106,12 @@ export function replacementOf(
 ): WorkerReplacement {
   return { assignmentId, input: JSON.parse(JSON.stringify(input)) as WorkerReplacement["input"] };
 }
+
+/** What another parent had in a run that a parent's own Stop or Redirect ended (MIPI-177). */
+export type SharedWork = {
+  readonly parent: number;
+  readonly work: { submission: number; id: string; text: string }[];
+};
 
 export type WorkerSkip = "archived" | "superseded" | "refused";
 
@@ -139,6 +150,11 @@ export type WorkerControlRecord = {
   readonly uncertain?: string[];
   /** The owner's own Stop (PR 4): the work it cancelled, as the parent worded it, for the note the parent gets. */
   readonly ownerStopped?: { id: string; text: string }[];
+  /**
+   * A parent's own Stop or Redirect: the other parents' work in the run, read in the commit just before the abort. Each
+   * of them is told once the run has ended. Optional: older builds wrote none.
+   */
+  readonly shared?: SharedWork[];
   readonly replacement?: WorkerReplacement;
   /** The replacement's submission, once admitted. */
   readonly submission?: number;
@@ -573,7 +589,7 @@ async function prepareControl(
       ? {}
       : {
           ownerStopped: [...work.assignments.values()].flatMap(({ id, text }) =>
-            ids.has(id) ? [{ id, text: snippet(text, OWNER_STOPPED_TEXT) }] : [],
+            ids.has(id) ? [{ id, text: snippet(text, STOPPED_TEXT) }] : [],
           ),
         }),
     ...(request.replacement === undefined ? {} : { replacement: request.replacement }),
@@ -608,6 +624,7 @@ export type OwnerStop = {
 /**
  * Step 1 of the owner's own Stop on a worker (PR 4), in `RunControl`'s commit. With `parent` (Stop in the parent's
  * chat): everything that parent has open there. When its work only waits behind someone else's run, that run goes on.
+ * When the run is on its work, all of the run ends, so what it was doing for any other parent is stopped too (MIPI-177).
  * Without (Stop in the worker's own chat): what the run is answering, for whichever parent. The rest goes on after it.
  *
  * A parent's own Stop or Redirect may have been stored and not have aborted the run yet. Its work counts as cancelled
@@ -620,16 +637,16 @@ export async function beginOwnerStop(
   now: number,
 ): Promise<OwnerStop> {
   const parents = new Set<number>(parent === undefined ? [] : [parent]);
-  if (parent === undefined) {
-    for (const id of (await tx.doc(LiveDoc, worker)).run?.inputs ?? []) {
-      const sender = workParent((await tx.submission(id))?.requestId);
-      if (sender !== undefined) parents.add(sender);
-    }
+  for (const id of (await tx.doc(LiveDoc, worker)).run?.inputs ?? []) {
+    const sender = workParent((await tx.submission(id))?.requestId);
+    if (sender !== undefined) parents.add(sender);
   }
   const controls: string[] = [];
   const taken: TakenInput[] = [];
   let aborts = false;
   for (const sender of parents) {
+    // The one named comes first: the run goes on for the others unless it is on that one's work.
+    if (parent !== undefined && sender !== parent && !aborts) break;
     const began = await prepareControl(
       tx,
       {
@@ -637,7 +654,7 @@ export async function beginOwnerStop(
         kind: "stop",
         parent: sender,
         worker,
-        owner: parent === undefined ? "running" : "open",
+        owner: sender === parent ? "open" : "running",
       },
       now,
     );
@@ -647,17 +664,17 @@ export async function beginOwnerStop(
     aborts ||= began.record.aborts.length > 0;
   }
   const halted = aborts;
-  if (parent === undefined) {
-    const live = new Set<number>((await tx.doc(LiveDoc, worker)).run?.inputs ?? []);
-    for (const { requestId: known, phase, worker: on, aborts: ends } of (
-      await tx.doc(WorkerControlDoc)
-    ).records) {
-      if (phase !== "stopping" || on !== worker || controls.includes(known)) continue;
-      if (!ends.some((id) => live.has(id))) continue;
-      // After the owner's own, whose note names everything the run was on.
-      controls.push(known);
-      aborts = true;
-    }
+  const live = new Set<number>((await tx.doc(LiveDoc, worker)).run?.inputs ?? []);
+  for (const { requestId: known, phase, worker: on, parent: by, aborts: ends } of (
+    await tx.doc(WorkerControlDoc)
+  ).records) {
+    if (phase !== "stopping" || on !== worker || controls.includes(known)) continue;
+    // From a parent's chat only that parent's: another's is none of this Stop's.
+    if (parent !== undefined && by !== parent) continue;
+    if (!ends.some((id) => live.has(id))) continue;
+    // After the owner's own, whose note names everything the run was on.
+    controls.push(known);
+    aborts = true;
   }
   return { controls, aborts, halted, taken };
 }
@@ -715,48 +732,15 @@ export async function driveWorkerControl(
 ): Promise<WorkerControlRecord | undefined> {
   const now = options.now ?? Date.now;
   // Read again in turn: another driver may have finished it meanwhile.
-  let record = await host.commit((tx) => findRecord(tx, requestId), context);
+  const record = await host.commit((tx) => findRecord(tx, requestId), context);
   if (record === undefined || record.phase === "done") return record;
   const worker = await host.conversation(record.worker as ConversationId, context);
-  if (record.phase === "stopping") {
-    const begun = record;
-    const aborts = new Set(begun.aborts);
-    if (worker !== undefined && aborts.size > 0) {
-      const holds = await host.commit(async (tx) => {
-        const inputs = (await tx.doc(LiveDoc, worker.id)).run?.inputs ?? [];
-        if (!inputs.some((id) => aborts.has(id))) return false;
-        await noteCancelled(tx, worker, begun, now());
-        const kept = await keepQueuedInputs(tx, worker.id);
-        await updateRecord(tx, requestId, (stored) => ({
-          ...stored,
-          kept: [...(stored.kept ?? []), ...kept],
-        }));
-        return true;
-      }, context);
-      if (holds) await abortConversation(worker, context);
-    }
-    const next = record.replacement === undefined ? "restarting" : "admitting";
-    const parent =
-      record.ownerStopped === undefined
-        ? undefined
-        : await host.conversation(record.parent as ConversationId, context);
-    record = await host.commit(async (tx) => {
-      const stored = await findRecord(tx, requestId);
-      const uncertain =
-        worker === undefined || stored?.abortedAfter === undefined
-          ? []
-          : await outcomeUnknownSince(
-              tx,
-              worker.id,
-              stored.abortedAfter,
-              await ownAnswer(tx, stored.aborts),
-            );
-      if (parent !== undefined && stored !== undefined) {
-        await tellParent(tx, parent, stored, uncertain, now());
-      }
-      if (worker !== undefined) await releaseQueuedInputs(tx, worker.id, stored?.kept ?? []);
-      return setPhase(tx, requestId, next, uncertain.length === 0 ? {} : { uncertain });
-    }, context);
+  // This one first: the owner's Stop names in its note everything the run was on. Then every other control of the
+  // worker still to abort (another parent's, or the same Stop's for one), before anything starts (MIPI-177). Each of
+  // those is finished by its own driver, or by the next start.
+  if (record.phase === "stopping") await endRun(host, record, worker, context, now);
+  for (const other of await host.commit((tx) => stoppingOn(tx, record.worker), context)) {
+    await endRun(host, other, worker, context, now);
   }
   await options.arm?.();
   const finish = async (tx: Tx) => {
@@ -820,6 +804,175 @@ export async function driveWorkerControl(
   });
 }
 
+/** The worker's controls whose abort is still to land, oldest first. */
+async function stoppingOn(tx: Tx, worker: number): Promise<WorkerControlRecord[]> {
+  return (await tx.doc(WorkerControlDoc)).records
+    .filter((record) => record.phase === "stopping" && record.worker === worker)
+    .map(copy);
+}
+
+/**
+ * Step 2 of one control: aborts the run while it still holds the work meant, reads which tools that cut off, and tells
+ * whoever else has to know. It starts nothing. Safe to repeat until the commit that moves the record on.
+ */
+async function endRun(
+  host: WorkerControlHost,
+  begun: WorkerControlRecord,
+  worker: WorkerHandle | undefined,
+  context: Context,
+  now: () => number,
+): Promise<void> {
+  const { requestId } = begun;
+  const aborts = new Set(begun.aborts);
+  if (worker !== undefined && aborts.size > 0) {
+    const holds = await host.commit(async (tx) => {
+      const inputs = (await tx.doc(LiveDoc, worker.id)).run?.inputs ?? [];
+      if (!inputs.some((id) => aborts.has(id))) return false;
+      // The owner's Stop has a control for each parent in the run, which tells it (`beginOwnerStop`).
+      const shared =
+        begun.ownerStopped === undefined ? await sharedWork(tx, worker.id, begun.parent) : [];
+      await noteCancelled(tx, worker, begun, now());
+      const kept = await keepQueuedInputs(tx, worker.id);
+      await updateRecord(tx, requestId, (stored) => ({
+        ...stored,
+        kept: [...new Set([...(stored.kept ?? []), ...kept])],
+        ...(shared.length === 0 ? {} : { shared }),
+      }));
+      return true;
+    }, context);
+    if (holds) await abortConversation(worker, context);
+  }
+  const stopped = await host.commit((tx) => findRecord(tx, requestId), context);
+  const parents = new Map<number, WorkerHandle>();
+  for (const id of [
+    ...(begun.ownerStopped === undefined ? [] : [begun.parent]),
+    ...(stopped?.shared ?? []).map(({ parent }) => parent),
+  ]) {
+    const parent = await host.conversation(id as ConversationId, context);
+    if (parent !== undefined) parents.set(id, parent);
+  }
+  const after = async (tx: Tx) => {
+    const stored = await findRecord(tx, requestId);
+    if (stored === undefined || worker === undefined) return { stored, uncertain: [], ended: [] };
+    const uncertain =
+      stored.abortedAfter === undefined
+        ? []
+        : await outcomeUnknownSince(
+            tx,
+            worker.id,
+            stored.abortedAfter,
+            await ownAnswer(tx, stored.aborts),
+          );
+    return { stored, uncertain, ended: await endedWith(tx, worker.id, stored) };
+  };
+  // A commit for each parent, since it takes one admission. A restart in between writes no note twice: its request id.
+  for (const [id, parent] of parents) {
+    await host.commit(async (tx) => {
+      const { stored, uncertain, ended } = await after(tx);
+      if (stored === undefined) return;
+      const shared = ended.find((entry) => entry.parent === id);
+      if (stored.ownerStopped !== undefined && id === stored.parent) {
+        await tellParent(
+          tx,
+          parent,
+          requestId,
+          await ownerStoppedLines(tx, stored, uncertain),
+          now(),
+        );
+      } else if (shared !== undefined) {
+        await tellParent(
+          tx,
+          parent,
+          requestId,
+          await sharedEndedLines(tx, stored, shared, uncertain),
+          now(),
+        );
+      }
+    }, context);
+  }
+  await host.commit(async (tx) => {
+    const { stored, uncertain, ended } = await after(tx);
+    if (stored === undefined) return;
+    if (worker !== undefined) await releaseQueuedInputs(tx, worker.id, stored.kept ?? []);
+    await setPhase(
+      tx,
+      requestId,
+      stored.replacement === undefined ? "restarting" : "admitting",
+      uncertain.length === 0 ? {} : { uncertain },
+    );
+    if (worker === undefined) return;
+    settleWithdrawn(
+      tx,
+      await takeQueuedInputs(tx, worker.id, (id) => ended.some(({ steers }) => steers.has(id))),
+    );
+  }, context);
+}
+
+/** The work other parents have in the worker's live run, but for what they cancelled themselves. */
+async function sharedWork(tx: Tx, worker: ConversationId, parent: number): Promise<SharedWork[]> {
+  const live = new Set<number>((await tx.doc(LiveDoc, worker)).run?.inputs ?? []);
+  const shared = new Map<number, SharedWork>();
+  for (const input of (await tx.doc(Proactive)).pending) {
+    if (input.conversationId !== worker || !live.has(input.submissionId)) continue;
+    const other = workParent(input.reminderId);
+    if (other === undefined || other === parent) continue;
+    if (await isSuperseded(tx, { worker, parent: other, epoch: input.assignmentEpoch })) continue;
+    const entry = shared.get(other) ?? { parent: other, work: [] };
+    entry.work.push({
+      submission: input.submissionId,
+      id: input.assignmentId ?? `message-${input.submissionId}`,
+      text: snippet(input.instruction, STOPPED_TEXT),
+    });
+    shared.set(other, entry);
+  }
+  return [...shared.values()];
+}
+
+/**
+ * Of the other parents' work in the run, what really ended with it: not what the run answered just before the abort, nor
+ * what its parent has stopped or redirected itself since, whose tool says so.
+ */
+async function endedWith(
+  tx: Tx,
+  worker: ConversationId,
+  { shared }: WorkerControlRecord,
+): Promise<(SharedWork & { readonly steers: ReadonlySet<number> })[]> {
+  if (shared === undefined) return [];
+  const { records } = await tx.doc(WorkerControlDoc);
+  const { pending } = await tx.doc(Proactive);
+  const result = [];
+  for (const { parent, work } of shared) {
+    const ended = [];
+    for (const item of work) {
+      const settled = await tx.submission(item.submission as SubmissionId);
+      // One that failed by itself is told of its failure instead (`reconcileAnswers`).
+      if (settled?.status !== "unanswered" || settled.reason !== "aborted") continue;
+      const own = records.some(
+        (record) =>
+          record.worker === worker &&
+          record.parent === parent &&
+          record.aborts.includes(item.submission),
+      );
+      if (!own) ended.push({ ...item });
+    }
+    if (ended.length === 0) continue;
+    const ids = new Set(ended.map(({ id }) => id));
+    // A correction of that work still in the queue would run by itself, as if it were new work.
+    const steers = new Set(
+      pending
+        .filter(
+          (input) =>
+            input.conversationId === worker &&
+            workParent(input.reminderId) === parent &&
+            ids.has(input.assignmentId ?? ""),
+        )
+        .map(({ submissionId }) => submissionId),
+    );
+    result.push({ parent, work: ended, steers });
+  }
+  return result;
+}
+
 /**
  * Why a Redirect's replacement never started, or undefined. Without its record (pruned before a late replay asked), the
  * submission says whether it did.
@@ -861,9 +1014,15 @@ async function noteCancelled(
   now: number,
 ): Promise<void> {
   const ends = new Set(aborts);
+  // Every parent's work in the run ends with it, also what its parent is cancelling itself, whose own control will find
+  // the run gone (MIPI-177): unnamed, the model would answer it next.
+  const live = new Set<number>((await tx.doc(LiveDoc, worker.id)).run?.inputs ?? []);
   // Every live input of a parent's, and a reminder's, is pending; without one, the note still says what happened.
   const listed = (await tx.doc(Proactive)).pending.filter(
-    (input) => input.conversationId === worker.id && ends.has(input.submissionId),
+    (input) =>
+      input.conversationId === worker.id &&
+      (ends.has(input.submissionId) ||
+        (live.has(input.submissionId) && workParent(input.reminderId) !== undefined)),
   );
   // Not `othersEnded`, which also counts another parent's work, listed here. A parent's own Stop never cancelled a
   // message of the owner's that shared the run: only the owner's does.
@@ -881,35 +1040,73 @@ async function noteCancelled(
   );
 }
 
+const workLines = (work: readonly { readonly id: string; readonly text: string }[]) =>
+  work.map(({ id, text }) => `- ${quoted(text, STOPPED_TEXT)} (assignment ${id})`);
+
+const uncertainLines = (uncertain: readonly string[]) =>
+  uncertain.length === 0
+    ? []
+    : [
+        `It was in the middle of using ${uncertain.join(", ")}: that may have gone through anyway, in full or in part. If it comes up, say so in plain words, and don't say it didn't happen.`,
+      ];
+
+const continuingLines = (continuing: readonly string[]) =>
+  continuing.length === 0 ? [] : [`Your other work there goes on: ${continuing.join(", ")}.`];
+
+const nameOf = async (tx: Tx, id: number, otherwise: string): Promise<string> =>
+  (await tx.doc(ConversationMeta, id as ConversationId)).name ?? otherwise;
+
+/** What a parent reads when the owner stopped work it handed the worker. */
+async function ownerStoppedLines(
+  tx: Tx,
+  record: WorkerControlRecord,
+  uncertain: readonly string[],
+): Promise<string[]> {
+  const name = await nameOf(tx, record.worker, "the bot");
+  return [
+    `The owner stopped work you handed ${name}, so its answer won't arrive. Don't wait for it, and don't hand it over again unless the owner asks. ${name} stays available.`,
+    ...workLines(record.ownerStopped ?? []),
+    ...uncertainLines(uncertain),
+    ...continuingLines(record.continuing ?? []),
+  ];
+}
+
+/** What a parent reads when its work ended with a run that another parent stopped. Nothing of the other's work. */
+async function sharedEndedLines(
+  tx: Tx,
+  record: WorkerControlRecord,
+  { parent, work }: SharedWork,
+  uncertain: readonly string[],
+): Promise<string[]> {
+  const name = await nameOf(tx, record.worker, "the bot");
+  const other = await nameOf(tx, record.parent, "another bot");
+  const did = record.kind === "redirect" ? "replaced" : "stopped";
+  // A correction of the ended work may still wait: it is withdrawn next, so that work isn't going on.
+  const continuing = (await openAssignments(tx, record.worker as ConversationId, parent)).filter(
+    ({ id }) => !work.some((item) => item.id === id),
+  );
+  return [
+    `Work you handed ${name} ended before it was finished, so its answer won't arrive. ${name} was doing it together with work from ${other}, and ${other} ${did} that. Don't wait for it. It wasn't started again, because part of it may be done already: check that before you hand it over again. ${name} stays available.`,
+    // An assignment before the corrections of it that the run had read.
+    ...workLines(work.filter(({ id }, at) => work.findIndex((item) => item.id === id) === at)),
+    ...uncertainLines(uncertain),
+    ...continuingLines(continuing.map(({ id }) => id)),
+  ];
+}
+
 /**
- * Tells the parent that the owner stopped work it handed the worker, in the commit that ends the abort: it was promised
- * an answer, and would go on waiting for it or answer for it. A write starts no turn in an idle chat, and one that is
- * working reads it at its next step. Once per control, by its request id.
+ * Tells a parent that work it handed the worker was stopped, once the run has ended: it was promised an answer, and
+ * would go on waiting for it or answer for it. A write starts no turn in an idle chat, and one that is working reads it
+ * at its next step. Once per control, by its request id.
  */
 async function tellParent(
   tx: Tx,
   parent: WorkerHandle,
-  record: WorkerControlRecord,
-  uncertain: readonly string[],
+  requestId: string,
+  lines: readonly string[],
   now: number,
 ): Promise<void> {
   if (await isArchived(tx, parent.id)) return;
-  const name = (await tx.doc(ConversationMeta, record.worker as ConversationId)).name ?? "the bot";
-  const continuing = record.continuing ?? [];
-  const lines = [
-    `The owner stopped work you handed ${name}, so its answer won't arrive. Don't wait for it, and don't hand it over again unless the owner asks. ${name} stays available.`,
-    ...(record.ownerStopped ?? []).map(
-      ({ id, text }) => `- ${quoted(text, 200)} (assignment ${id})`,
-    ),
-    ...(uncertain.length === 0
-      ? []
-      : [
-          `It was in the middle of using ${uncertain.join(", ")}: that may have gone through anyway, in full or in part. If it comes up, say so in plain words, and don't say it didn't happen.`,
-        ]),
-    ...(continuing.length === 0
-      ? []
-      : [`Your other work there goes on: ${continuing.join(", ")}.`]),
-  ];
   const content = stampInput(
     "system",
     lines.join("\n"),
@@ -920,7 +1117,7 @@ async function tellParent(
   // Not `admitChecked`, as for the worker's own note: a full queue must never stop a Stop.
   await parent.admit(tx, {
     type: "write",
-    requestId: `stopped:${record.requestId}`,
+    requestId: `stopped:${requestId}`,
     entry: { kind: WORK_CANCELLED_KIND, model: [{ role: "user", content, timestamp: now }] },
   });
 }

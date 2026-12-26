@@ -137,6 +137,9 @@ async function open(
     if (callOff !== undefined && last.includes("call it off")) {
       return fauxAssistantMessage([fauxToolCall(...callOff)], { stopReason: "toolUse" });
     }
+    if (last.includes("write it down") && !last.includes("was cancelled")) {
+      return fauxAssistantMessage([fauxToolCall("writes", {})], { stopReason: "toolUse" });
+    }
     // The note about cancelled work quotes it.
     return last.includes("use the tool") && !last.includes("was cancelled")
       ? fauxAssistantMessage(
@@ -557,6 +560,119 @@ describe("a tool call the owner stops on a bot that works for another (MIPI-157 
 });
 
 describe("what an earlier Stop is told about", () => {
+  it.each(["the owner", "a parent"])(
+    "tells both parents of a run only about that run's tools, stopped by %s (MIPI-177)",
+    async (by) => {
+      const { harness, main, started, slow, profiles } = await open("acts");
+      try {
+        const make = async (name: string) => {
+          const id = await harness.commit(
+            (tx) =>
+              createBot(
+                tx,
+                { kind: "bot", name, profile: "default", createdBy: "owner" },
+                profiles,
+              ),
+            ctx,
+          );
+          return (await harness.conversation(id, ctx))!;
+        };
+        const worker = await make("Porter");
+        const other = await make("Planner");
+        const assign = (parent: Conversation, text: string) =>
+          harness.commit(
+            (tx) =>
+              admitBotInput(
+                tx,
+                worker,
+                {
+                  requestId: `bot:${parent.id}:${text}`,
+                  sender: "A bot",
+                  text,
+                  hop: 1,
+                  destination: {
+                    kind: BOT_REPLY_KIND,
+                    conversationId: parent.id,
+                    name: "Porter",
+                    hop: 1,
+                  },
+                  assignmentId: text,
+                },
+                Date.now(),
+              ),
+            ctx,
+          );
+        const run = async () => (await harness.snapshot(LiveDoc, worker.id, ctx))?.run;
+        await assign(main, "take your time");
+        await slow.asked;
+        // Both wait, so one run takes them.
+        const both = [
+          await assign(main, "use the tool here"),
+          await assign(other, "use the tool there"),
+        ];
+        slow.release();
+        await started;
+        expect((await run())?.inputs).toEqual(both);
+        await assign(main, "write it down");
+        // The second parent's part is held up. Were the next work to start meanwhile, its tool would be stopped here.
+        const slowly = new Proxy(harness, {
+          get(target, key) {
+            if (key === "conversation") {
+              return async (id: ConversationId) => {
+                if (id === other.id) {
+                  await new Promise((resolve) => setTimeout(resolve, 100));
+                  if ((await run()) !== undefined) await worker.abort(ctx);
+                }
+                return target.conversation(id, ctx);
+              };
+            }
+            const value: unknown = Reflect.get(target, key, target);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+        const owners = by === "the owner";
+        if (owners) await stop(slowly, worker);
+        else {
+          const requestId = `bot:${main.id}:stop`;
+          await harness.commit(
+            (tx) =>
+              beginWorkerControl(
+                tx,
+                {
+                  requestId,
+                  kind: "stop",
+                  parent: main.id,
+                  worker: worker.id,
+                  expectedAssignmentId: "use the tool here",
+                },
+                Date.now(),
+              ),
+            ctx,
+          );
+          const record = await finishWorkerControl(slowly, requestId, ctx, {
+            queue: new KeyedSerialQueue(),
+          });
+          // The parent that stopped it hears it from its tool.
+          expect(record?.uncertain).toEqual(["acts"]);
+        }
+        for (const parent of owners ? [main, other] : [other]) {
+          const notes = JSON.stringify((await parent.entries({}, 20, undefined, ctx)).items);
+          expect(notes).toContain(
+            owners ? "The owner stopped work you handed Porter" : "MiPi stopped that",
+          );
+          expect(notes).toContain("in the middle of using acts:");
+          expect(notes).not.toContain("writes");
+        }
+        // The next work runs, and its tool with it.
+        await expect
+          .poll(async () => (await harness.snapshot(LiveDoc, worker.id, ctx))?.tools?.[0]?.name)
+          .toBe("writes");
+      } finally {
+        await harness.close(ctx);
+      }
+    },
+  );
+
   it("leaves out a later run's tool when the work it meant had answered by itself first", async () => {
     const { harness, main, started } = await open("acts");
     try {
