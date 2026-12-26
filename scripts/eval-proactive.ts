@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { botInput } from "../src/agent/bot-messages.ts";
 import { CORE_PREAMBLE } from "../src/agent/harness.ts";
 import type { Message } from "../src/agent/pi/ai.ts";
+import { map, obj, str, unknown } from "../src/agent/pi/schema.ts";
 import { createGoModels, DEFAULT_MODEL_ID, MODEL_PROVIDER } from "../src/agent/pi/models.ts";
 import { renderMemory } from "../src/extensions/builtin/memory/memory.ts";
 import {
@@ -14,9 +15,22 @@ import { fencedAnswer } from "../src/extensions/builtin/web-fetch/fenced.ts";
 import { withPageAddresses } from "../src/extensions/builtin/web-fetch/reader.ts";
 import { visibleAnswer } from "../src/lib/proactive-text.ts";
 import { formatReminder } from "../src/protocol.ts";
-import { gradeProactiveAnswer, parseProactiveEval, type ProactiveEval } from "./proactive-evals.ts";
+import {
+  type EvalPlug,
+  gradeProactiveAnswer,
+  parseProactiveEval,
+  type ProactiveEval,
+} from "./proactive-evals.ts";
 
 const TOOL_ROUNDS = 2;
+const PLUG_CALL = "plug_call";
+
+/** `plug_call` for one case's made-up plug: nothing is ever sent. */
+const plugDefinition = (plug: EvalPlug) => ({
+  name: PLUG_CALL,
+  description: `Call a tool on a service the owner connected. The plug ${plug.name} has one tool, ${plug.tool}: ${plug.description}`,
+  parameters: obj({ plug: str({}), tool: str({}), arguments: map(unknown(), {}) }),
+});
 
 async function loadCases(): Promise<ProactiveEval[]> {
   const dir = new URL("../evals/proactive/", import.meta.url);
@@ -53,6 +67,7 @@ async function main(): Promise<void> {
     let answer = "";
     const issues: string[] = [];
     const fetched = new Set<string>();
+    let plugCalled = false;
     const memory = renderMemory(test.memory ?? []);
     const systemPrompt =
       memory === undefined ? CORE_PREAMBLE : `${CORE_PREAMBLE}\n\n<memory>\n${memory}\n</memory>`;
@@ -71,7 +86,14 @@ async function main(): Promise<void> {
       for (let round = 0; round <= TOOL_ROUNDS; round += 1) {
         const reply = await models.completeSimple(
           model,
-          { systemPrompt, messages, tools: [webFetchDefinition] },
+          {
+            systemPrompt,
+            messages,
+            tools: [
+              webFetchDefinition,
+              ...(test.plug === undefined ? [] : [plugDefinition(test.plug)]),
+            ],
+          },
           {
             sessionId: `eval-proactive-${test.id}`,
             reasoning: "low",
@@ -127,12 +149,20 @@ async function main(): Promise<void> {
                 )
               : fixture.error;
           }
+          const plugAnswer =
+            call.name === PLUG_CALL && call.arguments.tool === test.plug?.tool
+              ? test.plug?.result
+              : undefined;
+          if (plugAnswer !== undefined) {
+            plugCalled = true;
+            text = plugAnswer;
+          }
           messages.push({
             role: "toolResult",
             toolCallId: call.id,
             toolName: call.name,
             content: [{ type: "text", text }],
-            isError: fixture?.ok !== true,
+            isError: plugAnswer === undefined && fixture?.ok !== true,
             timestamp: Date.now(),
           });
         }
@@ -140,6 +170,7 @@ async function main(): Promise<void> {
       for (const url of Object.keys(test.fetches ?? {})) {
         if (!fetched.has(url)) issues.push(`Mock source was never fetched: ${url}.`);
       }
+      if (test.plug !== undefined && !plugCalled) issues.push("The plug was never called.");
     } catch (error) {
       issues.push(error instanceof Error ? error.message : String(error));
     }

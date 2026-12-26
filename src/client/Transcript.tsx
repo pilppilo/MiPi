@@ -29,6 +29,7 @@ import {
 } from "./marks.tsx";
 import { chatDoing } from "./chat-doing.ts";
 import { toolName } from "./names.ts";
+import { changeLine } from "../lib/change-line.ts";
 import { isNoSend } from "../lib/proactive-text.ts";
 import { seenEntry } from "./session/seen.ts";
 import { type PendingRow, pendingRows } from "./session/sending.ts";
@@ -187,7 +188,10 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
     jump !== undefined && jump.status === "ready" && jump.conversationId === activeConversationId;
   const live = activeConversation?.live ?? null;
   // The failed reply's own line already says why, in the quiet chat.
-  const failureInChat = !showSystem && activeConversation?.entries.at(-1)?.ended === "failed";
+  const failureInChat =
+    !showSystem &&
+    activeConversation?.entries.findLast(({ changes }) => changes === undefined)?.ended ===
+      "failed";
   const doing = chatDoing(activeConversation, session.sending, session.options);
   // A message is on its way and its run hasn't begun: what the last run failed with is over.
   const starting = live?.active !== true && doing !== undefined;
@@ -831,6 +835,9 @@ export function TranscriptList({
 }: TranscriptListProps) {
   const entries = hideSystem ? allEntries.filter((entry) => entry.role !== "system") : allEntries;
   const { resultsByRequest, groupedResultIds } = correlateToolResults(entries);
+  const changeLines = changesUnder(entries);
+  // Shown under its answer, so it takes no place of its own.
+  for (const { entryId } of changeLines.values()) groupedResultIds.add(entryId);
   const progress = new Map(tools.map((tool) => [tool.callId, tool]));
   const gapsAfter = new Map<number, TranscriptGap>(gaps.map((gap) => [gap.after, gap]));
   const quiet = quietAnswers(entries);
@@ -842,11 +849,22 @@ export function TranscriptList({
     <ol className="transcript-list">
       {entries.flatMap((entry) => {
         const gap = gapsAfter.get(entry.id);
-        const row = transcriptRow(entry);
+        const changed = changeLines.get(entry.id);
+        const rows = [
+          // `NO_SEND` says that there was nothing to tell, and there was.
+          changed !== undefined && isNoSend(entry.text) ? null : transcriptRow(entry),
+          ...(changed === undefined
+            ? []
+            : [
+                <li key={`changes-${changed.entryId}`}>
+                  <p className="transcript-changes">{changed.line}</p>
+                </li>,
+              ]),
+        ];
         return gap === undefined
-          ? [row]
+          ? rows
           : [
-              row,
+              ...rows,
               <li key={`gap-${gap.after}`}>
                 <button
                   className="text-button transcript-load"
@@ -963,6 +981,14 @@ export function TranscriptList({
       );
     }
 
+    if (entry.changes !== undefined) {
+      return (
+        <li key={entry.id} data-entry-id={entry.id}>
+          <p className="transcript-changes">{entry.text}</p>
+        </li>
+      );
+    }
+
     // Stopped before it said anything: "Stopped" under the chat is enough.
     if (hideSystem && entry.ended === "stopped") return null;
 
@@ -1045,9 +1071,26 @@ export function quietAnswers(entries: readonly TranscriptEntry[]): ReadonlySet<n
   return quiet;
 }
 
+/**
+ * What reminders changed (MIPI-236), by the answer it goes under. The entry comes after its answer, and the next run may
+ * have begun in between, so the answer is found by its id and never by its place. One whose answer isn't loaded stays
+ * where it is, and says which reminder it was.
+ */
+export function changesUnder(
+  entries: readonly TranscriptEntry[],
+): ReadonlyMap<number, { readonly entryId: number; readonly line: string }> {
+  const answers = new Set(entries.flatMap(({ id, role }) => (role === "assistant" ? [id] : [])));
+  const under = new Map<number, { entryId: number; line: string }>();
+  for (const { id, changes } of entries) {
+    if (changes?.answer === undefined || !answers.has(changes.answer)) continue;
+    under.set(changes.answer, { entryId: id, line: changeLine(changes.changes) });
+  }
+  return under;
+}
+
 function correlateToolResults(entries: readonly TranscriptEntry[]): {
   readonly resultsByRequest: ReadonlyMap<number, ReadonlyMap<string, TranscriptEntry>>;
-  readonly groupedResultIds: ReadonlySet<number>;
+  readonly groupedResultIds: Set<number>;
 } {
   const pending = new Map<string, number[]>();
   const resultsByRequest = new Map<number, Map<string, TranscriptEntry>>();

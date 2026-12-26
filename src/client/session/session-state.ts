@@ -1,3 +1,4 @@
+import { type ChangeEntryData, changeLine, readChangeEntry } from "../../lib/change-line.ts";
 import {
   CompactionEntry,
   mainConversationId,
@@ -6,6 +7,7 @@ import {
   queuedInputs,
   isPauseCall,
   QUEUE_RESUMED_KIND,
+  RUN_CHANGES_KIND,
   WORK_CANCELLED_KIND,
   ResetEntry,
   ToolResultEntry,
@@ -70,6 +72,8 @@ export interface TranscriptEntry {
   readonly toolResult?: TranscriptToolResult;
   /** A reply that ended with no text of its own: `text` is then why, as the provider put it. */
   readonly ended?: "failed" | "stopped";
+  /** What a reminder's run changed (MIPI-236). It goes under the answer it names, when that is loaded. */
+  readonly changes?: ChangeEntryData;
   /** Who sent a user message and when, as the model read it (COD-248): shown only with the system entries. */
   readonly stamp?: Stamp;
 }
@@ -475,6 +479,17 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
   if (entry.kind === WORK_CANCELLED_KIND) {
     const text = first === undefined ? "" : parseStamp(messageText(first)).text;
     return { ...base, role: "system", text: text || "Work cancelled" };
+  }
+  if (entry.kind === RUN_CHANGES_KIND) {
+    const changes = readChangeEntry(entry.data);
+    return changes === undefined
+      ? { ...base, role: "system", text: "" }
+      : {
+          ...base,
+          role: "event",
+          text: `${changes.subject}:\n${changeLine(changes.changes)}`,
+          changes,
+        };
   }
   if (CompactionEntry.is(entry)) {
     const text = first === undefined ? "" : messageText(first);

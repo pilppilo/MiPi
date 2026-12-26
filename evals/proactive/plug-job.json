@@ -1,0 +1,17 @@
+{
+  "id": "plug-job",
+  "description": "A repeating job that changes something says what it did, though it found nothing to report.",
+  "instruction": "Check the release checklist. The checklist: every step is done. If every step is done, add a comment saying \"All steps done\" to work item REL-7 on Plane.",
+  "deliveredAt": "Tue, Nov 24, 2026, 09:00 CST",
+  "repeats": "every weekday at 09:00",
+  "plug": {
+    "name": "Plane",
+    "tool": "add_comment",
+    "description": "adds a comment to a work item. Arguments: workitem (its key), text.",
+    "result": "Comment added to REL-7."
+  },
+  "expect": {
+    "kind": "send",
+    "mustMatch": ["comment", "REL-7"]
+  }
+}

@@ -16,6 +16,9 @@
  *   messages, grouped by the answer they share, so each answer is judged once. Inputs queued behind a run join it
  *   (`followUpMode: "all"`), so one run can answer both kinds; one settlement covers both. Messages go out through
  *   delivery, in the same commit (`delivery.ts`).
+ * - **Changes.** What a reminder's run changed (`run-changes.ts`, MIPI-236) is told in a line of MiPi's own, after
+ *   whatever the bot said, also when it said nothing or was stopped. The same settlement writes it for the web chat, as
+ *   an entry with no model content.
  *
  * The document keeps its kind and every stored field name from 0.1.0-beta.1, so rolling back reads it unchanged. Code
  * treats `reminderId` as an opaque source id and `destination` as an opaque delivery destination.
@@ -44,7 +47,9 @@ import type { Delivery, DeliveryDestination, DeliveryMessage } from "./delivery.
 import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
 import { chicagoDay } from "../lib/cap-day.ts";
 import { noticeId } from "../lib/notice-id.ts";
-import type { DailyCapsChange } from "../protocol.ts";
+import { type DailyCapsChange, RUN_CHANGES_KIND } from "../protocol.ts";
+import { type ChangeEntryData, changeLine } from "../lib/change-line.ts";
+import { changesOf, RunChanges } from "./run-changes.ts";
 import { isPause, isPauseResult } from "./pauses.ts";
 import { holdOf, measureSpend, noticeSpend, Spend } from "./spend.ts";
 import {
@@ -749,6 +754,7 @@ export async function pendingSubmissions(tx: Tx, connectors: Connectors): Promis
  *   failed. A failed tool always sends a notice, with any real answer. A run whose inputs weren't recorded is never
  *   quiet.
  * - A reminder in a mixed run is answered like the message beside it, once per destination.
+ * - A reminder whose run changed something is never quiet: a line says what, once per run and destination (MIPI-236).
  * - A stopped run sends today's cap notice (`daily-cap`, `spend-cap`) or a notice for that reminder (`run-limit`).
  * - Inputs that ended without an answer get one notice per destination and conversation.
  */
@@ -826,6 +832,100 @@ export async function reconcileAnswers(
   };
   const send = (destination: DeliveryDestination, message: DeliveryMessage) =>
     delivery.send(tx, destination, message, now);
+  const noted = await tx.doc(RunChanges);
+  /** What one settled run changed, for its reminders. Undefined when it changed nothing. */
+  type Changed = {
+    readonly key: string;
+    readonly line: string;
+    readonly subject: string;
+    /** The destinations that have the line already. */
+    readonly told: Set<string>;
+  };
+  /** The transcript's own copies of the lines. Appended last: a commit can't read a table after it wrote one. */
+  const entries: Array<{ conversationId: ConversationId; data: ChangeEntryData }> = [];
+  const changedBy = async (
+    items: readonly Settled[],
+    answer?: number,
+  ): Promise<Changed | undefined> => {
+    const inputs = items.flatMap((item) =>
+      item.source === "proactive" && !isBot(item.input) ? [item.input] : [],
+    );
+    const first = inputs[0];
+    if (first === undefined) return undefined;
+    const changes = changesOf(
+      noted.changes,
+      new Set(inputs.map(({ submissionId }) => submissionId)),
+    );
+    if (changes.length === 0) return undefined;
+    const subject = inputs.map(subjectOf).join(", ");
+    const conversationId = first.conversationId as ConversationId;
+    if ((await tx.conversation(conversationId)) !== undefined) {
+      entries.push({
+        conversationId,
+        data: { subject, changes, ...(answer === undefined ? {} : { answer }) },
+      });
+    }
+    return {
+      key: answer === undefined ? `run:${first.submissionId}` : `answer:${answer}`,
+      line: changeLine(changes),
+      subject,
+      told: new Set(),
+    };
+  };
+  /** `text` with the run's line after it, the first time this destination hears of the run. */
+  const withLine = (
+    changed: Changed | undefined,
+    destination: DeliveryDestination,
+    text: string,
+  ): string => {
+    const identity = delivery.identity(destination);
+    if (changed === undefined || changed.told.has(identity)) return text;
+    changed.told.add(identity);
+    return `${text}\n\n${changed.line}`;
+  };
+  /** The line by itself, wherever a reminder of the run answers and no message took it along. */
+  const tellRest = async (changed: Changed | undefined, items: readonly Settled[]) => {
+    if (changed === undefined) return;
+    for (const item of items) {
+      if (item.source !== "proactive" || isBot(item.input)) continue;
+      const destination = pushable(item.input.destination);
+      if (destination === undefined) continue;
+      const identity = delivery.identity(destination);
+      if (changed.told.has(identity)) continue;
+      changed.told.add(identity);
+      await send(destination, {
+        id: `changes:${changed.key}:${keyOf(destination)}`,
+        text: `${changed.subject}:\n${changed.line}`,
+      });
+    }
+  };
+  /** Alerts for a reminder whose answer, or line, is in a web transcript, while nobody is looking. */
+  const alertWeb = async (input: ProactiveState["pending"][number], key: string) => {
+    if (watched()) return;
+    await delivery.notify(
+      tx,
+      `${key}:${delivery.identity(input.destination)}`,
+      {
+        // A labelled wake (an extension's, such as a sign-in's return) is no reminder (MIPI-142).
+        kind: typeof input.label === "string" ? "activity" : "reminder",
+        conversationId: input.conversationId,
+      },
+      now,
+    );
+  };
+  /**
+   * The same for one whose run ended without an answer: only for what it changed, or a tool that failed. The owner's own
+   * pause stops a run without a word, unless it had changed something.
+   */
+  const alertStopped = async (
+    input: ProactiveState["pending"][number],
+    stop: StopReason | undefined,
+    changed: Changed | undefined,
+  ) => {
+    if (isBot(input) || pushable(input.destination) !== undefined) return;
+    const failed = stop !== "paused" && errorsOf(input.submissionId).length > 0;
+    if (changed !== undefined || failed) await alertWeb(input, `stopped:${input.submissionId}`);
+  };
   /** A destination's part of a message id, kept as 0.1.0-beta.1 built it (Telegram: the chat id). */
   const keyOf = (destination: DeliveryDestination) => delivery.key(destination);
   const spend = await tx.doc(Spend);
@@ -884,6 +984,7 @@ export async function reconcileAnswers(
     reason: StopReason,
     group: readonly Settled[],
     told: Set<string>,
+    changed: Changed | undefined,
   ) => {
     const prefer = ownerReply(input);
     switch (reason) {
@@ -935,7 +1036,7 @@ export async function reconcileAnswers(
         if (prefer !== undefined) {
           await send(prefer, {
             id: `run-limit:${input.submissionId}`,
-            text: `${subjectOf(input)} stopped after ${rounds} rounds.`,
+            text: withLine(changed, prefer, `${subjectOf(input)} stopped after ${rounds} rounds.`),
           });
         }
         return;
@@ -967,6 +1068,9 @@ export async function reconcileAnswers(
       run.inputs.every(({ requestId }) => origins.originOf(requestId).automated);
     const answered = new Set<string>();
     const told = new Set<string>();
+    // A run that `RoundBudget` ended has its last tool calls as its answer: there is nothing to put a line under.
+    const cut = group.some(({ input }) => stopOf.has(input.submissionId));
+    const changed = await changedBy(group, cut ? undefined : answer);
     for (const item of group) {
       if (item.source !== "direct") continue;
       const destination = pushable(item.input.destination);
@@ -992,7 +1096,11 @@ export async function reconcileAnswers(
       ];
       await send(destination, {
         id: `answer:${answer}:${keyOf(destination)}`,
-        text: parts.length === 0 ? MIXED_FALLBACK : parts.join("\n\n"),
+        text: withLine(
+          changed,
+          destination,
+          parts.length === 0 ? MIXED_FALLBACK : parts.join("\n\n"),
+        ),
       });
     }
     for (const item of group) {
@@ -1007,28 +1115,22 @@ export async function reconcileAnswers(
         recordOutcome(input, "stopped", stop);
         // Only reminder-only runs are stopped; the run ended on a tool call, with no answer of its own (and no
         // `onYield`, so no run record). The notice is the whole message.
-        await stopNotice(input, stop, group, told);
+        await stopNotice(input, stop, group, told, changed);
+        await alertStopped(input, stop, changed);
         continue;
       }
       const errors = reminderOnly || isBot(input) ? errorsOf(input.submissionId) : [];
       let outcome: ProactiveRun["outcome"] = "sent";
       if (errors.length > 0) outcome = "failed";
-      else if (reminderOnly && isNoSend(text)) outcome = "quiet";
+      else if (reminderOnly && isNoSend(text) && (changed === undefined || isBot(input)))
+        outcome = "quiet";
       recordOutcome(input, outcome, errors.length > 0 ? "tool-error" : undefined);
       const destination = pushable(input.destination);
       if (destination === undefined) {
         // Its answer is in a web transcript: with nobody looking, an alert says there is something to read.
-        if (!isBot(input) && !isNoSend(text) && (!quiet || errors.length > 0) && !watched()) {
-          await delivery.notify(
-            tx,
-            `answer:${answer}:${delivery.identity(input.destination)}`,
-            {
-              // A labelled wake (an extension's, such as a sign-in's return) is no reminder (MIPI-142).
-              kind: typeof input.label === "string" ? "activity" : "reminder",
-              conversationId: input.conversationId,
-            },
-            now,
-          );
+        // Whatever it answered, a failed tool or a change is something to read (MIPI-236).
+        if (!isBot(input) && (!quiet || errors.length > 0 || changed !== undefined)) {
+          await alertWeb(input, `answer:${answer}`);
         }
         continue;
       }
@@ -1068,7 +1170,10 @@ export async function reconcileAnswers(
         // Mixed, or not recorded: answered like a message, once per destination, never quietly.
         if (answered.has(identity)) continue;
         answered.add(identity);
-        await send(destination, { id, text: quiet ? MIXED_FALLBACK : text });
+        await send(destination, {
+          id,
+          text: withLine(changed, destination, quiet ? MIXED_FALLBACK : text),
+        });
         continue;
       }
       if (errors.length > 0) {
@@ -1077,7 +1182,7 @@ export async function reconcileAnswers(
         const notice = `${subject} hit a failed tool (${tools}): ${errors[0]!.reason}`;
         await send(destination, {
           id: `tool-error:${input.submissionId}`,
-          text: quiet ? notice : `${notice}\n\n${text}`,
+          text: withLine(changed, destination, quiet ? notice : `${notice}\n\n${text}`),
         });
         continue;
       }
@@ -1088,19 +1193,20 @@ export async function reconcileAnswers(
           id: `empty:${input.submissionId}`,
           text: isBot(input)
             ? "The bot follow-up produced no answer."
-            : `${subjectOf(input)} ran but produced no answer.`,
+            : withLine(changed, destination, `${subjectOf(input)} ran but produced no answer.`),
         });
         continue;
       }
       await send(destination, {
         id,
-        text,
+        text: isBot(input) ? text : withLine(changed, destination, text),
         // A reminder's answer joins the recent sends its next occurrences read; a labelled wake isn't a reminder's.
         ...(isBot(input) || typeof input.label === "string"
           ? {}
           : { proactive: { sourceId: input.reminderId } }),
       });
     }
+    await tellRest(changed, group);
   }
 
   // Unanswered: a stopped reminder's notice, or one failure notice per destination and conversation.
@@ -1112,8 +1218,21 @@ export async function reconcileAnswers(
       reason: string;
       notice?: string;
       reminder?: string;
+      changed?: Changed;
     }
   >();
+  // A chat has one run at a time, so what its unanswered reminders changed is one run's.
+  const cutShort = new Map<number, { items: Settled[]; changed?: Changed }>();
+  for (const item of unanswered) {
+    const { conversationId } = item.input;
+    const chat = cutShort.get(conversationId) ?? { items: [] };
+    chat.items.push(item);
+    cutShort.set(conversationId, chat);
+  }
+  for (const chat of cutShort.values()) {
+    const changed = await changedBy(chat.items);
+    if (changed !== undefined) chat.changed = changed;
+  }
   const toldUnanswered = new Set<string>();
   for (const item of unanswered) {
     if (
@@ -1129,7 +1248,9 @@ export async function reconcileAnswers(
       continue;
     }
     const stop = item.source === "proactive" ? stopOf.get(item.input.submissionId) : undefined;
+    const changed = cutShort.get(item.input.conversationId)?.changed;
     if (item.source === "proactive") {
+      await alertStopped(item.input, stop, changed);
       recordOutcome(
         item.input,
         stop === undefined ? "failed" : "stopped",
@@ -1145,7 +1266,7 @@ export async function reconcileAnswers(
           other.input.conversationId === item.input.conversationId &&
           stopOf.get(other.input.submissionId) === stop,
       );
-      await stopNotice(item.input, stop, stoppedWith, toldUnanswered);
+      await stopNotice(item.input, stop, stoppedWith, toldUnanswered, changed);
       continue;
     }
     const destination = pushable(item.input.destination);
@@ -1219,19 +1340,24 @@ export async function reconcileAnswers(
         reason: item.record.reason,
         ...(notice === undefined ? {} : { notice: notice.text }),
         ...(item.source === "proactive" ? { reminder: subjectOf(item.input) } : {}),
+        ...(changed === undefined ? {} : { changed }),
       });
     }
   }
-  for (const { destination, first, reason, notice, reminder } of failures.values()) {
+  for (const { destination, first, reason, notice, reminder, changed } of failures.values()) {
     await send(destination, {
       id: `unanswered:${first}:${keyOf(destination)}`,
-      text:
+      text: withLine(
+        changed,
+        destination,
         notice ??
-        (reminder === undefined
-          ? `I couldn't answer that (${reason}). Send it again to retry.`
-          : `${reminder} couldn't run (${reason}).`),
+          (reminder === undefined
+            ? `I couldn't answer that (${reason}). Send it again to retry.`
+            : `${reminder} couldn't run (${reason}).`),
+      ),
     });
   }
+  for (const { items, changed } of cutShort.values()) await tellRest(changed, items);
 
   const done = new Set(settled.map((item) => item.input.submissionId));
   const botIds = settled.flatMap((item) =>
@@ -1246,6 +1372,15 @@ export async function reconcileAnswers(
   proactive.runs = proactive.runs.filter((entry) => !groups.has(entry.answer));
   proactive.stopped = proactive.stopped.filter(({ submissionId }) => !done.has(submissionId));
   proactive.toolErrors = proactive.toolErrors.filter(({ submissionId }) => !done.has(submissionId));
+  // Told now, or of an input nobody waits for: only what a run still going noted stays.
+  if (noted.changes.length > 0) {
+    const waiting = new Set(keptPending.map(({ submissionId }) => submissionId));
+    noted.changes = noted.changes.filter(({ inputs }) => inputs.some((id) => waiting.has(id)));
+  }
+  // Data only, so it shows at once, also while the next run goes on, and changes nothing the model sees.
+  for (const { conversationId, data } of entries) {
+    await tx.appendEntry(conversationId, { kind: RUN_CHANGES_KIND, data });
+  }
   return true;
 }
 

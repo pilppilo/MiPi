@@ -192,6 +192,8 @@ export function formatReminder(
       : [`It repeats ${repeats}, on its own: don't schedule it again.`]),
     // M6: a check with nothing to report stays quiet; a reminder never does.
     "If this is a check and it finds nothing the owner needs to hear, answer exactly NO_SEND. A plain reminder always gets a message.",
+    // MIPI-236: a job that worked is news too. MiPi adds a line of its own whatever the answer says.
+    "If you changed anything outside this chat, say what you changed in one line, and never answer NO_SEND.",
     // COD-215: an unreadable source is news, not "nothing to report". A page that loads (HTTP 200) but holds no
     // content (a login wall, a JavaScript-only shell) leaves no tool error for `reconcileAnswers` to catch.
     "If you couldn't read or verify a source (fetch error, login wall, or blank/JavaScript-only page), say so instead of NO_SEND.",
@@ -245,6 +247,12 @@ export const QUEUE_RESUMED_KIND = "app.queue-resumed";
  * it doesn't wait for the answer. A view shows it only with the system entries.
  */
 export const WORK_CANCELLED_KIND = "app.work-cancelled";
+
+/**
+ * What a reminder's run changed (MIPI-236), for the web chat to show under its answer: `ChangeEntryData`
+ * (`src/lib/change-line.ts`). It has no model content, so the model never reads it.
+ */
+export const RUN_CHANGES_KIND = "app.run-changes";
 
 /**
  * The made-up tool call that ends a response cut short to read a new message (MIPI-157, `src/agent/pauses.ts`). No tool

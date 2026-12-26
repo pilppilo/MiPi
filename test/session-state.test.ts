@@ -506,6 +506,29 @@ describe("session state", () => {
     expect(state.snapshots[1]?.entries[0]).toMatchObject({ role: "system" });
   });
 
+  it("reads what a reminder changed from its entry, and hides one it can't read (MIPI-236)", () => {
+    const data = {
+      subject: 'The reminder "Tidy"',
+      changes: [{ service: "Plane", tool: "workitem", outcome: "uncertain", times: 1 }],
+    };
+    const state = show(
+      initialSessionState,
+      viewOf([
+        { id: 8, conversationId: 1, kind: "app.run-changes", data } as never,
+        { id: 9, conversationId: 1, kind: "app.run-changes", data: { changes: 3 } } as never,
+      ]),
+    );
+    expect(state.snapshots[1]?.entries).toMatchObject([
+      {
+        role: "event",
+        text: 'The reminder "Tidy":\nMay have changed: Plane (workitem)',
+        changes: data,
+        canFork: false,
+      },
+      { role: "system", text: "" },
+    ]);
+  });
+
   it("shows the note about cancelled work as a system entry, never as the owner's message (MIPI-157)", () => {
     const note = {
       id: 9,

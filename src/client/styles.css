@@ -2190,6 +2190,15 @@ ul.diagnostics {
   opacity: 0.6;
 }
 
+/* What a reminder changed (MIPI-236), in MiPi's own words: it must be read, so it isn't faded. */
+.transcript-changes {
+  margin: 0;
+  font-size: 0.9em;
+  font-weight: 600;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 /* ── The transcript's look (MIPI-129) ────────────────────────────────────────────────────────────────────── */
 
 .transcript-list > li {

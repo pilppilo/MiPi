@@ -13,6 +13,14 @@ export type Expectation =
   | { readonly kind: "quiet" }
   | ({ readonly kind: "send" | "unreadable" } & AnswerPatterns);
 
+/** One tool of a made-up plug: every call to it gets `result`, and the case fails unless it is called. */
+export type EvalPlug = {
+  readonly name: string;
+  readonly tool: string;
+  readonly description: string;
+  readonly result: string;
+};
+
 export interface ProactiveEval {
   readonly id: string;
   readonly description: string;
@@ -23,6 +31,7 @@ export interface ProactiveEval {
   readonly recentSends?: readonly { readonly at: string; readonly snippet: string }[];
   readonly memory?: readonly { readonly id: string; readonly text: string }[];
   readonly fetches?: Readonly<Record<string, EvalFetch>>;
+  readonly plug?: EvalPlug;
   readonly expect: Expectation;
 }
 
@@ -91,6 +100,17 @@ function validFetches(value: unknown): boolean {
   );
 }
 
+function validPlug(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (isRecord(value) &&
+      nonempty(value.name) &&
+      nonempty(value.tool) &&
+      nonempty(value.description) &&
+      nonempty(value.result))
+  );
+}
+
 /** JSON fixtures are trusted as typed data only after schema and regex validation. */
 export function parseProactiveEval(value: unknown, source: string): ProactiveEval {
   try {
@@ -107,6 +127,7 @@ export function parseProactiveEval(value: unknown, source: string): ProactiveEva
       pairList(value.recentSends, "at", "snippet") &&
       pairList(value.memory, "id", "text") &&
       validFetches(value.fetches) &&
+      validPlug(value.plug) &&
       validExpect(value.expect)
     ) {
       return value as unknown as ProactiveEval;
