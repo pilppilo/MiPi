@@ -3873,7 +3873,7 @@ describe("the holds on session snapshots (MIPI-81)", () => {
       await seedSession(sessionId, createHarnessOptions(), async (harness) => {
         const mainId = (await harness.snapshot(Bots, BACKGROUND_CONTEXT))!.mainId!;
         await harness.commit(async (tx) => {
-          (await tx.doc(Proactive)).cap = { day, count: 50, noticeSent: true };
+          (await tx.doc(Proactive)).cap = { day, count: 100, noticeSent: true };
           Object.assign(await tx.doc(Spend), { day, spent: 2, lastTotal: 0, noticeDay: day });
           (await tx.doc(BotReplies)).pending = [
             { id: "answer:1", target: mainId, name: "Walker", text: "Done.", hop: 1 },
@@ -3885,7 +3885,7 @@ describe("the holds on session snapshots (MIPI-81)", () => {
       expect(await session.usageOf({ type: "usage.read" })).toEqual({
         ...lane,
         held: "spend-cap",
-        runs: { used: 50, cap: 50, defaultCap: 50 },
+        runs: { used: 100, cap: 100, defaultCap: 100 },
       });
 
       // Out of range is a refusal in the reply, and the connection stays.
@@ -3906,7 +3906,7 @@ describe("the holds on session snapshots (MIPI-81)", () => {
       }
       expect(await session.usageOf({ type: "usage.read" })).toMatchObject({
         ...lane,
-        runs: { cap: 50 },
+        runs: { cap: 100 },
       });
 
       expect(
@@ -3914,7 +3914,7 @@ describe("the holds on session snapshots (MIPI-81)", () => {
       ).toEqual({
         ...lane,
         held: "spend-cap",
-        runs: { used: 50, cap: 200, defaultCap: 50, custom: true },
+        runs: { used: 100, cap: 200, defaultCap: 100, custom: true },
       });
       // The spend cap still holds the reply; raising it lets everything go, and every tab hears it.
       session.frames.length = 0;
@@ -3928,7 +3928,7 @@ describe("the holds on session snapshots (MIPI-81)", () => {
         async () => {
           const { runs } = await session.usageOf({ type: "usage.read" });
           // The reply's delivery is a round: the count says it was admitted.
-          expect(runs.used).toBe(51);
+          expect(runs.used).toBe(101);
         },
         { timeout: 5_000 },
       );
@@ -3957,7 +3957,7 @@ describe("the holds on session snapshots (MIPI-81)", () => {
         dailySpendCap: { kind: "default" },
       });
       expect(reset).toMatchObject({ ...lane, held: "spend-cap" });
-      expect(reset.runs).toEqual({ used: 51, cap: 50, defaultCap: 50 });
+      expect(reset.runs).toEqual({ used: 101, cap: 100, defaultCap: 100 });
       session.socket.close(1000, "test complete");
     } finally {
       vi.unstubAllGlobals();

@@ -1,8 +1,10 @@
 /**
  * The gates (COD-210): may work start a model call now? Core owns the run cap (`proactive.ts`) and the spend cap and
  * pause (`spend.ts`); doors and extensions ask here, read-only, and never read those documents themselves. The one
- * write is charging a round, which happens when a proactive input is admitted (`expectProactive`). No extension can
- * replace a gate.
+ * write is charging a round, which happens when bot work is admitted (`expectProactive`). No extension can replace a gate.
+ *
+ * The run cap limits bot work only (MIPI-213, `botWorkHold`). Reminders, wakes and background work ask `heldAsMeasured`,
+ * which knows the pause, the spend cap and a provider's limit, and never the run cap.
  *
  * The approval gate (COD-173), which holds one tool call for the owner's yes, is its own module: `approvals.ts`.
  */
@@ -44,10 +46,13 @@ export const GATE_DOC_KINDS: readonly string[] = [
 
 export type Hold = SpendHold | "provider-limit";
 
-/** Why a proactive run may not start: a hold, or today's run cap. */
-export type ProactiveHold = Hold | "run-cap";
+/** Why bot work may not start: a hold, or today's run cap. */
+export type BotWorkHold = Hold | "run-cap";
 
-/** The proactive gate as last measured, with the effective deadline of timed holds. */
+/**
+ * What holds reminders, as last measured, with the effective deadline of timed holds. Never the run cap: it doesn't hold
+ * them, so naming it here would excuse one that is stuck (`heartbeat.ts`).
+ */
 export async function readProactiveHold(harness: Harness, now: number) {
   const [spend, limits, proactive] = await Promise.all([
     harness.snapshot(Spend, BACKGROUND_CONTEXT),
@@ -56,16 +61,13 @@ export async function readProactiveHold(harness: Harness, now: number) {
   ]);
   const spendHold = spend === undefined ? undefined : holdOf(spend, now);
   const providerUntil = providerHeldUntil(limits, now);
-  const runCapped = proactive !== undefined && !hasRound(proactive, now);
-  const held: ProactiveHold | undefined =
-    spendHold ??
-    (providerUntil === undefined ? undefined : "provider-limit") ??
-    (runCapped ? "run-cap" : undefined);
+  const held: Hold | undefined =
+    spendHold ?? (providerUntil === undefined ? undefined : "provider-limit");
   const heldUntil =
     held === "paused"
       ? undefined
       : maxDeadline(
-          spendHold === "spend-cap" || runCapped ? afterNextChicagoMidnight(now) : undefined,
+          spendHold === "spend-cap" ? afterNextChicagoMidnight(now) : undefined,
           providerUntil,
         );
   return { held, heldUntil, lastProactiveRun: proactive?.lastRun };
@@ -116,19 +118,19 @@ export async function providerHoldUntil(tx: Tx, now: number) {
   return providerHeldUntil(await tx.doc(ProviderLimits), now);
 }
 
-/** The next time to check a timed hold, considering all applicable caps and provider deadlines. */
+/** The next time to check a timed hold, considering all applicable caps and provider deadlines (`botWork`: the run cap too). */
 export async function heldUntil(
   tx: Tx,
-  hold: ProactiveHold,
+  hold: BotWorkHold,
   now: number,
-  proactive = false,
+  botWork = false,
 ): Promise<number> {
   if (hold === "paused") return afterNextChicagoMidnight(now);
   const cap =
     hold === "spend-cap" ||
     hold === "run-cap" ||
     holdOf(await tx.doc(Spend), now) === "spend-cap" ||
-    (proactive && !hasRound(await tx.doc(Proactive), now));
+    (botWork && !hasRound(await tx.doc(Proactive), now));
   return (
     maxDeadline(
       cap ? afterNextChicagoMidnight(now) : undefined,
@@ -144,27 +146,22 @@ export async function holdNow(tx: Tx, now: number): Promise<Hold | undefined> {
 }
 
 /**
- * Whether a proactive run may start now, as of the last measure: a hold first, then today's run cap. Changes nothing;
+ * Whether bot work may start now, as of the last measure: a hold first, then today's run cap. Changes nothing;
  * the round is charged when the input is admitted (`expectProactive`).
  */
-export async function proactiveHold(tx: Tx, now: number): Promise<ProactiveHold | undefined> {
+export async function botWorkHold(tx: Tx, now: number): Promise<BotWorkHold | undefined> {
   return (
     (await heldAsMeasured(tx, now)) ??
     (hasRound(await tx.doc(Proactive), now) ? undefined : "run-cap")
   );
 }
 
-/** Whether the run cap is 0 (the owner's, or `MIPI_DAILY_RUN_CAP=0`): proactive and background work is switched off. */
-export async function runsOff(tx: Tx): Promise<boolean> {
+/** Whether the run cap is 0 (the owner's, or `MIPI_DAILY_RUN_CAP=0`): bot work is switched off. */
+export async function botWorkOff(tx: Tx): Promise<boolean> {
   return (await tx.doc(Proactive)).limit === 0;
 }
 
-/** `runsOff` outside a commit. */
-export async function runsOffNow(harness: Harness): Promise<boolean> {
-  return (await harness.snapshot(Proactive, BACKGROUND_CONTEXT))?.limit === 0;
-}
-
-/** Today's proactive rounds, the cap in force and whether it is the owner's own, for the readout. */
+/** Today's rounds of bot work, the cap in force and whether it is the owner's own, for the readout. */
 export async function runCap(
   tx: Tx,
   now: number,
@@ -178,18 +175,19 @@ export async function runCap(
 }
 
 /**
- * Today's one notice that proactive work waits for a cap (`run-cap` or `spend-cap`), in the caller's commit: at
- * `prefer` when it can push, otherwise wherever delivery says the owner is. A pause tells nothing.
+ * Today's one notice that work waits for a cap (`run-cap` or `spend-cap`), in the caller's commit: at `prefer` when it
+ * can push, otherwise wherever delivery says the owner is. A pause tells nothing, nor does a run cap of 0, which is one.
  */
 export async function tellHeld(
   tx: Tx,
   delivery: Delivery,
-  held: ProactiveHold,
+  held: BotWorkHold,
   prefer: DeliveryDestination | undefined,
   now: number,
 ): Promise<void> {
   switch (held) {
     case "run-cap":
+      if (await botWorkOff(tx)) return;
       await noticeCap(tx, await tx.doc(Proactive), delivery, prefer, now);
       return;
     case "spend-cap":

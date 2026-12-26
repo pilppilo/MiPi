@@ -17,6 +17,7 @@ import { mergeOrigins } from "../src/agent/egress-lock.ts";
 import { Origins } from "../src/agent/origin.ts";
 import {
   answerText,
+  BOT_RUN_ROUND_LIMIT,
   CAP_NOTICE,
   expectProactive,
   MIXED_FALLBACK,
@@ -111,8 +112,32 @@ const remind = (harness: Harness, chat: Conversation) =>
     );
   }, ctx);
 
+/** Work another bot hands over, as core admits it: the run cap counts it (MIPI-213). Its answer goes to Telegram. */
+const handOver = (harness: Harness, chat: Conversation) =>
+  harness.commit(async (tx) => {
+    const submissionId = await chat.admit(tx, {
+      type: "input",
+      content: stamp("Water the soil"),
+      requestId: "bot:1:soil",
+      whenBusy: "followUp",
+      onAbort: "keep",
+    });
+    await expectProactive(
+      tx,
+      {
+        submissionId,
+        sourceId: "bot:1:soil",
+        instruction: "Water the soil",
+        conversationId: chat.id,
+        destination: { kind: "telegram", chatId: CHAT },
+      },
+      clock.now,
+    );
+  }, ctx);
+
 /** Model rounds charged to today's run cap. */
-const rounds = async (harness: Harness) => (await harness.snapshot(Proactive, ctx))!.cap!.count;
+const rounds = async (harness: Harness) =>
+  (await harness.snapshot(Proactive, ctx))?.cap?.count ?? 0;
 
 const queued = async ({ harness }: Agent, chat: Conversation) =>
   queuedInputs(await harness.snapshot(InboxDoc, chat.id, ctx));
@@ -239,7 +264,7 @@ describe("Stop (MIPI-71)", () => {
 
   it("keeps a reminder's run counted as a reminder's when it starts after the Stop", async () => {
     const run = hanging();
-    // A round with a refused call: only in a reminder-only run is it charged to the day and reported as the reminder's.
+    // A round with a refused call: only in a reminder-only run is it reported as the reminder's.
     const tool = fauxAssistantMessage([fauxToolCall("schedule", {})], {
       stopReason: "toolUse",
     });
@@ -249,10 +274,8 @@ describe("Stop (MIPI-71)", () => {
       await web(chat, "long");
       await run.started;
       await remind(harness, chat);
-      const before = await rounds(harness);
       await control(harness).stop(chat, "stop-1");
       await agent.settle();
-      expect(await rounds(harness)).toBe(before + 1);
       expect(agent.sent).toEqual([
         {
           chatId: CHAT,
@@ -670,26 +693,26 @@ describe("steering (MIPI-71)", () => {
     );
   });
 
-  it("answers a web steer that joins a reminder's run, and stops charging its rounds to the day", async () => {
+  it("answers a web steer that joins a bot's run, and stops charging its rounds to the day", async () => {
     const round = toolRound();
     const second = toolRound();
     await withAgent([round.step, second.step, ...said("Soil is dry.")], async (agent) => {
       const { harness } = agent;
       const chat = await main(harness);
-      await remind(harness, chat);
+      await handOver(harness, chat);
       await round.started;
       const before = await rounds(harness);
       const steered = await web(chat, "and the roses?", "steer");
       round.release();
       await second.started;
-      // The reminder's own round is charged; from the steer on, it is the owner's run too.
+      // The bot work's own round is charged; from the steer on, it is the owner's run too.
       expect(await rounds(harness)).toBe(before + 1);
       second.release();
       expect(await steered.wait(ctx)).toMatchObject({ status: "done" });
       await agent.settle();
       expect(await rounds(harness)).toBe(before + 1);
-      expect(await texts(agent, chat)).toEqual(["Check the soil", "and the roses?"]);
-      // Once, as an answer: not as a notice about the reminder's failed tool.
+      expect(await texts(agent, chat)).toEqual(["Water the soil", "and the roses?"]);
+      // Once, as an answer: not as a notice about the failed tool.
       expect(agent.sent).toEqual([{ chatId: CHAT, text: "Soil is dry." }]);
     });
   });
@@ -708,12 +731,12 @@ describe("steering (MIPI-71)", () => {
     });
   });
 
-  it("still answers the steer when the daily cap ends the reminder's run first", async () => {
+  it("still answers the steer when the daily cap ends the bot's run first", async () => {
     const round = toolRound();
     await withAgent([round.step, ...said("Roses are fine.")], async (agent) => {
       const { harness } = agent;
       const chat = await main(harness);
-      await remind(harness, chat);
+      await handOver(harness, chat);
       await round.started;
       await harness.commit(async (tx) => {
         const state = await tx.doc(Proactive);
@@ -727,6 +750,32 @@ describe("steering (MIPI-71)", () => {
       );
       await agent.settle();
       expect(agent.sent).toEqual([{ chatId: CHAT, text: CAP_NOTICE }]);
+    });
+  });
+
+  it("never ends a run of a reminder and bot work at the daily cap, only at the bot's round limit", async () => {
+    const run = hanging();
+    const loop = Array.from({ length: BOT_RUN_ROUND_LIMIT + 2 }, () => toolRound());
+    for (const { release } of loop) release();
+    await withAgent([run.step, ...loop.map(({ step }) => step)], async (agent) => {
+      const { harness } = agent;
+      const chat = await main(harness);
+      await web(chat, "long");
+      await run.started;
+      await remind(harness, chat);
+      await handOver(harness, chat);
+      // Room for the work's first round and two more: the run goes on well past it.
+      await harness.commit(async (tx) => {
+        (await tx.doc(Proactive)).limit = 3;
+      }, ctx);
+      // The Stop leaves both queued, so they start together as a run of their own.
+      await control(harness).stop(chat, "stop-1");
+      await agent.settle();
+      expect(agent.sent.map(({ text: sent }) => sent).sort()).toEqual([
+        `The bot's work stopped after ${BOT_RUN_ROUND_LIMIT} rounds.`,
+        `The reminder "Check the soil" stopped after ${BOT_RUN_ROUND_LIMIT} rounds.`,
+      ]);
+      expect(await rounds(harness)).toBe(3);
     });
   });
 

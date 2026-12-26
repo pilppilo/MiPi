@@ -3,7 +3,7 @@ import { defang } from "../lib/fence.ts";
 import { isArchived } from "./archive.ts";
 import { BOT_HOP_LIMIT, BOT_REPLY_KIND, BotHops } from "./bot-hops.ts";
 import type { Delivery, DeliveryAdapter, DeliveryDestination } from "./delivery.ts";
-import { heldUntil, measureToday, proactiveHold, runsOff } from "./gates.ts";
+import { botWorkHold, botWorkOff, heldUntil, measureToday, tellHeld } from "./gates.ts";
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
 import {
   defineDoc,
@@ -327,10 +327,12 @@ export async function deliverBotReplies(
         !(await isArchived(tx, conversation.id)) &&
         (await tx.submissionByRequest(conversation.id, requestId)) === undefined
       ) {
-        const hold = await proactiveHold(tx, now);
-        // A deployment that disables background runs can resume the replies when it is enabled again.
+        const hold = await botWorkHold(tx, now);
+        // A cap of 0, or a deployment that is paused, can resume the replies when it is enabled again.
         if (hold !== undefined) {
-          if (hold === "paused" || (await runsOff(tx))) return Infinity;
+          if (hold === "paused" || (await botWorkOff(tx))) return Infinity;
+          // The reminders used to say it, but the cap no longer holds them (MIPI-213).
+          if (hold === "run-cap") await tellHeld(tx, delivery, hold, reply.ownerReply, now);
           return heldUntil(tx, hold, now, true);
         }
         await admitBotInput(

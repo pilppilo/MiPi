@@ -202,12 +202,14 @@ describe("Settings → Usage", () => {
     expect(free).toContain("list-price estimate");
     expect(free).toContain("$0.50 · no daily cap");
     expect(free).toContain("3 of 50 rounds");
-    expect(free).toContain("Reminders &amp; bot work");
+    expect(free).toContain("Bot work");
+    expect(free).toContain("3 of 50 rounds of bot work used");
+    expect(free).not.toContain("Reminders");
     expect(free).not.toMatch(/scheduled runs/i);
     expect(free).toContain("Nothing on hold");
     // The round cap is no `HoldReason`, so the page says it from the figures.
     const reached = readout({ runs: { used: 50, cap: 50 } });
-    expect(reached).toContain("Daily round cap reached");
+    expect(reached).toContain("Daily round cap reached: bot work stops until tomorrow.");
     expect(reached).not.toContain("Nothing on hold");
     expect(readout({ runs: { used: 0, cap: 0 } })).toContain("the daily round cap is 0");
     const capped = readout({ cap: 0.5, held: "spend-cap" });

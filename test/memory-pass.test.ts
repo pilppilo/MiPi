@@ -413,7 +413,7 @@ describe("the memory pass", () => {
     }
   });
 
-  it("doesn't ask while memory is full, the runs are paused, today's cap is used, or the profile has no remember", async () => {
+  it("doesn't ask while memory is full, MiPi is paused, today's cap is used, or the profile has no remember", async () => {
     const agent = await openAgent([say("ok"), say("ok"), say("ok"), say("ok")]);
     try {
       const full = await chat(agent, "I like tea.", "web:1");
@@ -433,12 +433,12 @@ describe("the memory pass", () => {
 
       const paused = await chat(agent, "I like coffee.", "web:2");
       await agent.harness.commit(async (tx) => {
-        (await tx.doc(Proactive)).limit = 0;
+        (await tx.doc(Spend)).paused = true;
       }, ctx);
       idle(agent);
       expect(await agent.pass.pass(paused.id)).toBe(false);
       await agent.harness.commit(async (tx) => {
-        (await tx.doc(Proactive)).limit = 50;
+        delete (await tx.doc(Spend)).paused;
         (await tx.doc(MemoryPassDoc)).cap = {
           day: chicagoDay(agent.clock.now),
           count: PASS_DAILY_CAP,
@@ -611,7 +611,7 @@ describe("the memory pass", () => {
     }
   });
 
-  it("sets no wake while memory is full or the runs are paused, and one again once they aren't", async () => {
+  it("sets no wake while memory is full or MiPi is paused, and one at a run cap of 0", async () => {
     const agent = await openAgent([say("Noted.")]);
     try {
       await chat(agent, "I like tea.", "web:1");
@@ -630,13 +630,15 @@ describe("the memory pass", () => {
 
       await agent.harness.commit(async (tx) => {
         (await tx.doc(MemoryDoc)).lessons = [];
-        (await tx.doc(Proactive)).limit = 0;
+        (await tx.doc(Spend)).paused = true;
       }, ctx);
       await agent.pass.run();
       expect(agent.pass.wake()).toEqual({ active: false });
 
       await agent.harness.commit(async (tx) => {
-        (await tx.doc(Proactive)).limit = 50;
+        delete (await tx.doc(Spend)).paused;
+        // Bot work's own switch (MIPI-213): the pass goes on.
+        (await tx.doc(Proactive)).limit = 0;
       }, ctx);
       await agent.pass.run();
       expect(agent.pass.wake().at).toBe(due);
@@ -692,7 +694,7 @@ describe("the memory pass", () => {
         notBefore: midnight,
         heldFor: "spend-cap",
       });
-      // Reached, not 0: the round cap never holds a pass.
+      // The round cap never holds a pass.
       await agent.harness.commit(async (tx) => {
         const proactive = await tx.doc(Proactive);
         proactive.limit = 1;

@@ -170,7 +170,7 @@ export function SettingsUsageView({
 
 /** The one line that says whether MiPi is within today's cap. */
 function Summary({ usage }: { readonly usage: UsageReadout }) {
-  const runs = `${usage.runs.used} of ${usage.runs.cap} rounds of reminders and bot work used`;
+  const runs = `${usage.runs.used} of ${usage.runs.cap} rounds of bot work used`;
   const text =
     usage.cap === undefined
       ? `No daily cap: ${formatCost(usage.spent)} so far today, with ${runs}.`
@@ -276,10 +276,7 @@ function Today({ usage }: { readonly usage: UsageReadout }) {
             : `${formatCost(usage.spent)} of ${formatCost(usage.cap)} daily cap`
         }
       />
-      <InfoRow
-        title="Reminders &amp; bot work"
-        value={`${usage.runs.used} of ${usage.runs.cap} rounds`}
-      />
+      <InfoRow title="Bot work" value={`${usage.runs.used} of ${usage.runs.cap} rounds`} />
       {holds.length === 0 ? (
         <InfoRow title="On hold" value="Nothing on hold" />
       ) : (

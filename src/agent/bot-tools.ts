@@ -22,7 +22,7 @@ import {
 } from "./bots.ts";
 import { connectorsOf } from "./connectors.ts";
 import { bindChannel, ConversationMeta } from "./conversations.ts";
-import { measureToday, proactiveHold } from "./gates.ts";
+import { botWorkHold, measureToday, tellHeld } from "./gates.ts";
 import {
   ConversationIdle,
   defineDoc,
@@ -501,13 +501,14 @@ async function sendBotWork(
 ): Promise<SentWork> {
   const to = await api.conversation(work.to, context);
   if (to === undefined) throw new Error(work.gone);
-  const { origins, diag } = connectorsOf(api.registry);
+  const { delivery, origins, diag } = connectorsOf(api.registry);
   // pi-ledger L12: store the target admission, its hop and the pending reply atomically.
   const requestId = workRequestId(api);
   const redirect = work.mode === "redirect";
   const now = api.now();
   await api.commit((tx) => measureToday(tx, now), context);
-  // A hold ends the commit without a write; it is recorded and refused after the commit returns.
+  // A hold admits nothing: the commit only tells the owner once a day that the run cap is reached. It is recorded and
+  // refused after the commit returns.
   const outcome = await api
     .commit(async (tx): Promise<SentWork> => {
       const receipt = await tx.doc(BotToolReceipt, api.taskId);
@@ -526,8 +527,13 @@ async function sendBotWork(
       const inputs = await origins.runInputs(tx, api.conversationId);
       const hop = 1 + (await maxBotHop(tx, inputs));
       if (hop > BOT_HOP_LIMIT) throw new Error(`The bot message hop limit is ${BOT_HOP_LIMIT}.`);
-      const hold = await proactiveHold(tx, now);
-      if (hold !== undefined) return { kind: "held", gate: hold };
+      const hold = await botWorkHold(tx, now);
+      if (hold !== undefined) {
+        if (hold === "run-cap") {
+          await tellHeld(tx, delivery, hold, await origins.replyTo(tx, api.conversationId), now);
+        }
+        return { kind: "held", gate: hold };
+      }
       const tainted =
         work.tainted &&
         (await contextTouched(

@@ -24,6 +24,7 @@ import { createBot, createCobot, createSideChat, ensureBots } from "../src/agent
 import { composeMipi } from "../src/agent/composition.ts";
 import { mergeOrigins, readOrigins } from "../src/agent/egress-lock.ts";
 import { Proactive } from "../src/agent/proactive.ts";
+import { Spend } from "../src/agent/spend.ts";
 import type { ExtensionRouteInput } from "../src/agent/routes.ts";
 import { AgentSettings, withOwnOrigin } from "../src/agent/settings.ts";
 import { Vault } from "../src/agent/vault.ts";
@@ -641,7 +642,7 @@ describe("waking the chat", () => {
     text: "Signing in to the plug Cloud finished. Tell the owner.",
   };
 
-  it("admits to a Telegram chat, sends the plain words there while runs are held, and skips an archived bot", () =>
+  it("admits to a Telegram chat, sends the plain words there while MiPi is paused, and skips an archived bot", () =>
     withAgent("wake", async ({ bot, composition, harness }) => {
       const writer = await bot("Writer");
       const context = {
@@ -672,9 +673,22 @@ describe("waking the chat", () => {
         await wakeChat(context, { conversationId: writer, destination: telegram }, message),
       ).toBe("already");
 
-      // Runs held (the day's cap is 0): Telegram gets MiPi's plain words, without the model.
+      // The run cap is bot work's (MIPI-213): a wake is admitted at 0, and never counted.
       await harness.commit(async (tx) => {
         (await tx.doc(Proactive)).limit = 0;
+      }, ctx);
+      expect(
+        await wakeChat(
+          context,
+          { conversationId: writer, destination: telegram },
+          { ...message, requestId: "plug:oauth:plg_0000000000000001:t0" },
+        ),
+      ).toBe("admitted");
+      expect((await harness.snapshot(Proactive, ctx))?.cap).toBeUndefined();
+
+      // Paused: Telegram gets MiPi's plain words, without the model.
+      await harness.commit(async (tx) => {
+        (await tx.doc(Spend)).paused = true;
       }, ctx);
       const held = { ...message, requestId: "plug:oauth:plg_0000000000000001:t2" };
       expect(await wakeChat(context, { conversationId: writer, destination: telegram }, held)).toBe(

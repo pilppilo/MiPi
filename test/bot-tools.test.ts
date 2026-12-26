@@ -58,7 +58,7 @@ import {
   ChannelBindings,
   ConversationMeta,
 } from "../src/agent/conversations.ts";
-import { CAP_NOTICE, Proactive, RUN_ROUND_LIMIT } from "../src/agent/proactive.ts";
+import { BOT_RUN_ROUND_LIMIT, CAP_NOTICE, Proactive } from "../src/agent/proactive.ts";
 import { SPEND_NOTICE, Spend } from "../src/agent/spend.ts";
 import { chicagoDay } from "../src/lib/cap-day.ts";
 import { MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
@@ -1744,6 +1744,7 @@ describe("main bot tools", () => {
     try {
       await harness.commit(async (tx) => {
         (await tx.doc(Proactive)).limit = 1;
+        (await tx.doc(TelegramChannel)).lastChat = 5150;
         await createBot(
           tx,
           {
@@ -1775,6 +1776,11 @@ describe("main bot tools", () => {
           detail: { gate: "run-cap", at: "message_bot" },
         }),
       ]);
+      // The owner is told, once a day (MIPI-213): no reminder is held by the cap any more, to say it.
+      await send(main, "web:three", "and again");
+      await harness.waitForIdle(ctx);
+      const told = (await harness.snapshot(TelegramOutbox, ctx))!.replies;
+      expect(told.flatMap(({ chunks }) => chunks.map(({ text }) => text))).toEqual([CAP_NOTICE]);
       expect((await harness.snapshot(BotReplies, ctx))?.pending ?? []).toEqual([]);
     } finally {
       answers.close();
@@ -1804,6 +1810,8 @@ describe("main bot tools", () => {
           return say("Notes ready.");
         }
         if (text.includes("[bot:PiDu")) {
+          if (text.includes(`stopped after ${BOT_RUN_ROUND_LIMIT} rounds`))
+            return say("Told that it stopped.");
           return say(
             text.includes("failed tool (missing)") && text.includes("Notes ready.")
               ? "Summary delivered with the tool failure."
@@ -1854,8 +1862,13 @@ describe("main bot tools", () => {
             expect(texts).toEqual(["Acknowledged.", "Summary delivered with the tool failure."]);
             break;
           case "round-limit":
-            expect(texts).toContain(`The bot's work stopped after ${RUN_ROUND_LIMIT} rounds.`);
-            expect(delegated).toBe(RUN_ROUND_LIMIT);
+            // The owner hears it, and so does the bot that asked (MIPI-213), whose answer goes to the same chat.
+            expect(texts).toEqual([
+              "Acknowledged.",
+              `The bot's work stopped after ${BOT_RUN_ROUND_LIMIT} rounds.`,
+              "Told that it stopped.",
+            ]);
+            expect(delegated).toBe(BOT_RUN_ROUND_LIMIT);
             expect((await harness.snapshot(BotReplies, ctx))?.pending ?? []).toEqual([]);
             break;
           case "daily-cap":

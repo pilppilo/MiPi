@@ -176,7 +176,7 @@ describe("delivery", () => {
     try {
       await harness.commit(async (tx) => {
         const proactive = await tx.doc(Proactive);
-        proactive.limit = 0;
+        proactive.limit = 1;
         (await tx.doc(WebPushSubscriptions)).subscriptions = [
           {
             id: "wps_0000000000000001",
@@ -187,7 +187,7 @@ describe("delivery", () => {
             createdAt: NOON,
           },
         ];
-        // No chat has written, and the held reminder answers on the web.
+        // No chat has written, and the held bot work answers on the web.
         await tellHeld(tx, delivery, "run-cap", { kind: "web", conversationId: 1 }, NOON);
       }, ctx);
       expect((await harness.snapshot(TelegramOutbox, ctx))?.replies ?? []).toEqual([]);
