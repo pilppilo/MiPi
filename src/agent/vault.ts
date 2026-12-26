@@ -364,8 +364,8 @@ export interface SecretCall {
   /**
    * The owner allowed this change (a `POST`) outright in the calling extension's settings, as a tool set to Allow, so
    * it goes without a card. Only for a change: a read follows the secret's access as always. The vault still checks
-   * everything else, asks when it would carry private data to another host (MIPI-119) or under "Always ask"
-   * (`approve`), and audits it under the caller's tool name.
+   * everything else, asks under "Always ask" (`approve`), or when an external turn (the relay, another bot) would carry
+   * private data to another host (MIPI-119, MIPI-233), and audits it under the caller's tool name.
    *
    * The contract a caller takes on by setting this: the owner's own setting in that extension already pinned both the
    * destination (an address the owner typed, such as a plug's URL) and the action (one named tool). So it stands in
