@@ -1229,6 +1229,7 @@ describe("drafts and instant send (MIPI-129)", () => {
 
     it("keeps the plans that come with the work, and lets them go with it (MIPI-174)", () => {
       const made = working();
+      made.transport.receive(snapshot([...CONTROL, "workers", "plans"]));
       expect(made.client.getState().plans.size).toBe(0);
       const plan = {
         entries: [{ id: "s1", content: "Read", status: "in_progress" }],
@@ -1244,6 +1245,14 @@ describe("drafts and instant send (MIPI-129)", () => {
       made.transport.receive({ type: "workers.list", workers: [row("thinking")] });
       expect(made.client.getState().plans.size).toBe(0);
       expect(made.client.getState().workers).toHaveLength(1);
+      // An agent that doesn't say it has plans: none are kept.
+      made.transport.receive(snapshot([...CONTROL, "workers"]));
+      made.transport.receive({
+        type: "workers.list",
+        workers: [row("thinking")],
+        plans: [{ conversationId: 1, ...plan }],
+      });
+      expect(made.client.getState().plans.size).toBe(0);
     });
 
     it("reads an activity a newer agent added as plain work", () => {

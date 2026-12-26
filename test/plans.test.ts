@@ -11,6 +11,7 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import {
+  CompactionEntry,
   type Conversation,
   type ConversationId,
   Harness,
@@ -84,6 +85,8 @@ async function open(storage = new MemoryStorage(), config: Partial<AgentConfig> 
           : (asked?.content ?? [])
               .map((part) => (part.type === "text" ? part.text : ""))
               .join("\n");
+      // A compaction asks for a summary of the messages, which may hold a plan call of their own.
+      if (text.includes("<conversation>")) return say("A summary.");
       if (last.role !== "toolResult") {
         const plan = /plan (\{.*\})/.exec(text)?.[1];
         if (plan !== undefined) {
@@ -241,6 +244,7 @@ describe("a plan's steps", () => {
     expect(planText(entries)).toBe(
       "1 of 3 completed, 1 in progress, 1 pending, 1 cancelled.\n[x] a\n[-] b\n[ ] c\n[~] d",
     );
+    expect(planText([step("a", "cancelled")])).toBe("1 cancelled.\n[-] a");
   });
 
   it("are read out of a JSON string, and nothing else is guessed at", () => {
@@ -323,6 +327,25 @@ describe("update_plan", () => {
       await agent.plan([step("Water the ferns", "completed")]);
       await agent.say("thanks");
       expect(new Set(agent.prompts)).toEqual(new Set([first]));
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("outlasts a compaction, for the bot and for the owner", async () => {
+    const agent = await open();
+    try {
+      await agent.say("hello");
+      await agent.plan([step("One", "completed"), step("Two", "in_progress")]);
+      const plan = await agent.shown();
+      await agent.main.configure({ compaction: { keepRecentTokens: 1 } }, ctx);
+      await agent.main.compact(undefined, ctx);
+      await eventually(async () => {
+        const entries = await agent.main.entries({ order: "descending" }, 20, undefined, ctx);
+        return entries.items.some((entry) => CompactionEntry.is(entry));
+      }, "the compaction");
+      expect(await agent.shown()).toEqual(plan);
+      expect((await agent.plan(undefined)).text).toContain("[~] Two");
     } finally {
       await agent.harness.close(ctx);
     }

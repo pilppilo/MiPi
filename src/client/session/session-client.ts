@@ -633,7 +633,10 @@ export class SessionClient {
     }
     if (parsed.type === "workers.list") {
       if (this.#capabilities.has("workers")) {
-        this.#setWorkers(parsed.workers, parsed.plans);
+        this.#setWorkers(
+          parsed.workers,
+          this.#capabilities.has("plans") ? parsed.plans : undefined,
+        );
       }
       return;
     }

@@ -216,7 +216,7 @@ import { HISTORY_SEARCH_SCAN_LIMIT, searchConversations } from "./history-search
 import { listVisible, OWNER_ALL_SCOPE, OWNER_SCOPE } from "./visibility.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
 import { RunControl } from "./run-control.ts";
-import { readWork, WorkerWatch, workFrame } from "./worker-status.ts";
+import { readWork, WorkerWatch, workFrame, type WorkState } from "./worker-status.ts";
 import { BrowserMeter } from "./browser-meter.ts";
 import { BrowserControl, BrowserMeterSource } from "./browser-control.ts";
 import { browserSettingsOf, BrowserSettingsDoc } from "./browser-settings.ts";
@@ -584,6 +584,8 @@ export class MipiAgent extends DurableObject<Env> {
   #approvals: ApprovalWatch | undefined;
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
   readonly #typingConnections = new Set<WebSocket>();
+  /** Sockets about to be sent their first `workers.list`: a broadcast of it meanwhile leaves them out. */
+  readonly #connecting = new Set<WebSocket>();
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
   /**
    * The diagnostic log (COD-216, `diag.ts`): raw SQLite outside Pi Durable, so it records in every state. Nothing is
@@ -2294,7 +2296,7 @@ export class MipiAgent extends DurableObject<Env> {
         open: () => this.#openConversations(),
         watched: () => this.#connections().length > 0,
         onList: (work) => {
-          if (this.#harness === harness) this.#broadcast(workFrame(work));
+          if (this.#harness === harness) this.#broadcast(workFrame(work), this.#connecting);
         },
         report: (error) => {
           if (this.#harness === harness && this.#state.kind === "open") {
@@ -3133,6 +3135,7 @@ export class MipiAgent extends DurableObject<Env> {
     } finally {
       reciprocateClose(socket, code, reason);
     }
+    this.#tabClosed();
   }
 
   override async webSocketError(socket: WebSocket, error: unknown): Promise<void> {
@@ -3153,6 +3156,14 @@ export class MipiAgent extends DurableObject<Env> {
     } catch (handlerError) {
       reportError("Session WebSocket error cleanup failed", handlerError);
     }
+    this.#tabClosed();
+  }
+
+  /** The tabs still open stop being sent the plan of a chat that only the closed one showed (MIPI-174). */
+  #tabClosed(): void {
+    if (this.#connections().length === 0) return;
+    const plans = this.#workers?.opened();
+    if (plans !== undefined) this.ctx.waitUntil(plans);
   }
 
   async #connect(server: WebSocket): Promise<void> {
@@ -3173,7 +3184,20 @@ export class MipiAgent extends DurableObject<Env> {
       approvals: (this.#approvals?.list ?? []).map(wireApprovalSummary),
     });
     this.#send(server, { type: "bot.marks", marks: await readBotMarks(this.#harness) });
-    this.#send(server, workFrame((await this.#workers?.refresh()) ?? { workers: [], plans: [] }));
+    // Counted as open already, so its first list has the chat's plan. What this read finds goes to the other tabs; this
+    // one gets it once, here.
+    setConnectionState(server, {
+      ...(connectionState(server) ?? { username: "Guest" }),
+      conversationId: bound,
+    });
+    this.#connecting.add(server);
+    let work: WorkState | undefined;
+    try {
+      work = await this.#workers?.refresh();
+    } finally {
+      this.#connecting.delete(server);
+    }
+    this.#send(server, workFrame(work ?? { workers: [], plans: [] }));
     await this.#watchConversation(server, bound);
   }
 
@@ -4521,9 +4545,11 @@ export class MipiAgent extends DurableObject<Env> {
     for (const socket of subscribed) this.#sendMessage(socket, message);
   }
 
-  #broadcast(event: ServerEvent): void {
+  #broadcast(event: ServerEvent, except?: ReadonlySet<WebSocket>): void {
     const message = JSON.stringify(event);
-    for (const socket of this.#connections()) this.#sendMessage(socket, message);
+    for (const socket of this.#connections()) {
+      if (except?.has(socket) !== true) this.#sendMessage(socket, message);
+    }
   }
 
   #send(socket: WebSocket, event: ServerEvent): void {

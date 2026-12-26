@@ -120,7 +120,8 @@ export function planText(entries: readonly SentStep[]): string {
   const count = (status: PlanStepStatus) =>
     entries.filter((entry) => entry.status === status).length;
   const counts = [
-    `${completed} of ${total} completed`,
+    // Every step dropped: there is nothing to count.
+    ...(total === 0 ? [] : [`${completed} of ${total} completed`]),
     ...(["in_progress", "pending", "cancelled"] as const).flatMap((status) =>
       count(status) === 0 ? [] : [`${count(status)} ${status.replace("_", " ")}`],
     ),
