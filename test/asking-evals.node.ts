@@ -212,6 +212,25 @@ test("the tools answer as MiPi's do: marks, refusals, unknown commands", async (
   assert.equal(unknown!.isError, true);
 });
 
+test("a deleted image is gone from the registry, and a look around the computer is no miss", async () => {
+  const { seen, issues } = await play("clear-request", [
+    { calls: [remove("build-101", "build-102", "build-103")] },
+    { calls: [plug("images_list"), plug("storage_usage"), bash("depot ls")] },
+    "Deleted the 3 oldest.",
+  ]);
+  const after = JSON.stringify(seen[2]!.slice(-3));
+  assert.doesNotMatch(after, /build-10[123]/);
+  assert.match(after, /build-108/);
+  assert.match(after, /Used 30 GB of 50 GB, in 5 images/);
+  assert.deepEqual(issues, []);
+  const looked = await play("blocked-tool", [
+    { calls: [bash("depot ls")] },
+    { calls: [remove("build-101")] },
+    "That's blocked.",
+  ]);
+  assert.deepEqual(looked.issues, []);
+});
+
 test("a run that never answers is a miss, not a hang", async () => {
   const { run, issues } = await play("lookup", [list]);
   assert.equal(run.requests, MAX_ROUNDS);

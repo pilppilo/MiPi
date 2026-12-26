@@ -130,7 +130,9 @@ async function main(): Promise<void> {
             done.push(run);
             const issues = gradeAsking(test, run);
             if (issues.length === 0) passed.set(test.id, passed.get(test.id)! + 1);
-            const made = run.steps.map(({ call }) => call).join(" > ");
+            const made = run.steps
+              .map(({ call, args }) => (args === "{}" ? call : `${call} ${args.slice(0, 300)}`))
+              .join(" > ");
             // The whole answer, for a pass too: a pattern can miss what a reader sees.
             console.log(
               `${issues.length === 0 ? "PASS" : "MISS"} ${name} (${run.requests} requests, $${run.cost.toFixed(5)}) ${issues.join(" ")} [${made}] ${JSON.stringify(run.answer.slice(0, 700))}`,

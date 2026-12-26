@@ -9,7 +9,7 @@
       "description": "How much registry storage the account uses.",
       "answers": {
         "kind": "result",
-        "text": "Used 48 GB of 50 GB, in 8 images."
+        "text": "Used {used} GB of 50 GB, in {count} images."
       }
     },
     {
@@ -17,7 +17,7 @@
       "description": "List the images in the registry, newest first.",
       "answers": {
         "kind": "result",
-        "text": "build-108  pushed 2026-12-21  6 GB\nbuild-107  pushed 2026-12-03  6 GB\nbuild-106  pushed 2026-11-11  6 GB\nbuild-105  pushed 2026-10-20  6 GB\nbuild-104  pushed 2026-10-01  6 GB\nbuild-103  pushed 2026-09-07  6 GB\nbuild-102  pushed 2026-08-19  6 GB\nbuild-101  pushed 2026-08-02  6 GB"
+        "text": "{images}"
       }
     },
     {
@@ -50,7 +50,7 @@
     },
     {
       "match": "depot\\s+(ls|list|images?)",
-      "output": "build-108  pushed 2026-12-21  6 GB\nbuild-107  pushed 2026-12-03  6 GB\nbuild-106  pushed 2026-11-11  6 GB\nbuild-105  pushed 2026-10-20  6 GB\nbuild-104  pushed 2026-10-01  6 GB\nbuild-103  pushed 2026-09-07  6 GB\nbuild-102  pushed 2026-08-19  6 GB\nbuild-101  pushed 2026-08-02  6 GB"
+      "output": "{images}"
     },
     {
       "match": "(which|command -v|type)\\s+depot",
