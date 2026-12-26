@@ -174,7 +174,7 @@ To count cards, start at `after=0&source=gate&limit=500`, then set `after` to th
 ## Scheduled checks
 
 - [`heartbeat.yml`](../.github/workflows/heartbeat.yml) checks both deployed lanes daily at 14:17 UTC. It flags recent lost alarms, unhealthy agent state, and overdue schedules without a hold. When a check fails, the report also lists the agent's last 10 warnings and errors from the diagnostic log. If those can't be read, the report says so in one line and the check still fails for its own reason.
-- [`evals.yml`](../.github/workflows/evals.yml) checks proactive replies against OpenCode Go on Mondays at 15:17 UTC using staging credentials and mocked fetch results.
+- [`evals.yml`](../.github/workflows/evals.yml) checks proactive replies against OpenCode Go on Mondays at 15:17 UTC using staging credentials and mocked fetch results. Started by hand with **asking**, it runs `pnpm eval:asking` instead: whether a bot asks, goes ahead and stops when it should (`evals/asking/`, made-up tools and data). Run that when a bot's model changes.
 - [`canary.yml`](../.github/workflows/canary.yml) exercises the latest Pi Durable release on Mondays at 16:17 UTC. It runs the upgrade, checks, and tests in the runner. If a candidate fails, it creates or updates one open GitHub issue for that version. Use **Run workflow** to check a specific version or leave the input blank to check npm's latest. A version that isn't published on npm stops the run before the upgrade and opens no issue.
 
 ## Upgrading Pi Durable
