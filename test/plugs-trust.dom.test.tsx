@@ -122,6 +122,11 @@ describe("Settings → Plugs: data trust (MIPI-154)", () => {
     const sent = api();
     await show();
     expect(document.body.textContent).toContain("MiPi suggests My service");
+    // What Allow means is said beside the setting, with what it gives up (MIPI-233).
+    expect(document.body.textContent).toContain(
+      "allowed tool runs without asking on your own turns and reminders, also when the chat holds private data",
+    );
+    expect(document.body.textContent).toContain("Choose Ask first for a tool you're unsure about");
     pickChoice(choiceTrigger("This service is"), "My service");
     await settle();
     click(button("Save"));

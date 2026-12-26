@@ -147,7 +147,7 @@ With its switch on, a bot has eleven tools. Each works only on your own turns (n
 - **The file tools never read, list or change secrets:** `.env` and its variants, `.dev.vars`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`, `.netrc`, `.npmrc`, key files (`id_rsa`, `*.pem`, `*.key`, …), password databases, `AppData` and the like, in any folder.
 - **Folder discovery** shows one level of names and hides secret and system folders. With no path given, it starts in the PC's resolved home folder. Links can appear in the listing, and selecting one by path is refused. Settings and `pnpm computers folders` use the same listing.
 - **Adding a folder always asks.** The PC confirms it is a real folder, not a link, before the card. If the chat has read anything from outside, the card says so. An approved folder stays until you remove it in Settings.
-- **What a PC says is untrusted.** It reaches the model fenced, as data, and a chat that read it can't write memory in that turn. The chat then holds private data from that PC (`computer:<id>`), so a later web fetch or plug call that could carry it out asks you first.
+- **What a PC says is untrusted.** It reaches the model fenced, as data, and a chat that read it can't write memory in that turn. The chat then holds private data from that PC (`computer:<id>`), so a web page opens only at an address MiPi has already seen, and a plug change asks you first, unless you set that tool to **Allow** ([Plugs](plugs.md#permissions)).
 
 ### Changing files and running commands
 

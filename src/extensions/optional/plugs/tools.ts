@@ -6,9 +6,9 @@
  * Only a bot (MiPi, a purpose bot, or a cobot for its bot) uses plugs, and only those the owner granted it. `plug_call`
  * declares whether a call only reads (`reads.ts`), and core lets such a call run unless the owner blocked the tool
  * (MIPI-199). Until MIPI-201 the tool still asks for the rest itself. Each tool is Allow, Ask first or Block: on the
- * owner's own turn an allowed change runs whatever the chat read, unless the chat holds private data its destination may
- * not take (the egress lock, MIPI-119, weighed by each plug's trust, MIPI-154: `plugDecision`). On a bot's or the relay's
- * turn it also asks while the chat can see outside content (MIPI-201). A signed-in plug's call
+ * owner's own turn, a reminder's or a sign-in's return, an allowed change runs whatever the chat read or holds (MIPI-233).
+ * On a bot's or the relay's turn it asks while the chat can see outside content (MIPI-201), and asks or is refused while
+ * the chat holds private data (the egress lock, MIPI-119, weighed by each plug's trust, MIPI-154: `plugDecision`). A signed-in plug's call
  * goes through the Vault (`fetchWithSecret`), which applies the secret's own policy, asks for it, audits it and scrubs
  * it; a public plug's goes out directly, by the same outbound rules.
  */

@@ -213,15 +213,16 @@ const hostsIn = (entries: readonly PrivateOriginEntry[]): string[] =>
 
 /**
  * The one policy `plug_list` and `plug_call` share (MIPI-154). Blocked first. On the owner's turn, or one the owner set
- * up (a reminder, a sign-in's return), held data the destination may not take asks: data going to an outside or
- * public plug, or data from a source that can't be shared (a Vault item, an outside plug, one no longer the owner's)
- * going to one of the owner's services; otherwise Ask first asks and Allow runs. On an external turn (the relay,
+ * up (a reminder, a sign-in's return), Allow runs whatever private data the chat holds (MIPI-233), and Ask first asks,
+ * naming the held data the destination may not take where there is some: data going to an outside or public plug, or
+ * data from a source that can't be shared (a Vault item, an outside plug, one no longer the owner's) going to one of
+ * the owner's services. On an external turn (the relay,
  * another bot, or anything not registered as the owner's) with no private data, the tool's setting stands, but Allow
  * still asks while the chat can see outside content (MIPI-201): a page one bot read could otherwise write through
  * another's allowed plug. With only data the owner's service may take, it asks; with anything else it is refused.
  *
- * The Vault's own "Always ask" on a signed-in plug's item (`vaultAlwaysAsk`) asks where the lock would let the call
- * run or ask only for Ask first. `plug_call` folds in any other reason the Vault gives when it sends.
+ * The Vault's own "Always ask" on a signed-in plug's item (`vaultAlwaysAsk`) asks where the call would run or ask only
+ * for Ask first. `plug_call` folds in any other reason the Vault gives when it sends.
  */
 export function plugDecision(input: {
   readonly plug: TrustedPlug & Pick<PlugConfig, "permission" | "toolPermissions">;
@@ -262,7 +263,8 @@ export function plugDecision(input: {
         : { kind: "refuse", hosts: hostsIn(held) };
     case "owner":
     case "owner-automated":
-      if (blocking.length > 0) {
+      // The owner's Allow stands over the lock on their own turns (MIPI-233); `askReason` does the same for the Vault.
+      if (permission !== "allow" && blocking.length > 0) {
         return {
           kind: "ask",
           reason: mine ? "non-plug-source" : "data-going-outside",

@@ -1137,25 +1137,36 @@ describe("the plug tools", () => {
       ]);
     }));
 
-  it("asks before a change on a public plug while the chat holds private data from another host (MIPI-119)", () =>
-    withAgent("egress", async ({ addPlug, bot, decide, harness, server, turn }) => {
+  it("asks before an Ask first change on a public plug while the chat holds private data from another host (MIPI-119)", () =>
+    withAgent("egress", async ({ addPlug, bot, decide, harness, pending, server, turn }) => {
       const writer = await bot("Writer");
       const holder = await bot("Holder");
-      await addPlug({ auth: { kind: "none" }, bots: [writer, holder], permission: "allow" });
+      const id = await addPlug({
+        auth: { kind: "none" },
+        bots: [writer, holder],
+        permission: "allow",
+      });
       vi.stubGlobal("fetch", (input: RequestInfo, init?: RequestInit) =>
         server.handle(new Request(input, init)),
       );
 
       const [clean] = await (await turn(writer, "web", [plugChange()]))();
       expect(clean!.isError).toBe(false);
+      await harness.commit(async (tx) => {
+        (await tx.doc(PlugsDoc)).plugs.find((plug) => plug.id === id)!.permission = "ask";
+      }, ctx);
       const calls = server.seen.length;
 
-      // A chat that holds private data from another host: even an allowed tool asks (the egress lock).
+      // A chat that holds private data from another host: the card says so (the egress lock).
       await harness.commit(
         (tx) => mergeOrigins(tx, holder as ConversationId, ["private.example"]),
         ctx,
       );
       const locked = await turn(holder, "web", [plugChange()]);
+      const { ref } = await pending();
+      expect((await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx))?.reasonCode).toBe(
+        "data-going-outside",
+      );
       await decide("approve");
       expect((await locked())[0]!.isError).toBe(false);
       expect(server.seen.length).toBeGreaterThan(calls);
@@ -1200,7 +1211,8 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
     readonly external: Outcome;
   };
   const ROWS: readonly Row[] = [
-    // The turn read the plug list, which is outside content: Allow waits on a turn that isn't the owner's (MIPI-201).
+    // `workitem` is on Allow, so on the owner's turns and reminders it runs whatever the chat holds (MIPI-233). The turn
+    // read the plug list, which is outside content: Allow waits on a turn that isn't the owner's (MIPI-201).
     {
       held: "none",
       to: "mine",
@@ -1221,16 +1233,16 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
       held: "mineA",
       to: "outside",
       tool: "workitem",
-      owner: "ask:data-going-outside",
-      automated: "ask:data-going-outside",
+      owner: "ran",
+      automated: "ran",
       external: "refused",
     },
     {
       held: "mineA",
       to: "public",
       tool: "workitem",
-      owner: "ask:data-going-outside",
-      automated: "ask:data-going-outside",
+      owner: "ran",
+      automated: "ran",
       external: "refused",
     },
     {
@@ -1245,24 +1257,24 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
       held: "vaultA",
       to: "mine",
       tool: "workitem",
-      owner: "ask:non-plug-source",
-      automated: "ask:non-plug-source",
+      owner: "ran",
+      automated: "ran",
       external: "refused",
     },
     {
       held: "outsideA",
       to: "mine",
       tool: "workitem",
-      owner: "ask:non-plug-source",
-      automated: "ask:non-plug-source",
+      owner: "ran",
+      automated: "ran",
       external: "refused",
     },
     {
       held: "legacy",
       to: "mine",
       tool: "workitem",
-      owner: "ask:non-plug-source",
-      automated: "ask:non-plug-source",
+      owner: "ran",
+      automated: "ran",
       external: "refused",
     },
     {
@@ -1298,6 +1310,22 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
       automated: "ask:data-going-outside",
       external: "refused",
     },
+    {
+      held: "mineA",
+      to: "public",
+      tool: "ping",
+      owner: "ask:data-going-outside",
+      automated: "ask:data-going-outside",
+      external: "refused",
+    },
+    ...(["vaultA", "outsideA", "legacy"] as const).map((held): Row => ({
+      held,
+      to: "mine",
+      tool: "ping",
+      owner: "ask:non-plug-source",
+      automated: "ask:non-plug-source",
+      external: "refused",
+    })),
   ];
   // The owner typed it; a reminder or a sign-in's return the owner set up; the relay, another bot, or nothing known.
   const TURNS = {
@@ -1583,6 +1611,92 @@ describe("plug calls that only read (MIPI-199)", () => {
       expect(sent).toHaveLength(after);
       expect(await cards(agent)).toBe(0);
     }));
+});
+
+describe("Allow in a chat that holds private data (MIPI-233)", () => {
+  /** A PC, a Vault item, and an outside plug: nothing the called plug may take by its trust. */
+  const HELD: PrivateOriginEntry[] = [
+    { host: "computer:6ea90136" },
+    { host: "mail.example" },
+    { host: "other.example", sourceId: "plg_other" },
+  ];
+
+  it("runs a signed-in or public plug's allowed change with no card on the owner's turn, a reminder and a sign-in's return", () =>
+    withAgent(
+      "allow-means-allow",
+      async ({ addPlug, bot, harness, saveSecret, sent, server, turn, vault }) => {
+        vi.stubGlobal("fetch", (input: RequestInfo, init?: RequestInit) =>
+          server.handle(new Request(input, init)),
+        );
+        const writer = await bot("Writer");
+        const secretId = await saveSecret(writer);
+        const allowed = { bots: [writer], permission: "allow" as const };
+        await addPlug({ ...allowed, auth: { kind: "secret", secretId } });
+        await addPlug({
+          ...allowed,
+          name: "Public",
+          url: "https://public.example.com/mcp",
+          auth: { kind: "none" },
+        });
+        await harness.commit((tx) => mergeOriginEntries(tx, writer as ConversationId, HELD), ctx);
+        for (const origin of ["web", "sched", "plug"]) {
+          const before = sent.length;
+          // A card would leave the turn waiting, and the test with it.
+          const [listed, signedIn, open] = await (
+            await turn(
+              writer,
+              origin,
+              [call("plug_list")],
+              [plugChange()],
+              [
+                call("plug_call", {
+                  plug: "Public",
+                  tool: "workitem",
+                  arguments: { action: "update" },
+                }),
+              ],
+            )
+          )();
+          expect(listed!.text, origin).not.toContain("asks the owner");
+          expect(signedIn!.isError, origin).toBe(false);
+          expect(open!.isError, origin).toBe(false);
+          expect(sent.length, origin).toBeGreaterThan(before);
+        }
+        // Audited as the owner's standing Allow, never as a yes nobody gave.
+        expect(new Set(vault.readAudit().map(({ decision }) => decision))).toEqual(
+          new Set(["allowed"]),
+        );
+      },
+    ));
+
+  it("still asks under Always ask, and refuses the relay's and another bot's turns", () =>
+    withAgent(
+      "allow-limits",
+      async ({ addPlug, bot, decide, harness, pending, saveSecret, sent, turn }) => {
+        const writer = await bot("Writer");
+        const secretId = await saveSecret(writer, "approve");
+        await addPlug({
+          auth: { kind: "secret", secretId },
+          bots: [writer],
+          permission: "allow",
+        });
+        await harness.commit((tx) => mergeOriginEntries(tx, writer as ConversationId, HELD), ctx);
+        for (const origin of ["web", "sched"]) {
+          const finish = await turn(writer, origin, [plugChange()]);
+          const { ref } = await pending();
+          expect((await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx))?.reasonCode).toBe(
+            "vault-always-ask",
+          );
+          await decide("deny");
+          expect((await finish())[0]!.isError).toBe(true);
+        }
+        for (const origin of ["relay", "bot", "nobody"]) {
+          const [refused] = await (await turn(writer, origin, [plugChange()]))();
+          expect(refused!.text, origin).toContain("this turn didn't come from the owner");
+        }
+        expect(sent).toHaveLength(0);
+      },
+    ));
 });
 
 describe("plug trust: recording, Vault reasons and Settings (MIPI-154)", () => {
