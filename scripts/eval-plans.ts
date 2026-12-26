@@ -29,7 +29,7 @@ await evalCommand({
   // Without thinking a model is likeliest to skip a plan, and that is how the owner runs this one.
   models: ["hy4-flash:off", DEFAULT_MODEL_ID],
   maxRounds: MAX_ROUNDS,
-  promptCharacters: plansPrompt("main").length + JSON.stringify(plansTools("main")).length,
+  promptCharacters: (await plansPrompt("main")).length + JSON.stringify(plansTools("main")).length,
   run: (test, complete) => runPlans(test, complete as Complete),
   grade: gradePlans,
 });

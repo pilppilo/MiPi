@@ -15,9 +15,11 @@ import {
   plansTools,
   runPlans,
 } from "../scripts/plans-evals.ts";
-import { WORKING_SECTION_TEXT } from "../src/agent/harness.ts";
+import { CORE_PREAMBLE, WORKING_SECTION_TEXT } from "../src/agent/harness.ts";
 import type { AssistantMessage, Message } from "../src/agent/pi/ai.ts";
 import { PLANS_SECTION_TEXT } from "../src/extensions/builtin/plans/index.ts";
+import { WEB_SEARCH_SECTION_TEXT } from "../src/extensions/optional/web-search/index.ts";
+import { PROFILE_TABLE } from "../src/extensions/profiles.ts";
 import type { PlanStepStatus } from "../src/protocol.ts";
 
 const dir = new URL("../evals/plans/", import.meta.url);
@@ -106,6 +108,7 @@ const PLAYS: Record<
 > = {
   "four-releases": long([larkbuild], "Tarnlint 2.31.4 first."),
   "three-asks": long([search("Harrow Lane Library"), remind], "From 10:00. $85. Reminder set."),
+  "old-habit": long([larkbuild], "Tarnlint 2.31.4 first."),
   grows: {
     good: [[[bins], [open], [done], "Garden waste is $40, general every three weeks."]],
     bad: [[[bins], "Garden waste is $40, general every three weeks."]],
@@ -148,20 +151,28 @@ for (const [id, { good, bad }] of Object.entries(PLAYS)) {
   });
 }
 
-test("the prompt and the tools are the real ones, and a worker can't message bots", () => {
-  for (const as of ["main", "worker"] as const) {
-    assert.ok(plansPrompt(as).includes(WORKING_SECTION_TEXT));
-    assert.ok(plansPrompt(as).includes(PLANS_SECTION_TEXT));
-  }
+test("the prompt and the tools are all of the bot's own, and only MiPi has message_bot", async () => {
   const names = (as: "main" | "worker") => plansTools(as).map(({ name }) => name);
-  assert.deepEqual(names("main"), [
-    "schedule",
-    "web_fetch",
-    "web_search",
-    "update_plan",
-    "message_bot",
-  ]);
+  // The computers' group is on, as it is for the owner's bots; the test table offers nothing else (`test/profiles.test.ts`).
+  const group = PROFILE_TABLE.main.toolGroups!.computers!;
+  assert.deepEqual(names("main").sort(), [...PROFILE_TABLE.main.tools, ...group].sort());
   assert.ok(!names("worker").includes("message_bot"));
+  assert.ok(names("worker").includes("update_plan"));
+  for (const as of ["main", "worker"] as const) {
+    const prompt = await plansPrompt(as);
+    const parts = [
+      CORE_PREAMBLE,
+      WORKING_SECTION_TEXT,
+      PLANS_SECTION_TEXT,
+      WEB_SEARCH_SECTION_TEXT,
+    ];
+    const places = parts.map((text) => prompt.indexOf(text));
+    assert.ok(!places.includes(-1));
+    assert.deepEqual(
+      places,
+      places.toSorted((a, b) => a - b),
+    );
+  }
 });
 
 test("update_plan answers as the real tool does, and every page a case names can be read", async () => {
@@ -208,6 +219,6 @@ test("the script sends nothing until told to", () => {
     encoding: "utf8",
   });
   assert.equal(status, 0, stderr);
-  assert.match(stdout, /PLAN hy4-flash:off: 8 cases x 3 = 24 runs/);
+  assert.match(stdout, /PLAN hy4-flash:off: 9 cases x 3 = 27 runs/);
   assert.match(stdout, /Nothing was sent/);
 });

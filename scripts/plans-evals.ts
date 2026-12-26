@@ -4,17 +4,13 @@
  * other bots are made up: nothing here reaches a service. `eval-plans.ts` runs them on real models.
  */
 import { botInput } from "../src/agent/bot-messages.ts";
-import { botTools } from "../src/agent/bot-tools.ts";
-import {
-  askingSectionText,
-  botsSectionText,
-  CORE_PREAMBLE,
-  workingSectionText,
-} from "../src/agent/harness.ts";
+import { resolveExtensions } from "../src/agent/extensions.ts";
+import { coreExtensions } from "../src/agent/harness.ts";
 import { renderPersonality } from "../src/agent/personality.ts";
 import type { Message } from "../src/agent/pi/ai.ts";
+import { BACKGROUND_CONTEXT } from "../src/agent/pi/context.ts";
+import { Profiles } from "../src/agent/profiles.ts";
 import { stampInput } from "../src/agent/stamp.ts";
-import { PLANS_SECTION_TEXT } from "../src/extensions/builtin/plans/index.ts";
 import {
   MAX_PLAN_STEPS,
   type PlanState,
@@ -24,21 +20,17 @@ import {
   withIds,
 } from "../src/extensions/builtin/plans/plan.ts";
 import { preparePlanArguments } from "../src/extensions/builtin/plans/prepare.ts";
-import { UPDATE_PLAN_TOOL_NAME, updatePlanTool } from "../src/extensions/builtin/plans/tool.ts";
-import { REMINDERS_SECTION_TEXT } from "../src/extensions/builtin/reminders/index.ts";
-import { SCHEDULE_TOOL_NAME, scheduleTool } from "../src/extensions/builtin/reminders/schedule.ts";
-import {
-  WEB_FETCH_TOOL_NAME,
-  webFetchDefinition,
-} from "../src/extensions/builtin/web-fetch/definition.ts";
+import { UPDATE_PLAN_TOOL_NAME } from "../src/extensions/builtin/plans/tool.ts";
+import { SCHEDULE_TOOL_NAME } from "../src/extensions/builtin/reminders/schedule.ts";
+import { WEB_FETCH_TOOL_NAME } from "../src/extensions/builtin/web-fetch/definition.ts";
 import { fencedAnswer } from "../src/extensions/builtin/web-fetch/fenced.ts";
-import { WEB_FETCH_SECTION_TEXT } from "../src/extensions/builtin/web-fetch/index.ts";
-import {
-  WEB_SEARCH_TOOL_NAME,
-  webSearchDefinition,
-} from "../src/extensions/optional/web-search/definition.ts";
+import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
+import { computersExtension } from "../src/extensions/optional/computers/index.ts";
+import { plugsExtension } from "../src/extensions/optional/plugs/index.ts";
+import { WEB_SEARCH_TOOL_NAME } from "../src/extensions/optional/web-search/definition.ts";
 import { fencedResults } from "../src/extensions/optional/web-search/fenced.ts";
-import { WEB_SEARCH_SECTION_TEXT } from "../src/extensions/optional/web-search/index.ts";
+import { webSearchExtension } from "../src/extensions/optional/web-search/index.ts";
+import { PROFILE_TABLE } from "../src/extensions/profiles.ts";
 import { isPlanStepOpen, PLAN_STEP_STATUSES } from "../src/protocol.ts";
 import {
   type Complete as ModelComplete,
@@ -62,6 +54,12 @@ export interface PlansEval {
   readonly message: string;
   /** What came before `message`: the owner's turns and MiPi's, and the work it handed over with what came back. */
   readonly handedOver?: { readonly owner: string; readonly bot: string; readonly work: string };
+  /** An earlier long job in the same chat, done without a plan: a habit the chat itself teaches. */
+  readonly earlier?: {
+    readonly owner: string;
+    readonly calls: readonly { readonly query: string; readonly found: string }[];
+    readonly answer: string;
+  };
   /** What `web_search` finds, for the first pattern that matches the query. */
   readonly searches?: readonly {
     readonly match: string;
@@ -90,45 +88,37 @@ export interface PlansEval {
   };
 }
 
-const sentTo = (name: string) => {
-  const tool = botTools(() => {
-    throw new Error("The evals make no bots.");
-  }).find((one) => one.name === name);
-  if (tool === undefined) throw new Error(`Core has no tool ${name}.`);
-  return tool;
-};
+/**
+ * The extensions as MiPi composes them (`composition.ts`), without the two that load only on Workers or add nothing to
+ * a prompt: the cloud sandbox, and the providers and vault stores.
+ */
+const composed = resolveExtensions(
+  coreExtensions(() => profiles),
+  [...BUILT_IN_EXTENSIONS, plugsExtension, computersExtension, webSearchExtension],
+);
+const profiles = new Profiles(PROFILE_TABLE, composed.tools);
 
-const EVERY_TOOL = [
-  scheduleTool,
-  webFetchDefinition,
-  webSearchDefinition,
-  updatePlanTool,
-  sentTo(MESSAGE_BOT_TOOL),
-].map(({ name, description, parameters }) => ({ name, description, parameters }));
-
-/** The tools a case offers, as the model is told about them. */
+/** Every tool the bot has, as the model is told about them: MiPi's, or a purpose bot's. */
 export const plansTools = (as: PlansEval["as"]) =>
-  as === "main" ? EVERY_TOOL : EVERY_TOOL.filter(({ name }) => name !== MESSAGE_BOT_TOOL);
+  (as === "main"
+    ? profiles.toolsFor("main", "main", ["computers"])
+    : profiles.toolsFor("default", "bot", ["computers"])
+  ).map(({ name, description, parameters }) => ({ name, description, parameters }));
 
-/** The system prompt with these tools: core's sections, then the extensions' by name (`resolveExtensions`). */
-export function plansPrompt(as: PlansEval["as"]): string {
-  const names = plansTools(as).map(({ name }) => name);
-  const sections: readonly (readonly [string, string | undefined])[] = [
-    ["working", workingSectionText(names)],
-    ["asking", askingSectionText(names)],
-    ["bots", botsSectionText(names)],
-    ["personality", renderPersonality(undefined)],
-    ["plans", PLANS_SECTION_TEXT],
-    ["reminders", REMINDERS_SECTION_TEXT],
-    ["web-fetch", WEB_FETCH_SECTION_TEXT],
-    ["web-search", WEB_SEARCH_SECTION_TEXT],
-  ];
-  return [
-    CORE_PREAMBLE,
-    ...sections.flatMap(([key, text]) =>
-      text === undefined ? [] : [`<${key}>\n${text}\n</${key}>`],
-    ),
-  ].join("\n\n");
+/** Its whole system prompt: every section, in order. Memory is empty, and the personality is the default one. */
+export async function plansPrompt(as: PlansEval["as"]): Promise<string> {
+  const input = { agent: { tools: plansTools(as) } };
+  const parts: string[] = [];
+  for (const { key, tag, render } of composed.selection.flatMap(({ sections }) => sections ?? [])) {
+    if (key === "memory") continue;
+    const text =
+      key === "personality"
+        ? renderPersonality(undefined)
+        : await render(input as unknown as Parameters<typeof render>[0], BACKGROUND_CONTEXT);
+    if (text === undefined) continue;
+    parts.push(tag === false ? text : `<${key}>\n${text}\n</${key}>`);
+  }
+  return parts.join("\n\n");
 }
 
 const regex = (pattern: string) => new RegExp(pattern, "iu");
@@ -174,7 +164,7 @@ export function parsePlansEval(value: unknown, source: string): PlansEval {
   try {
     ok =
       isRecord(value) &&
-      onlyKeys(value, "id row situation as message handedOver searches pages expect") &&
+      onlyKeys(value, "id row situation as message handedOver earlier searches pages expect") &&
       nonempty(value.id) &&
       Number.isInteger(value.row) &&
       nonempty(value.situation) &&
@@ -184,6 +174,17 @@ export function parsePlansEval(value: unknown, source: string): PlansEval {
         value.handedOver,
         (past) =>
           isRecord(past) && nonempty(past.owner) && nonempty(past.bot) && nonempty(past.work),
+      ) &&
+      optional(
+        value.earlier,
+        (past) =>
+          isRecord(past) &&
+          nonempty(past.owner) &&
+          nonempty(past.answer) &&
+          listOf(
+            past.calls,
+            (call) => isRecord(call) && nonempty(call.query) && nonempty(call.found),
+          ),
       ) &&
       optional(value.searches, (list) =>
         listOf(
@@ -282,9 +283,13 @@ function answerCall(
   }
 }
 
-export type Complete = ModelComplete<(typeof EVERY_TOOL)[number]>;
+export type Complete = ModelComplete<ReturnType<typeof plansTools>[number]>;
 
-const said = (text: string, calls: readonly { name: string; args: Record<string, string> }[]) =>
+const said = (
+  text: string,
+  calls: readonly { name: string; args: Record<string, string> }[],
+  at = 0,
+) =>
   ({
     role: "assistant",
     api: "openai-completions",
@@ -294,7 +299,7 @@ const said = (text: string, calls: readonly { name: string; args: Record<string,
       { type: "text", text },
       ...calls.map(({ name, args }, index) => ({
         type: "toolCall" as const,
-        id: `past-${index}`,
+        id: `past-${at + index}`,
         name,
         arguments: args,
       })),
@@ -332,7 +337,27 @@ function openingMessages(test: PlansEval): Message[] {
       user(botInput(past.bot, test.message, undefined, now)),
     ];
   }
+  const earlier = test.earlier;
+  const before: Message[] =
+    earlier === undefined
+      ? []
+      : [
+          user(stampInput("Jerome", earlier.owner, undefined, now)),
+          ...earlier.calls.flatMap(({ query, found }, at): Message[] => [
+            said("", [{ name: WEB_SEARCH_TOOL_NAME, args: { query } }], at),
+            {
+              role: "toolResult",
+              toolCallId: `past-${at}`,
+              toolName: WEB_SEARCH_TOOL_NAME,
+              content: [{ type: "text", text: found }],
+              isError: false,
+              timestamp: now,
+            },
+          ]),
+          said(earlier.answer, []),
+        ];
   return [
+    ...before,
     user(
       test.as === "worker"
         ? botInput("MiPi", test.message, undefined, now)
@@ -341,11 +366,11 @@ function openingMessages(test: PlansEval): Message[] {
   ];
 }
 
-export function runPlans(test: PlansEval, complete: Complete): Promise<EvalRun> {
+export async function runPlans(test: PlansEval, complete: Complete): Promise<EvalRun> {
   const state: { plan: Plan } = { plan: { entries: [], nextId: 1 } };
   return converse(
     {
-      systemPrompt: plansPrompt(test.as),
+      systemPrompt: await plansPrompt(test.as),
       messages: openingMessages(test),
       tools: plansTools(test.as),
       maxRounds: MAX_ROUNDS,
