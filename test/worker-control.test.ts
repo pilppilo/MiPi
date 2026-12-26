@@ -3094,6 +3094,38 @@ describe("a bot that works for several parents (MIPI-177)", () => {
     }
   });
 
+  it.each([undefined, "R"])(
+    "finishes the parent's own Stop or Redirect when the owner stops it from that chat meanwhile (replacement: %s)",
+    async (replacement) => {
+      const agent = await shared();
+      const { harness, main, worker, workerId, mine, theirs, live } = agent;
+      try {
+        const other = planner(agent);
+        const unread = await typed(worker, "Make it short");
+        // Stored by the parent's tool, which hasn't had its turn to abort the run yet.
+        await agent.begin("own", { expectedAssignmentId: "M" }, replacement);
+        const halts = async () => (await harness.snapshot(Halts, workerId, ctx))?.count ?? 0;
+        const before = await halts();
+        // Back only once the run has ended, with the owner's unread message, as any Stop of that run.
+        expect(await control(harness).stopWorker(worker, main.id, "stop-1")).toEqual([
+          "Make it short",
+        ]);
+        expect(await live()).toBeUndefined();
+        expect(await halts()).toBe(before + 1);
+        for (const id of [mine, unread.id, ...theirs]) {
+          expect(await settled(harness, id)).toMatchObject({ reason: "aborted" });
+        }
+        await agent.finish("own");
+        await harness.waitForIdle(ctx);
+        expect(await live()).toBeUndefined();
+        expect(await stopNotes(other)).toHaveLength(1);
+        expect(await agent.reconcile().then(agent.replies)).toEqual([]);
+      } finally {
+        await harness.close(ctx);
+      }
+    },
+  );
+
   it("leaves the other parent's run alone when the owner stops work that only waits behind it", async () => {
     const agent = await shared();
     const { harness, worker, live } = agent;
@@ -3179,6 +3211,9 @@ describe("a bot that works for several parents (MIPI-177)", () => {
         expect(await stopNotes((await reopened.conversation(other, ctx))!)).toHaveLength(1);
         expect(await stopNotes((await reopened.conversation(main.id, ctx))!)).toEqual([]);
         expect(asked.length).toBeLessThanOrEqual(3);
+        // What it marked to outlast the abort is listed once, also when a restart had it marked again.
+        const kept = (await reopened.snapshot(WorkerControlDoc, ctx))!.records.at(-1)?.kept ?? [];
+        expect(new Set(kept).size).toBe(kept.length);
       } finally {
         await reopened.close(ctx);
       }

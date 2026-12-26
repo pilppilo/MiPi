@@ -220,7 +220,9 @@ export class RunControl {
           record,
         ].map(copyStop);
         // A control that ends the run has counted it already.
-        if (parent === undefined && !work.halted) await noteHalt(tx, conversation.id);
+        if (!work.halted && (parent === undefined || work.aborts)) {
+          await noteHalt(tx, conversation.id);
+        }
         settleWithdrawn(tx, [...taken, ...work.taken]);
         return record;
       }, context);

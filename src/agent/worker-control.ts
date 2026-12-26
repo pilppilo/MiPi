@@ -664,17 +664,17 @@ export async function beginOwnerStop(
     aborts ||= began.record.aborts.length > 0;
   }
   const halted = aborts;
-  if (parent === undefined) {
-    const live = new Set<number>((await tx.doc(LiveDoc, worker)).run?.inputs ?? []);
-    for (const { requestId: known, phase, worker: on, aborts: ends } of (
-      await tx.doc(WorkerControlDoc)
-    ).records) {
-      if (phase !== "stopping" || on !== worker || controls.includes(known)) continue;
-      if (!ends.some((id) => live.has(id))) continue;
-      // After the owner's own, whose note names everything the run was on.
-      controls.push(known);
-      aborts = true;
-    }
+  const live = new Set<number>((await tx.doc(LiveDoc, worker)).run?.inputs ?? []);
+  for (const { requestId: known, phase, worker: on, parent: by, aborts: ends } of (
+    await tx.doc(WorkerControlDoc)
+  ).records) {
+    if (phase !== "stopping" || on !== worker || controls.includes(known)) continue;
+    // From a parent's chat only that parent's: another's is none of this Stop's.
+    if (parent !== undefined && by !== parent) continue;
+    if (!ends.some((id) => live.has(id))) continue;
+    // After the owner's own, whose note names everything the run was on.
+    controls.push(known);
+    aborts = true;
   }
   return { controls, aborts, halted, taken };
 }
@@ -835,7 +835,7 @@ async function endRun(
       const kept = await keepQueuedInputs(tx, worker.id);
       await updateRecord(tx, requestId, (stored) => ({
         ...stored,
-        kept: [...(stored.kept ?? []), ...kept],
+        kept: [...new Set([...(stored.kept ?? []), ...kept])],
         ...(shared.length === 0 ? {} : { shared }),
       }));
       return true;
