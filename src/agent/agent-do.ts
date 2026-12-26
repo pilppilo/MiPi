@@ -586,6 +586,8 @@ export class MipiAgent extends DurableObject<Env> {
   readonly #typingConnections = new Set<WebSocket>();
   /** Sockets about to be sent their first `workers.list`: a broadcast of it meanwhile leaves them out. */
   readonly #connecting = new Set<WebSocket>();
+  /** The conversation a socket is being moved to, until its attachment says so: its plan counts as shown meanwhile. */
+  readonly #opening = new WeakMap<WebSocket, ConversationId>();
   readonly #connectionOperations = new KeyedSerialQueue<WebSocket>();
   /**
    * The diagnostic log (COD-216, `diag.ts`): raw SQLite outside Pi Durable, so it records in every state. Nothing is
@@ -3186,10 +3188,7 @@ export class MipiAgent extends DurableObject<Env> {
     this.#send(server, { type: "bot.marks", marks: await readBotMarks(this.#harness) });
     // Counted as open already, so its first list has the chat's plan. What this read finds goes to the other tabs; this
     // one gets it once, here.
-    setConnectionState(server, {
-      ...(connectionState(server) ?? { username: "Guest" }),
-      conversationId: bound,
-    });
+    this.#opening.set(server, bound);
     this.#connecting.add(server);
     let work: WorkState | undefined;
     try {
@@ -3198,7 +3197,7 @@ export class MipiAgent extends DurableObject<Env> {
       this.#connecting.delete(server);
     }
     this.#send(server, workFrame(work ?? { workers: [], plans: [] }));
-    await this.#watchConversation(server, bound);
+    await this.#watchConversation(server, bound, { plansSent: true });
   }
 
   async #handleCommand(socket: WebSocket, command: ClientCommand): Promise<void> {
@@ -4358,7 +4357,29 @@ export class MipiAgent extends DurableObject<Env> {
   async #watchConversation(
     socket: WebSocket,
     conversationId: ConversationId,
-    { restoreTyping = false, from }: { restoreTyping?: boolean; from?: EntryId } = {},
+    options: {
+      readonly restoreTyping?: boolean;
+      readonly from?: EntryId;
+      /** The caller sends the plans itself. */
+      readonly plansSent?: boolean;
+    } = {},
+  ): Promise<void> {
+    this.#opening.set(socket, conversationId);
+    try {
+      await this.#openView(socket, conversationId, options);
+    } finally {
+      this.#opening.delete(socket);
+    }
+  }
+
+  async #openView(
+    socket: WebSocket,
+    conversationId: ConversationId,
+    {
+      restoreTyping = false,
+      from,
+      plansSent = false,
+    }: { restoreTyping?: boolean; from?: EntryId; plansSent?: boolean },
   ): Promise<void> {
     this.#setTyping(socket, false);
     await this.#stopView(socket);
@@ -4389,7 +4410,7 @@ export class MipiAgent extends DurableObject<Env> {
     if (restoreTyping) this.#typingConnections.add(socket);
     this.#send(socket, { type: "conversation.view", conversationId, view: display(view.value) });
     // Its plan (MIPI-174) isn't in the view: it goes to every tab with the bots' work, if it has one.
-    const plans = this.#workers?.opened();
+    const plans = plansSent ? undefined : this.#workers?.opened();
     if (plans !== undefined) this.ctx.waitUntil(plans);
     view.start(async (call) => {
       if (this.#views.get(socket) !== view || call.kind !== "value") return;
@@ -4504,19 +4525,30 @@ export class MipiAgent extends DurableObject<Env> {
         const conversationId = attachment.conversationId as ConversationId;
         await this.#watchConversation(socket, conversationId, {
           restoreTyping: attachment.typing === true,
+          plansSent: true,
         });
       }
     }
-    // Sockets that outlived the last agent may still show its list: said again, also when there is nothing to show.
-    if (this.#connections().length === 0) return;
-    const work = await this.#workers?.refresh();
+    // Sockets that outlived the last agent may still show its list: said again, also when there is nothing to show, and
+    // once, so not by the read itself.
+    const sockets = this.#connections();
+    if (sockets.length === 0) return;
+    for (const socket of sockets) this.#connecting.add(socket);
+    let work: WorkState | undefined;
+    try {
+      work = await this.#workers?.refresh();
+    } finally {
+      for (const socket of sockets) this.#connecting.delete(socket);
+    }
     if (work !== undefined) this.#broadcast(workFrame(work));
   }
 
   /** The conversations the web door's tabs show. */
   #openConversations(): ReadonlySet<number> {
     return new Set(
-      this.#connections().flatMap((socket) => connectionState(socket)?.conversationId ?? []),
+      this.#connections().flatMap(
+        (socket) => this.#opening.get(socket) ?? connectionState(socket)?.conversationId ?? [],
+      ),
     );
   }
 

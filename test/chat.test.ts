@@ -413,6 +413,15 @@ describe("chat application", () => {
         updatedAt: 5,
       },
     ]);
+    socket.send(
+      JSON.stringify({ type: "conversation.open", requestId: "settled", conversationId: main }),
+    );
+    let again = 0;
+    await messages.nextMatching<Frame & { requestId?: string }>((frame) => {
+      if (frame.type === "workers.list") again++;
+      return frame.requestId === "settled";
+    });
+    expect(again).toBe(0);
     // A second tab goes to another chat. The first one closes, and its chat's plan goes from the list.
     const second = await openSession(sessionSocketUrl(sessionId, "Alice", "plan-client-2"));
     const other = second.webSocket!;
@@ -434,6 +443,17 @@ describe("chat application", () => {
     );
     const back = await otherMessages.nextMatching<Frame>((frame) => frame.type === "workers.list");
     expect(back.plans).toEqual(shown.plans);
+    // The agent restarts under the tab: the list comes again, once.
+    await evictDurableObject(env.AGENT.getByName(sessionId));
+    other.send(
+      JSON.stringify({ type: "conversation.open", requestId: "woken", conversationId: main }),
+    );
+    const lists: Frame[] = [];
+    await otherMessages.nextMatching<Frame & { requestId?: string }>((frame) => {
+      if (frame.type === "workers.list") lists.push(frame);
+      return frame.requestId === "woken";
+    });
+    expect(lists.map(({ plans }) => plans)).toEqual([shown.plans]);
     other.send(
       JSON.stringify({
         type: "prompt.submit",

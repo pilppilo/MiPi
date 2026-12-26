@@ -202,7 +202,8 @@ const NO_CHATS: ReadonlySet<number> = new Set();
  */
 export class WorkerWatch {
   readonly #options: WorkerWatchOptions;
-  readonly #lives = new Map<number, string>();
+  /** Each run as last seen, both ways, so which one is compared never makes an unchanged run look changed. */
+  readonly #lives = new Map<number, { readonly run: string; readonly full: string }>();
   #work = NO_WORK;
   #sent = JSON.stringify(NO_WORK);
   #dirty = false;
@@ -263,10 +264,10 @@ export class WorkerWatch {
     if (change.record.kind === InboxDoc.definition.kind) return listed;
     if (change.record.kind !== LiveDoc.definition.kind) return false;
     const live = change.kind === "change" ? (change.value as unknown as Live) : undefined;
-    const key = listed ? liveKey(live) : runKey(live);
-    if (this.#lives.get(conversationId) === key) return false;
-    this.#lives.set(conversationId, key);
-    return true;
+    const before = this.#lives.get(conversationId);
+    const now = { run: runKey(live), full: liveKey(live) };
+    this.#lives.set(conversationId, now);
+    return listed ? before?.full !== now.full : before?.run !== now.run;
   }
 
   #read(): Promise<void> {

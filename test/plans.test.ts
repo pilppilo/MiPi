@@ -621,6 +621,53 @@ describe("how a plan reaches the owner's tabs", () => {
     }
   });
 
+  it("isn't read again for a run that didn't change, also when a commit lands during a read", async () => {
+    let reads = 0;
+    let release = () => {};
+    const watch = new WorkerWatch({
+      read: () => {
+        reads++;
+        return new Promise((resolve) => {
+          release = () => resolve({ workers: [], plans: [] });
+        });
+      },
+      watched: () => true,
+      onList: () => {},
+      report: (error) => {
+        throw error;
+      },
+      summaryKinds: new Set(["app.plan"]),
+      open: () => new Set([1]),
+    });
+    const live = (inputs: number[], tools: { callId: string; status: string }[] = []) =>
+      watch.observe({
+        changes: [
+          {
+            type: "document",
+            kind: "change",
+            record: { kind: LiveDoc.definition.kind },
+            conversationId: 1,
+            value: { run: { inputs }, tools },
+          },
+        ],
+      } as unknown as Parameters<WorkerWatch["observe"]>[0]);
+    const first = live([10]);
+    expect(first).toBeDefined();
+    expect(live([10])).toBeUndefined();
+    release();
+    await first;
+    expect(reads).toBe(1);
+    // A tool starts and ends in an open chat that works for nobody: its plan goes by the run alone.
+    expect(live([10], [{ callId: "a", status: "running" }])).toBeUndefined();
+    expect(live([10])).toBeUndefined();
+    expect(reads).toBe(1);
+    const next = live([11]);
+    expect(next).toBeDefined();
+    release();
+    await next;
+    expect(reads).toBe(2);
+  });
+
   it("sends a working bot's plan with its row, with no tab on the bot", async () => {
     const agent = await open();
     const { frames } = watching(agent, new Set());
