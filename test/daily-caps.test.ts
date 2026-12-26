@@ -271,6 +271,26 @@ describe("replies a cap held", () => {
     }
   });
 
+  it.each([1, 0])("tell the owner once that they wait at a cap of %i, never at 0", async (cap) => {
+    const agent = await held(cap);
+    agent.go.resolve();
+    try {
+      await agent.commit(async (tx) => {
+        (await tx.doc(TelegramChannel)).lastChat = CHAT;
+        (await tx.doc(Proactive)).cap!.noticeSent = false;
+      });
+      await agent.answers.reconcile();
+      await agent.answers.releaseHeldReplies();
+      expect(await agent.waiting()).toBe(1);
+      const replies = (await agent.harness.snapshot(TelegramOutbox, ctx))?.replies ?? [];
+      expect(replies.map(({ id }) => id)).toEqual(
+        cap === 0 ? [] : [`cap:${chicagoDay(Date.now())}`],
+      );
+    } finally {
+      await agent.close();
+    }
+  });
+
   it("go when a cap of 0 is raised, and wait on when the change leaves no room", async () => {
     const agent = await held(0);
     agent.go.resolve();

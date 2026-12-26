@@ -24,10 +24,10 @@ import { connectorsOf } from "../../../agent/connectors.ts";
 import type { DeliveryDestination } from "../../../agent/delivery.ts";
 import {
   expectProactive,
+  heldAsMeasured,
   heldUntil,
   measureToday,
-  proactiveHold,
-  type ProactiveHold,
+  type Hold,
   tellHeld,
 } from "../../../agent/gates.ts";
 import { recentProactiveSends, transientReminderUntil } from "../../../agent/proactive.ts";
@@ -66,7 +66,7 @@ type ReminderProgress = {
   skippedBusy: number;
   /** Repeat times skipped because they came more than `LATE_WINDOW_MS` late. */
   skippedLate: number;
-  /** Repeat times skipped because proactive runs reached the daily cap (M6) or the spend cap (M9). */
+  /** Repeat times skipped at the spend cap (M9) or a provider's limit; an older build also at the run cap. */
   skippedCap?: number;
   /** Repeat times skipped while MiPi was paused (`MIPI_PAUSED`, M9). */
   skippedPaused?: number;
@@ -77,8 +77,7 @@ type ReminderProgress = {
 };
 
 /** What a held one-time reminder says where its destination can push, sent as it is without the model. */
-const HELD_REASON: Readonly<Record<ProactiveHold, string>> = {
-  "run-cap": "daily limit reached",
+const HELD_REASON: Readonly<Record<Hold, string>> = {
   "spend-cap": "daily spend cap reached",
   "provider-limit": "the provider's usage limit is reached",
   paused: "MiPi is paused",
@@ -240,10 +239,10 @@ export const ScheduledReminder = defineTask<ReminderInput, ReminderState, null>(
             ? await tx.submissionByRequest(conversation.id, requestId)
             : undefined;
         let sent = state.sent;
-        // pi-ledger L7. The run's first model round is checked here, and counted after the admit. A pause or the
-        // spend cap holds it as the run cap does (M9).
-        const held: ProactiveHold | undefined =
-          decision !== "send" || existing !== undefined ? undefined : await proactiveHold(tx, now);
+        // pi-ledger L7. The run's first model round is checked here: a pause, the spend cap or a provider's limit holds
+        // it (M9), never the run cap, which is bot work's (MIPI-213).
+        const held: Hold | undefined =
+          decision !== "send" || existing !== undefined ? undefined : await heldAsMeasured(tx, now);
         if (held !== undefined) {
           const pushable = delivery.canPush(destination) ? destination : undefined;
           // The owner paused MiPi: no notice. A cap tells once a day.
@@ -266,7 +265,7 @@ export const ScheduledReminder = defineTask<ReminderInput, ReminderState, null>(
             // still paused).
             return {
               status: "running",
-              checkpoint: { ...state, phase: "wait", at: await heldUntil(tx, held, now, true) },
+              checkpoint: { ...state, phase: "wait", at: await heldUntil(tx, held, now) },
             };
           }
         } else if (decision === "send") {
@@ -291,7 +290,7 @@ export const ScheduledReminder = defineTask<ReminderInput, ReminderState, null>(
               onAbort: "keep",
             }));
           if (existing === undefined) {
-            // Its answer is judged and delivered when it settles, and its first round is charged now (core).
+            // Its answer is judged and delivered when it settles, as any proactive input's (core).
             await expectProactive(
               tx,
               {
@@ -320,8 +319,7 @@ export const ScheduledReminder = defineTask<ReminderInput, ReminderState, null>(
             skippedBusy: state.skippedBusy + (decision === "skip-busy" ? 1 : 0),
             skippedLate: state.skippedLate + (decision === "skip-late" ? 1 : 0),
             skippedCap:
-              (state.skippedCap ?? 0) +
-              (held === "run-cap" || held === "spend-cap" || held === "provider-limit" ? 1 : 0),
+              (state.skippedCap ?? 0) + (held === "spend-cap" || held === "provider-limit" ? 1 : 0),
             ...(state.skippedArchived === undefined
               ? {}
               : { skippedArchived: state.skippedArchived }),

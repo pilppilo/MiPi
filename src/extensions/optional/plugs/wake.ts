@@ -13,7 +13,7 @@ import { admitChecked } from "../../../agent/admission.ts";
  */
 import { isArchived } from "../../../agent/archive.ts";
 import { type PrivateOriginSource, recordOrigin } from "../../../agent/egress-lock.ts";
-import { expectProactive, measureToday, proactiveHold } from "../../../agent/gates.ts";
+import { expectProactive, heldAsMeasured, measureToday } from "../../../agent/gates.ts";
 import { BACKGROUND_CONTEXT } from "../../../agent/pi/context.ts";
 import type { ConversationId } from "../../../agent/pi/durable.ts";
 import type { ExtensionRouteContext } from "../../../agent/routes.ts";
@@ -105,7 +105,7 @@ async function admitWake(
   return harness.commit(async (tx): Promise<WakeOutcome> => {
     if (await isArchived(tx, id)) return "archived";
     if ((await tx.submissionByRequest(id, message.requestId)) !== undefined) return "already";
-    const held = await proactiveHold(tx, now);
+    const held = await heldAsMeasured(tx, now);
     if (held !== undefined) {
       if (delivery.canPush(destination)) {
         await delivery.send(

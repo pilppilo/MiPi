@@ -58,7 +58,7 @@ import {
   ChannelBindings,
   ConversationMeta,
 } from "../src/agent/conversations.ts";
-import { CAP_NOTICE, Proactive, RUN_ROUND_LIMIT } from "../src/agent/proactive.ts";
+import { BOT_RUN_ROUND_LIMIT, CAP_NOTICE, Proactive } from "../src/agent/proactive.ts";
 import { SPEND_NOTICE, Spend } from "../src/agent/spend.ts";
 import { chicagoDay } from "../src/lib/cap-day.ts";
 import { MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
@@ -1744,6 +1744,7 @@ describe("main bot tools", () => {
     try {
       await harness.commit(async (tx) => {
         (await tx.doc(Proactive)).limit = 1;
+        (await tx.doc(TelegramChannel)).lastChat = 5150;
         await createBot(
           tx,
           {
@@ -1775,6 +1776,11 @@ describe("main bot tools", () => {
           detail: { gate: "run-cap", at: "message_bot" },
         }),
       ]);
+      // The owner is told, once a day (MIPI-213): no reminder is held by the cap any more, to say it.
+      await send(main, "web:three", "and again");
+      await harness.waitForIdle(ctx);
+      const told = (await harness.snapshot(TelegramOutbox, ctx))!.replies;
+      expect(told.flatMap(({ chunks }) => chunks.map(({ text }) => text))).toEqual([CAP_NOTICE]);
       expect((await harness.snapshot(BotReplies, ctx))?.pending ?? []).toEqual([]);
     } finally {
       answers.close();
@@ -1804,6 +1810,8 @@ describe("main bot tools", () => {
           return say("Notes ready.");
         }
         if (text.includes("[bot:PiDu")) {
+          if (text.includes(`stopped after ${BOT_RUN_ROUND_LIMIT} rounds`))
+            return say("Told that it stopped.");
           return say(
             text.includes("failed tool (missing)") && text.includes("Notes ready.")
               ? "Summary delivered with the tool failure."
@@ -1854,8 +1862,13 @@ describe("main bot tools", () => {
             expect(texts).toEqual(["Acknowledged.", "Summary delivered with the tool failure."]);
             break;
           case "round-limit":
-            expect(texts).toContain(`The bot's work stopped after ${RUN_ROUND_LIMIT} rounds.`);
-            expect(delegated).toBe(RUN_ROUND_LIMIT);
+            // The owner hears it, and so does the bot that asked (MIPI-213), whose answer goes to the same chat.
+            expect(texts).toEqual([
+              "Acknowledged.",
+              `The bot's work stopped after ${BOT_RUN_ROUND_LIMIT} rounds.`,
+              "Told that it stopped.",
+            ]);
+            expect(delegated).toBe(BOT_RUN_ROUND_LIMIT);
             expect((await harness.snapshot(BotReplies, ctx))?.pending ?? []).toEqual([]);
             break;
           case "daily-cap":
@@ -1879,6 +1892,61 @@ describe("main bot tools", () => {
       }
     },
   );
+
+  it("tells the chat the work came from when a bot's own delegation meets the cap", async () => {
+    const chatId = 5150;
+    const { harness, main, profiles, diag } = await open(({ messages }) => {
+      const last = messages.at(-1)!;
+      if (last.role === "toolResult") return say("Done.");
+      return JSON.stringify(last.content).includes("[bot:MiPi")
+        ? tool("create_cobot", {
+            name: "Scout",
+            purpose: "Study notes",
+            profile: "empty",
+            task: "Read them",
+          })
+        : tool("message_bot", { name: "PiDu", text: "Read the notes." });
+    }, true);
+    try {
+      await harness.commit(async (tx) => {
+        (await tx.doc(Proactive)).limit = 1;
+        await createBot(
+          tx,
+          {
+            kind: "bot",
+            name: "PiDu",
+            purpose: "Read notes",
+            profile: "default",
+            createdBy: "owner",
+          },
+          profiles,
+        );
+      }, ctx);
+      const submissionId = await harness.commit(async (tx) => {
+        const id = await main.admit(tx, {
+          type: "input",
+          requestId: "tg:101",
+          content: "Delegate.",
+        });
+        const telegram = await tx.doc(TelegramChannel);
+        // The owner wrote last from another chat, where a notice goes by default.
+        telegram.lastChat = 9999;
+        telegram.inputs = [{ chatId, conversationId: main.id, submissionId: id, updateId: 101 }];
+        return id;
+      }, ctx);
+      await (await harness.submission(submissionId, ctx))!.wait(ctx);
+      await harness.waitForIdle(ctx);
+      expect(
+        diag.filter(({ kind }) => kind === "gate.held").map(({ detail }) => detail),
+      ).toContainEqual({ gate: "run-cap", at: "create_cobot" });
+      const told = (await harness.snapshot(TelegramOutbox, ctx))!.replies.filter(({ id }) =>
+        id.startsWith("cap:"),
+      );
+      expect(told.map((reply) => reply.chatId)).toEqual([chatId]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
 
   it("uses the highest hop when distinct bot inputs are queued into one turn", async () => {
     const entered = Promise.withResolvers<void>();

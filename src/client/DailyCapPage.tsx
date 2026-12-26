@@ -192,7 +192,7 @@ export function DailyCapPage({
         )}
         <Footnote>
           {rounds
-            ? "Each model step of a reminder, or of work one bot hands another, counts as one round. 0 pauses reminders, bot work and background memory. Your own chat never counts."
+            ? "It limits work one bot hands another: each model step counts as one round. 0 pauses bot work. Reminders and your own chat never count."
             : "MiPi's own estimate at list prices. At the cap, reminders, bot work and background work stop until midnight in Chicago. Your own messages still go through."}{" "}
           Raising it lets waiting bot replies through and new work start; work the cap already
           stopped doesn't start again.

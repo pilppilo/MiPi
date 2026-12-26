@@ -1,14 +1,16 @@
 /**
  * Proactive runs (M6): runs started by a reminder rather than by the owner. They may stay quiet when there is
  * nothing to say (`NO_SEND`), but never hide a failure, never swallow a message the owner sent in the same turn, and
- * run on a daily budget.
+ * stay within limits of their own.
  *
  * - **Provenance.** Pi Durable records which inputs a run answers only while it runs (`pi.live.run.inputs`). When a
  *   run that includes a reminder answers, or one that a message may have joined midway, an `onYield` hook asks for
  *   `RecordRun`, which stores those inputs and their request ids under the answer. A run is reminder-only exactly when every one is automated (`origin.ts`).
  * - **Rounds.** After each tool round of a reminder-only run, an `afterTools` hook asks for `RoundBudget`. It records
- *   the round's failed tools for the run's inputs, counts the round against the daily cap, and ends the run with
- *   `terminate` at the cap (`daily-cap`) or at `RUN_ROUND_LIMIT` rounds (`run-limit`).
+ *   the round's failed tools for the run's inputs and ends the run with `terminate` at its own limit (`run-limit`):
+ *   `RUN_ROUND_LIMIT` rounds, or `BOT_RUN_ROUND_LIMIT` with bot work in it. The daily cap is bot work's alone
+ *   (MIPI-213): only a run with bot work counts against it, and only a run of nothing else is ended by it
+ *   (`daily-cap`), so a reminder is never held by it.
  * - **Replies (the answer policy).** One `reconcileAnswers()` turns every settled input a door expects an answer for
  *   ("direct", from the doors' pending sources) and every settled reminder ("proactive", `pending` here) into
  *   messages, grouped by the answer they share, so each answer is judged once. Inputs queued behind a run join it
@@ -56,24 +58,26 @@ import type { Providers } from "./providers.ts";
 import { contextTouched } from "./untrusted.ts";
 import { originsToCarry } from "./egress-lock.ts";
 import { type AddressSources, NO_ADDRESS_SOURCES, seenToCarry } from "./seen-addresses.ts";
-import { BOT_ORIGIN, BOT_REPLY_KIND, BotHops, maxBotHop } from "./bot-hops.ts";
+import { BOT_REPLY_KIND, BotHops, isBotWork, maxBotHop } from "./bot-hops.ts";
 import { isSuperseded } from "./worker-epochs.ts";
 
 export { afterNextChicagoMidnight, CAP_ZONE, chicagoDay } from "../lib/cap-day.ts";
 
 const context = BACKGROUND_CONTEXT;
 
-/** Model rounds proactive runs may take per Chicago day, unless `MIPI_DAILY_RUN_CAP` says otherwise. */
-export const DEFAULT_DAILY_RUN_CAP = 50;
-/** Tool rounds one proactive run may take. */
+/** Model rounds bot work may take per Chicago day, unless `MIPI_DAILY_RUN_CAP` says otherwise. */
+export const DEFAULT_DAILY_RUN_CAP = 100;
+/** Tool rounds one run of a reminder or a wake may take: the guard against one that loops. */
 export const RUN_ROUND_LIMIT = 8;
+/** Tool rounds one run with bot work in it may take. */
+export const BOT_RUN_ROUND_LIMIT = 20;
 /** Confirmed proactive messages kept, and shown to the next reminder so it doesn't repeat itself. */
 export const RECENT_SENDS_KEPT = 10;
 /** Runs, stops and tool errors kept for reconciliation; far more than are ever waiting at once. */
 const RECORDS_KEPT = 100;
 
 export const CAP_NOTICE =
-  "Daily round cap reached: reminders and bot work stop until tomorrow, unless you raise it in Settings → Usage.";
+  "Daily round cap reached: bot work stops until tomorrow, unless you raise it in Settings → Usage.";
 /** The run cap's Web Push alert (MIPI-134): a fixed phrase. */
 export const RUN_CAP_ALERT = "Daily run cap reached";
 export const MIXED_FALLBACK = "I didn't produce an answer for your message; send it again.";
@@ -132,7 +136,7 @@ export type ProactiveState = {
   toolErrors: Array<{ submissionId: number; tool: string; reason: string }>;
   /** The last confirmed proactive messages, oldest first. `chatId` is the door's numeric address (`onDelivered`). */
   recentSends: Array<{ sentAt: number; chatId: number; reminderId: string; snippet: string }>;
-  /** Model rounds proactive runs took on `day`, and whether that day's notice was sent. */
+  /** Model rounds bot work took on `day` (an older build also counts reminders), and whether that day's notice was sent. */
   cap?: {
     day: string;
     count: number;
@@ -158,7 +162,7 @@ export const PROACTIVE_DOC_KIND = "app.proactive";
 
 // ---- The daily cap ----
 
-/** `MIPI_DAILY_RUN_CAP`: a whole number, 0 or more (0 pauses proactive runs). Anything else is the default. */
+/** `MIPI_DAILY_RUN_CAP`: a whole number, 0 or more (0 pauses bot work). Anything else is the default. */
 export function parseDailyRunCap(value: string | undefined): { cap: number; invalid?: string } {
   if (value === undefined || value.trim() === "") return { cap: DEFAULT_DAILY_RUN_CAP };
   const cap = Number(value.trim());
@@ -229,7 +233,7 @@ export function takeRound(state: ProactiveState, now: number): boolean {
 /**
  * Today's one cap notice: at `prefer` when the blocked run answers somewhere that can push, otherwise wherever delivery
  * says the owner is. With nobody to tell, nothing is sent and the day isn't marked noticed, so a later blocked run can
- * still tell. In the caller's commit.
+ * still tell. A cap of 0 is the owner's own pause, not a cap reached: it tells nothing. In the caller's commit.
  */
 export async function noticeCap(
   tx: Tx,
@@ -238,6 +242,7 @@ export async function noticeCap(
   prefer: DeliveryDestination | undefined,
   now: number,
 ): Promise<void> {
+  if (state.limit === 0) return;
   const cap = today(state, now);
   if (cap.noticeSent) return;
   if (
@@ -274,7 +279,7 @@ export async function recentProactiveSends(
 }
 
 /**
- * Admits a proactive expectation: the answer to `submissionId` is judged and delivered when it settles, and the run's
+ * Admits a proactive expectation: the answer to `submissionId` is judged and delivered when it settles, and bot work's
  * first model round is charged to today. Call it in the commit that submitted the input.
  */
 export async function expectProactive(
@@ -296,7 +301,7 @@ export async function expectProactive(
   now: number,
 ): Promise<void> {
   const state = await tx.doc(Proactive);
-  takeRound(state, now);
+  if (isBotWork(expectation.sourceId)) takeRound(state, now);
   state.pending = [
     ...state.pending,
     {
@@ -441,13 +446,18 @@ export const RoundBudget = defineTask<
           (providerHeldUntil(await tx.doc(ProviderLimits), now) === undefined
             ? undefined
             : "provider-limit");
+        const ids = new Set<number>(inputs);
+        const active = state.pending.filter(({ submissionId }) => ids.has(submissionId));
+        const botWork = active.some(({ reminderId }) => isBotWork(reminderId));
+        // A run that also answers a reminder or a wake counts, but the cap never ends it: that would end those too.
+        const onlyBotWork = botWork && active.every(({ reminderId }) => isBotWork(reminderId));
         // The run's own limit first: a round it won't take is never charged to the day.
         const reason: StopReason | undefined =
-          !paused && (run?.turns ?? 0) >= RUN_ROUND_LIMIT
+          !paused && (run?.turns ?? 0) >= roundLimit(botWork)
             ? "run-limit"
             : hold !== undefined
               ? hold
-              : !paused && !takeRound(state, now)
+              : !paused && botWork && !takeRound(state, now) && onlyBotWork
                 ? "daily-cap"
                 : undefined;
         if (reason === undefined) {
@@ -476,6 +486,9 @@ export const RoundBudget = defineTask<
     );
   },
 });
+
+/** Tool rounds a run may take, by whether it has bot work in it. */
+const roundLimit = (botWork: boolean): number => (botWork ? BOT_RUN_ROUND_LIMIT : RUN_ROUND_LIMIT);
 
 /** What gate a stop reason is, for `gate.held`; `run-limit` is the run's own limit, not a gate. */
 const GATE_OF: Readonly<Record<StopReason, string | undefined>> = {
@@ -540,8 +553,7 @@ async function proactiveRunKind(api: HookApi): Promise<"only" | "mixed-bot" | "m
   const inputIds = new Set<number>(inputs);
   const active = pending.filter(({ submissionId }) => inputIds.has(submissionId));
   if (active.length === inputs.length) return "only";
-  if (active.some(({ reminderId }) => reminderId.startsWith(`${BOT_ORIGIN.prefix}:`)))
-    return "mixed-bot";
+  if (active.some(({ reminderId }) => isBotWork(reminderId))) return "mixed-bot";
   return active.length > 0 ? "mixed" : "none";
 }
 
@@ -819,8 +831,7 @@ export async function reconcileAnswers(
   const spend = await tx.doc(Spend);
   const pushable = (destination: DeliveryDestination) =>
     delivery.canPush(destination) ? destination : undefined;
-  const isBot = (input: ProactiveState["pending"][number]) =>
-    origins.originOf(input.reminderId).source === BOT_ORIGIN.source;
+  const isBot = (input: ProactiveState["pending"][number]) => isBotWork(input.reminderId);
   const ownerReply = (input: ProactiveState["pending"][number]) =>
     input.destination.kind === BOT_REPLY_KIND ? input.ownerReply : pushable(input.destination);
   /** A worker's assignment its parent stopped or redirected since (MIPI-157): its answer goes nowhere. */
@@ -850,7 +861,7 @@ export async function reconcileAnswers(
             ...(alsoAnswers.length === 0 ? {} : { alsoAnswers }),
           },
         };
-  /** The other live assignments of the same parent that one answer covers: a run can answer several together. */
+  /** The other live assignments of the same worker and parent that one answer covers: a run can answer several together. */
   const alsoAnswered = async (
     input: ProactiveState["pending"][number],
     group: readonly Settled[],
@@ -858,7 +869,8 @@ export async function reconcileAnswers(
     const ids = new Set<string>();
     for (const item of group) {
       if (item.source !== "proactive") continue;
-      const { assignmentId, destination } = item.input;
+      const { assignmentId, conversationId, destination } = item.input;
+      if (conversationId !== input.conversationId) continue;
       if (assignmentId === undefined || assignmentId === input.assignmentId) continue;
       if (destination.kind !== BOT_REPLY_KIND) continue;
       if (destination.conversationId !== input.destination.conversationId) continue;
@@ -866,7 +878,13 @@ export async function reconcileAnswers(
     }
     return [...ids];
   };
-  const stopNotice = async (input: ProactiveState["pending"][number], reason: StopReason) => {
+  /** Tells what a stopped run owes for one input; `group` is what the run answered, and `told` who knows already. */
+  const stopNotice = async (
+    input: ProactiveState["pending"][number],
+    reason: StopReason,
+    group: readonly Settled[],
+    told: Set<string>,
+  ) => {
     const prefer = ownerReply(input);
     switch (reason) {
       case "daily-cap":
@@ -881,27 +899,47 @@ export async function reconcileAnswers(
       case "paused":
         // The owner paused MiPi: the run stops without a word.
         return;
-      case "run-limit":
+      case "run-limit": {
+        const rounds = roundLimit(
+          group.some((item) => item.source === "proactive" && isBot(item.input)),
+        );
         if (isBot(input)) {
           const notice = {
             id: `bot-run-limit:${input.submissionId}`,
-            text: `The bot's work stopped after ${RUN_ROUND_LIMIT} rounds.`,
+            text: `The bot's work stopped after ${rounds} rounds.`,
           };
-          if (
-            !(await delivery.tellOwner(tx, notice, now, prefer)) &&
-            input.destination.kind === BOT_REPLY_KIND
-          ) {
-            await send(input.destination, { ...notice, ...botAssignmentOf(input) });
+          // One run can answer several assignments: the owner hears of it once in each chat the work came from.
+          const chat = `${input.conversationId}:${prefer === undefined ? "" : delivery.identity(prefer)}`;
+          if (!told.has(`owner:${chat}`)) {
+            told.add(`owner:${chat}`);
+            await delivery.tellOwner(tx, notice, now, prefer);
           }
+          // The parent too, or it would wait for an answer that never comes (MIPI-213). Once per parent and owner
+          // chat, as an answer goes: reading it is a turn of the parent's own.
+          if (input.destination.kind !== BOT_REPLY_KIND) return;
+          const parent = `parent:${delivery.identity(input.destination)}:${chat}`;
+          if (told.has(parent)) return;
+          told.add(parent);
+          await send(input.destination, {
+            ...notice,
+            // The highest hop of the run, as an answer carries: this one notice may stand for several assignments.
+            botHop: await maxBotHop(
+              tx,
+              group.map((item) => item.input),
+            ),
+            ...(prefer === undefined ? {} : { ownerReply: prefer }),
+            ...botAssignmentOf(input, await alsoAnswered(input, group)),
+          });
           return;
         }
         if (prefer !== undefined) {
           await send(prefer, {
             id: `run-limit:${input.submissionId}`,
-            text: `${subjectOf(input)} stopped after ${RUN_ROUND_LIMIT} rounds.`,
+            text: `${subjectOf(input)} stopped after ${rounds} rounds.`,
           });
         }
         return;
+      }
       default: {
         const _: never = reason;
         throw new Error("Unknown stop reason");
@@ -928,6 +966,7 @@ export async function reconcileAnswers(
       run.inputs.length > 0 &&
       run.inputs.every(({ requestId }) => origins.originOf(requestId).automated);
     const answered = new Set<string>();
+    const told = new Set<string>();
     for (const item of group) {
       if (item.source !== "direct") continue;
       const destination = pushable(item.input.destination);
@@ -968,7 +1007,7 @@ export async function reconcileAnswers(
         recordOutcome(input, "stopped", stop);
         // Only reminder-only runs are stopped; the run ended on a tool call, with no answer of its own (and no
         // `onYield`, so no run record). The notice is the whole message.
-        await stopNotice(input, stop);
+        await stopNotice(input, stop, group, told);
         continue;
       }
       const errors = reminderOnly || isBot(input) ? errorsOf(input.submissionId) : [];
@@ -1075,6 +1114,7 @@ export async function reconcileAnswers(
       reminder?: string;
     }
   >();
+  const toldUnanswered = new Set<string>();
   for (const item of unanswered) {
     if (
       item.source === "proactive" &&
@@ -1097,7 +1137,15 @@ export async function reconcileAnswers(
       );
     }
     if (item.source === "proactive" && stop !== undefined) {
-      await stopNotice(item.input, stop);
+      // `unanswered` spans every chat: only what this chat's run was stopped with stands for the run.
+      // Work cancelled since stays in: it was part of the run, so it counts for the run's limit and its hop.
+      const stoppedWith = unanswered.filter(
+        (other) =>
+          other.source === "proactive" &&
+          other.input.conversationId === item.input.conversationId &&
+          stopOf.get(other.input.submissionId) === stop,
+      );
+      await stopNotice(item.input, stop, stoppedWith, toldUnanswered);
       continue;
     }
     const destination = pushable(item.input.destination);

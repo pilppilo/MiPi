@@ -36,8 +36,8 @@ Every request reaches the Worker (`src/worker/index.ts`), which authenticates it
 
 1. The `schedule` tool (`src/extensions/builtin/reminders/`) stores the reminder and its Pi Durable task.
 2. The Durable Object's one alarm (`src/agent/alarm.ts`) is set to the earliest of Pi Durable's next wake, the wake sources and a recovery heartbeat.
-3. When the task fires, it asks the gates (`src/agent/gates.ts`): the pause, the spend cap and the daily run cap. A held reminder waits; an admitted one submits an automated input (`sched:` request id).
-4. The proactive run is budgeted per tool round (`RoundBudget`, `src/agent/proactive.ts`) and may stay quiet (`NO_SEND`) when there is nothing to say.
+3. When the task fires, it asks the gates (`src/agent/gates.ts`): the pause, the spend cap and a provider's limit. The daily run cap is for bot work only (MIPI-213). A held reminder waits; an admitted one submits an automated input (`sched:` request id).
+4. The proactive run is checked after each tool round (`RoundBudget`, `src/agent/proactive.ts`: at most 8 rounds, or 20 with bot work in it) and may stay quiet (`NO_SEND`) when there is nothing to say.
 5. Answer settlement delivers the message to the reminder's stored destination: Telegram pushes it, while a web destination keeps it in the transcript.
 
 ### The memory pass

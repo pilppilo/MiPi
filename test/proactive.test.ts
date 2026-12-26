@@ -12,7 +12,6 @@ import type { Harness } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import {
   afterNextChicagoMidnight,
-  CAP_NOTICE,
   chicagoDay,
   MIXED_FALLBACK,
   parseDailyRunCap,
@@ -22,6 +21,7 @@ import {
   RUN_ROUND_LIMIT,
   takeRound,
 } from "../src/agent/proactive.ts";
+import { Spend, SPEND_NOTICE } from "../src/agent/spend.ts";
 import { ProviderLimits } from "../src/agent/limits.ts";
 import { BATCH_WINDOW_MS } from "../src/doors/telegram/channel.ts";
 import { isNoSend, visibleAnswer } from "../src/lib/proactive-text.ts";
@@ -92,9 +92,10 @@ async function remind(
 const telegram = { kind: "telegram", chatId: CHAT } as const;
 const sentTexts = (agent: Agent) => agent.sent.map(({ text: sent }) => sent);
 const proactive = (harness: Harness) => harness.snapshot(Proactive, ctx);
-const setLimit = (harness: Harness, limit: number) =>
+/** The spend cap in dollars: 0 is always reached. */
+const setSpendLimit = (harness: Harness, limit: number) =>
   harness.commit(async (tx) => {
-    (await tx.doc(Proactive)).limit = limit;
+    (await tx.doc(Spend)).limit = limit;
   }, ctx);
 
 describe("proactive text", () => {
@@ -132,13 +133,13 @@ describe("proactive text", () => {
 
 describe("daily cap", () => {
   it("reads MIPI_DAILY_RUN_CAP strictly", () => {
-    expect(parseDailyRunCap(undefined)).toEqual({ cap: 50 });
-    expect(parseDailyRunCap(" ")).toEqual({ cap: 50 });
+    expect(parseDailyRunCap(undefined)).toEqual({ cap: 100 });
+    expect(parseDailyRunCap(" ")).toEqual({ cap: 100 });
     expect(parseDailyRunCap("0")).toEqual({ cap: 0 });
     expect(parseDailyRunCap("12")).toEqual({ cap: 12 });
-    expect(parseDailyRunCap("12abc")).toEqual({ cap: 50, invalid: "12abc" });
-    expect(parseDailyRunCap("-1")).toEqual({ cap: 50, invalid: "-1" });
-    expect(parseDailyRunCap("1.5")).toEqual({ cap: 50, invalid: "1.5" });
+    expect(parseDailyRunCap("12abc")).toEqual({ cap: 100, invalid: "12abc" });
+    expect(parseDailyRunCap("-1")).toEqual({ cap: 100, invalid: "-1" });
+    expect(parseDailyRunCap("1.5")).toEqual({ cap: 100, invalid: "1.5" });
   });
 
   it("counts rounds per Chicago day and starts again at Chicago midnight", () => {
@@ -201,7 +202,8 @@ describe("proactive runs", () => {
             snippet: "The mail came.",
           }),
         ]);
-        expect(state?.cap).toMatchObject({ count: 3 });
+        // The run cap is bot work's (MIPI-213): a reminder never counts.
+        expect(state?.cap).toBeUndefined();
         expect(
           agent.diag
             .filter(({ kind }) => kind === "proactive.settled")
@@ -259,8 +261,6 @@ describe("proactive runs", () => {
             /^The reminder "Check the feed" hit a failed tool \(no_such_tool\): /,
           ),
         ]);
-        // Both model rounds counted: one at admission, one after the tool round.
-        expect((await proactive(agent.harness))?.cap).toMatchObject({ count: 2 });
         expect((await proactive(agent.harness))?.lastRun?.outcome).toBe("failed");
         // The diagnostic log names the tool, never its output or the reminder's instruction.
         expect(agent.diag.find(({ kind }) => kind === "proactive.tool_error")).toMatchObject({
@@ -353,7 +353,7 @@ describe("proactive runs", () => {
         expect(sentTexts(agent)).toEqual([
           `The reminder "Keep looking" stopped after ${RUN_ROUND_LIMIT} rounds.`,
         ]);
-        expect((await proactive(agent.harness))?.cap).toMatchObject({ count: RUN_ROUND_LIMIT });
+        expect((await proactive(agent.harness))?.cap).toBeUndefined();
         expect((await proactive(agent.harness))?.lastRun?.outcome).toBe("stopped");
         expect(
           agent.diag
@@ -370,50 +370,57 @@ describe("proactive runs", () => {
       }
     }));
 
-  it("stops at the daily cap with one notice, across a restart, and keeps chat working", () =>
+  it.each([0, 1])("runs every reminder through the model at a used-up run cap of %i", (limit) =>
     inObject(async (storage) => {
       clock.now = NOON;
-      let agent = await openAgent(storage, [toolRound(), toolRound(), ...said("Hello there.")]);
+      const agent = await openAgent(storage, [
+        toolRound(),
+        ...said("The pot boils.", "Drink up.", "Drink again.", "Plants done."),
+      ]);
       try {
-        await setLimit(agent.harness, 2);
+        const used = { day: chicagoDay(clock.now), count: limit, noticeSent: false };
+        await agent.harness.commit(async (tx) => {
+          Object.assign(await tx.doc(Proactive), { limit, cap: used });
+        }, ctx);
+        // One-time with a tool round, repeating, and one that answers on the web.
         await remind(agent.harness, "reminder:x", "Watch the pot", telegram);
         await agent.advance(60_000);
-        // Admission took round 1, the first tool round round 2; the second tool round hit the cap.
-        expect(sentTexts(agent)).toEqual([CAP_NOTICE]);
-        expect((await proactive(agent.harness))?.cap).toEqual({
-          day: chicagoDay(clock.now),
-          count: 2,
-          noticeSent: true,
+        await remind(agent.harness, "reminder:rep", "Drink water", telegram, { minutes: 60 });
+        await agent.advance(60_000);
+        await agent.advance(60 * 60_000);
+        const root = await agent.harness.root(ctx);
+        await remind(agent.harness, "reminder:web", "Water plants", {
+          kind: "web",
+          conversationId: root.id,
         });
-
-        agent = await agent.restart(said("Still here."));
-        // A one-time reminder at the cap is sent as it is, without the model, and no second notice.
-        await remind(agent.harness, "reminder:y", "Take the pills", telegram);
         await agent.advance(60_000);
         expect(sentTexts(agent)).toEqual([
-          "Reminder: Take the pills (sent without MiPi: daily limit reached).",
+          expect.stringMatching(/The pot boils\.$/),
+          "Drink up.",
+          "Drink again.",
         ]);
-        // Chat doesn't count against the cap.
-        await agent.channel.admit(text(2, "Are you there?"));
-        await agent.advance(BATCH_WINDOW_MS);
-        expect(sentTexts(agent).at(-1)).toBe("Still here.");
-        expect(await reminders(agent.harness)).toEqual([]);
+        expect((await userTexts(agent.harness, root.id)).at(-1)).toContain(": Water plants\n");
+        const [repeat] = await reminders(agent.harness);
+        expect(repeat?.checkpoint).toMatchObject({ sent: 2, skippedCap: 0 });
+        // Nothing counted and no notice.
+        expect((await proactive(agent.harness))?.cap).toEqual(used);
       } finally {
         await agent.close();
       }
-    }));
+    }),
+  );
 
   it("sends a second capped Telegram reminder without waiting for the next alarm", () =>
     inObject(async (storage) => {
       clock.now = NOON;
       const agent = await openAgent(storage);
       try {
-        await setLimit(agent.harness, 0);
+        await setSpendLimit(agent.harness, 0);
         await remind(agent.harness, "reminder:1", "First pill", telegram);
         await agent.advance(60_000);
         expect(sentTexts(agent)).toEqual([
-          CAP_NOTICE,
-          "Reminder: First pill (sent without MiPi: daily limit reached).",
+          SPEND_NOTICE,
+          "Reminder: First pill (sent without MiPi: daily spend cap reached).",
         ]);
         // The day's notice is spent, so this commit changes only the outbox.
         await remind(agent.harness, "reminder:2", "Second pill", telegram);
@@ -424,7 +431,7 @@ describe("proactive runs", () => {
           await new Promise((resolve) => setTimeout(resolve, 10));
         }
         expect(sentTexts(agent).at(-1)).toBe(
-          "Reminder: Second pill (sent without MiPi: daily limit reached).",
+          "Reminder: Second pill (sent without MiPi: daily spend cap reached).",
         );
       } finally {
         await agent.close();
@@ -438,14 +445,14 @@ describe("proactive runs", () => {
       try {
         await agent.channel.admit(text(1, "Hello"));
         await agent.advance(BATCH_WINDOW_MS);
-        await setLimit(agent.harness, 0);
+        await setSpendLimit(agent.harness, 0);
         const root = await agent.harness.root(ctx);
         await remind(agent.harness, "reminder:w", "Water plants", {
           kind: "web",
           conversationId: root.id,
         });
         await agent.advance(60_000);
-        expect(sentTexts(agent)).toEqual(["Hi.", CAP_NOTICE]);
+        expect(sentTexts(agent)).toEqual(["Hi.", SPEND_NOTICE]);
       } finally {
         await agent.close();
       }
@@ -655,7 +662,7 @@ describe("proactive runs", () => {
       clock.now = NOON;
       const agent = await openAgent(storage, said("Done on the web."));
       try {
-        await setLimit(agent.harness, 0);
+        await setSpendLimit(agent.harness, 0);
         const root = await agent.harness.root(ctx);
         await remind(agent.harness, "reminder:web", "Water plants", {
           kind: "web",
@@ -672,8 +679,7 @@ describe("proactive runs", () => {
         const repeat = waiting.find(({ input }) => input.id === "reminder:rep");
         expect(repeat?.checkpoint).toMatchObject({ sent: 0, skippedCap: 1 });
         // No model ran. The web reminder was blocked first with no chat to tell, so the notice waited for the repeat's.
-        expect(sentTexts(agent)).toEqual([CAP_NOTICE]);
-        expect((await proactive(agent.harness))?.cap).toMatchObject({ count: 0, noticeSent: true });
+        expect(sentTexts(agent)).toEqual([SPEND_NOTICE]);
         const scheduled = async () =>
           (await userTexts(agent.harness, root.id)).filter((content) =>
             content.startsWith("Scheduled instruction"),
@@ -681,16 +687,12 @@ describe("proactive runs", () => {
         expect(await scheduled()).toEqual([]);
 
         // The next Chicago day, with room again: the web reminder runs.
-        await setLimit(agent.harness, 5);
+        await setSpendLimit(agent.harness, 5);
         clock.now = web!.checkpoint!.at as number;
         agent.harness.resume();
         await new Promise((resolve) => setTimeout(resolve, 20));
         await agent.settle();
         expect(await scheduled()).toEqual([expect.stringContaining(": Water plants\n")]);
-        expect((await proactive(agent.harness))?.cap).toMatchObject({
-          day: chicagoDay(clock.now),
-          count: 1,
-        });
       } finally {
         await agent.close();
       }

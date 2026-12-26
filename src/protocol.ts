@@ -747,7 +747,7 @@ export interface UsageReadout {
   /** Why background work is held now. */
   readonly held?: HoldReason;
   readonly limits?: readonly ProviderLimitNotice[];
-  /** Model rounds reminders and bot work took today, of the run cap in force. */
+  /** Model rounds bot work took today, of the run cap in force. */
   readonly runs: {
     readonly used: number;
     readonly cap: number;
@@ -832,7 +832,7 @@ export interface DiagEvent {
 export const MAX_DIAG_EVENTS = 500;
 export const DEFAULT_DIAG_TAIL = 200;
 
-/** Why proactive work waits, as the diagnostics show it (the gates' `ProactiveHold`). */
+/** Why proactive work waits, as the diagnostics show it (the gates' `BotWorkHold`). */
 export const DIAG_HOLDS = ["paused", "spend-cap", "provider-limit", "run-cap"] as const;
 export const PROACTIVE_OUTCOMES = ["sent", "quiet", "failed", "stopped"] as const;
 
