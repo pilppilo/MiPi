@@ -35,7 +35,10 @@ function leavesOpen(args: unknown): boolean {
   const { entries } = (preparePlanArguments(args) ?? {}) as { readonly entries?: unknown };
   return (
     Array.isArray(entries) &&
-    entries.some((entry: Partial<PlanStep> | null) => isPlanStepOpen({ status: entry?.status! }))
+    entries.some((entry: Partial<PlanStep> | null) => {
+      const status = entry?.status;
+      return status !== undefined && isPlanStepOpen({ status });
+    })
   );
 }
 
