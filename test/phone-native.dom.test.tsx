@@ -325,6 +325,37 @@ describe("native phone layers", () => {
     ).toBe(true);
   });
 
+  it("answers the card of a bot at work for the open chat, by that card's id (MIPI-174)", () => {
+    const decideApproval = vi.fn(async () => ({ ok: true as const }));
+    mockedSession.current = session({
+      capabilities: new Set(["approvals", "workers"]),
+      workers: [
+        {
+          conversationId: 3,
+          parentId: 2,
+          task: "File it",
+          more: 0,
+          activity: { kind: "approval" },
+        },
+      ],
+      approvals: [
+        {
+          id: "77",
+          conversationId: 3,
+          tool: "plug_call",
+          summary: "Create an issue",
+          reason: "r",
+          arguments: "{}",
+        },
+      ],
+      decideApproval,
+    });
+    rootMount(<ChatSession sessionId="test" />);
+    click(button("Deny", document.querySelector(".approval-cards--chat")!));
+    expect(decideApproval).toHaveBeenCalledOnce();
+    expect(decideApproval.mock.calls[0]?.slice(0, 2)).toEqual(["77", "deny"]);
+  });
+
   it("keeps the phone approval and hold indicators and archived restore", () => {
     const header = (
       s: PiSession,

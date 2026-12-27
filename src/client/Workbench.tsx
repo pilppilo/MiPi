@@ -210,10 +210,10 @@ export function Workbench({
   const whereText = (conversationId: number) => {
     if (conversationId === bot.id) return undefined;
     const where = conversations.find(({ id }) => id === conversationId);
-    // A purpose bot's card names it.
-    if (where?.kind === "bot") return undefined;
-    // A helper (subagent) is made by a tool call; a cobot is a worker this bot made (MIPI-136).
-    return where?.owner !== undefined ? "for a helper" : "for a cobot";
+    // A helper (subagent) is made by a tool call; a cobot is a worker this bot made (MIPI-136). Any other bot's card
+    // names it.
+    if (where === undefined || where.owner !== undefined) return "for a helper";
+    return where.kind === "cobot" ? "for a cobot" : undefined;
   };
   const taskWhere = (task: TaskGraphNode) => {
     const note = whereText(task.conversationId);
