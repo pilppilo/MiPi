@@ -4133,6 +4133,11 @@ kbd {
   padding-block-start: 6px;
 }
 
+/* Straight lines above and below it: its focus ring follows them. */
+.worker-box .worker-row > .worker-row-plan {
+  border-radius: 0;
+}
+
 .worker-box .worker-strip {
   border-block-start: 1px solid var(--card-line);
 }

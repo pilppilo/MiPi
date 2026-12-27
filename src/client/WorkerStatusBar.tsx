@@ -348,19 +348,35 @@ export const planInChat = (
     ? own
     : undefined;
 
-/** Between a bot's last step and the chat reading its answer, nothing is at work for a moment. */
-export const WORK_PAUSE_MS = 5_000;
+/** How long the chat may take to begin reading an answer: until then nothing is at work. */
+export const ANSWER_WAIT_MS = 5_000;
 
-/** Whether work goes on, or stopped only just now. Work that had ended before this screen looked doesn't count. */
-function useWorkGoesOn(working: boolean): boolean {
-  const [goesOn, setGoesOn] = useState(working);
-  if (working && !goesOn) setGoesOn(true);
+/**
+ * Whether a bot's answer is on its way to the chat: the last bot at work has just ended by itself. One that was stopped,
+ * or whose work never began, sends none, so a Stop puts a leftover plan away at once.
+ */
+function useAnswerDue(
+  workers: readonly WorkerSummary[],
+  stopping: ReadonlySet<number>,
+  reading: boolean,
+): boolean {
+  const answers = workers.some((worker) => {
+    const { kind } = nowOf(worker, stopping);
+    return kind !== "queued" && kind !== "stopping";
+  });
+  const [answering, setAnswering] = useState(answers);
+  const [wasDue, setDue] = useState(false);
+  // Worked out in this very render: a moment later the box would already have closed.
+  const due =
+    !reading && workers.length === 0 && (answers === answering ? wasDue : answering && !answers);
+  if (answers !== answering) setAnswering(answers);
+  if (due !== wasDue) setDue(due);
   useEffect(() => {
-    if (working || !goesOn) return;
-    const timer = window.setTimeout(() => setGoesOn(false), WORK_PAUSE_MS);
+    if (!due) return;
+    const timer = window.setTimeout(() => setDue(false), ANSWER_WAIT_MS);
     return () => window.clearTimeout(timer);
-  }, [working, goesOn]);
-  return working || goesOn;
+  }, [due]);
+  return due;
 }
 
 /** Whose work the slim row names: undefined for the chat's own plan. What waits for the owner comes first. */
@@ -386,11 +402,9 @@ export function WorkerBox({
   ...props
 }: Omit<WorkerStatusBarProps, "onPage" | "startOpen">) {
   const { workers, stopping, label, options } = props;
-  const goesOn = useWorkGoesOn(
-    workers.length > 0 || plan?.working === true || plan?.approval === true,
-  );
+  const answerDue = useAnswerDue(workers, stopping, plan?.working === true);
   // An open plan, and the box the owner opened, don't blink between a bot's end and the chat reading its answer.
-  const own = goesOn ? plan : planInChat(plan, workers);
+  const own = answerDue ? plan : planInChat(plan, workers);
   const [open, setOpen] = useState(false);
   const rows = useId();
   const count = workers.length + (own === undefined ? 0 : 1);

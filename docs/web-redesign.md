@@ -288,7 +288,7 @@ Every row, pill and switch shows a visible `:focus-visible` ring (`2px --accent`
 
 #### The box above the message box (MIPI-245)
 
-One slim row for everything at work (`WorkerBox`): `36px`, or `44px` on touch, with the mark, who does what, the step count and "+2" for the rest. A tap opens the rows, with Open and Stop; the list of a single plan opens with them. The chat's own plan alone opens to its steps right under the slim row. Who gets the row: a bot that needs a yes, the chat's own plan if it needs one, a bot at work, the chat's own plan with steps left, a bot that waits its turn, a plan with none left. The chat's own plan with steps left shows only while the chat or a bot working for it is at work (`planInChat`), and 5 seconds longer, so it doesn't blink while a bot's answer is on its way; the Workbench always shows it.
+One slim row for everything at work (`WorkerBox`): `36px`, or `44px` on touch, with the mark, who does what, the step count and "+2" for the rest. A tap opens the rows, with Open and Stop; the list of a single plan opens with them. The chat's own plan alone opens to its steps right under the slim row. Who gets the row: a bot that needs a yes, the chat's own plan if it needs one, a bot at work, the chat's own plan with steps left, a bot that waits its turn, a plan with none left. The chat's own plan with steps left shows only while the chat or a bot working for it is at work (`planInChat`), and up to 5 seconds after the last bot ended by itself, so it doesn't blink while the answer is on its way. A Stop puts it away at once; the Workbench always shows it.
 
 #### Approval card (chat and Workbench)
 
