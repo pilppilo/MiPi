@@ -37,6 +37,7 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     sending: [],
     stopping: new Set(),
     workers: [],
+    plans: new Map(),
     capabilities: new Set(["activity", "bot.marks", "diagnostics", "usage"]),
     conversations,
     activeConversationId: open.id,

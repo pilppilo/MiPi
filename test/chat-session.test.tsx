@@ -3,11 +3,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatSession } from "../src/client/ChatSession.tsx";
 import type { PiSession } from "../src/client/usePiSession.ts";
-import type { SessionHolds } from "../src/protocol.ts";
+import type { PlanSummary, SessionHolds } from "../src/protocol.ts";
 
 const mocked = vi.hoisted(() => ({
   holds: undefined as SessionHolds | undefined,
   capabilities: new Set<string>(),
+  plans: new Map<number, PlanSummary>(),
 }));
 
 const counters = {
@@ -27,6 +28,7 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     sending: [],
     stopping: new Set(),
     workers: [],
+    plans: mocked.plans,
     capabilities: mocked.capabilities,
     conversations: [{ id: 1, kind: "main", name: "MiPi" }],
     approvals: [],
@@ -89,6 +91,24 @@ afterEach(() => {
 
 describe("what holds MiPi, in the chat header (MIPI-82)", () => {
   const limit = { provider: "go", label: "OpenCode Go", text: "OpenCode Go usage limit reached" };
+
+  it("shows the open chat's own plan above the message box, and no other chat's (MIPI-174)", () => {
+    const plan: PlanSummary = {
+      entries: [
+        { id: "s1", content: "Find the pages", status: "completed" },
+        { id: "s2", content: "Read them", status: "in_progress" },
+      ],
+      updatedAt: 1,
+    };
+    mocked.plans = new Map([[2, plan]]);
+    expect(render()).not.toContain("worker-strip");
+    mocked.plans = new Map([[1, plan]]);
+    const html = render();
+    mocked.plans = new Map();
+    expect(html).toContain("Read them");
+    expect(html).toContain("1 of 2");
+    expect(html.indexOf("worker-strip")).toBeLessThan(html.indexOf("prompt-bar"));
+  });
 
   it("renders the provider hold alongside the original turn failure", () => {
     const html = render({ held: "provider-limit", limits: [limit] });

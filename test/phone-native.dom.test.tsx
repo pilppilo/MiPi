@@ -79,6 +79,7 @@ const session = (overrides: Partial<PiSession> = {}): PiSession =>
     sending: [],
     stopping: new Set(),
     workers: [],
+    plans: new Map(),
     options: modelOptionsFixture,
     clearError: vi.fn(),
     setDraft: vi.fn(),
