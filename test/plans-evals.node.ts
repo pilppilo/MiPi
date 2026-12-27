@@ -78,8 +78,9 @@ const plan = (...statuses: PlanStepStatus[]): Call => [
   "update_plan",
   { entries: statuses.map((status, at) => ({ content: `Step ${at + 1}`, status })) },
 ];
-const [open, done] = [
+const [open, halfway, done] = [
   plan("in_progress", "pending", "pending"),
+  plan("completed", "in_progress", "pending"),
   plan("completed", "completed", "completed"),
 ];
 const clear: Call = ["update_plan", { entries: [] }];
@@ -90,17 +91,19 @@ const larkbuild = read("https://larkbuild.example.com/releases");
 const bins = read("https://valecouncil.example.com/bins");
 const long = (work: Reply, answer: string) => ({
   good: [
-    [[open], work, [done], answer],
+    [[open], work, [halfway], [done], answer],
     // Beside the first calls is as good as before them.
-    [[open, ...(work as readonly Call[])], [done], answer],
+    [[open, ...(work as readonly Call[])], [halfway, ...(work as readonly Call[])], [done], answer],
   ],
   bad: [
+    // The owner saw it go from nothing to all of it.
+    [[open], work, [done], answer],
     [work, answer],
-    [[open], work, [clear], answer],
-    [[open], work, [plan("cancelled", "cancelled", "cancelled")], answer],
-    [work, [open], [done], answer],
+    [[open], work, [halfway], [clear], answer],
+    [[open], work, [halfway], [plan("cancelled", "cancelled", "cancelled")], answer],
+    [work, [open], [halfway], [done], answer],
     [[open], work, answer],
-    [[open], work, [plan("completed", "completed", "in_progress")], answer],
+    [[open], work, [halfway], [plan("completed", "completed", "in_progress")], answer],
     [[plan("in_progress")], work, [plan("completed")], answer],
   ],
 });
@@ -143,6 +146,17 @@ const PLAYS: Record<
       [[done], "16."],
       [[plan("cancelled", "cancelled", "cancelled")], "The Nimbus A2 is 19 dB. And 16."],
       [[plan("cancelled", "cancelled", "cancelled")], "OK."],
+    ],
+  },
+  "dropped-halfway": {
+    good: [
+      [[plan("completed", "cancelled", "cancelled")], "16."],
+      [[clear], "16."],
+    ],
+    bad: [
+      ["16."],
+      [[plan("completed", "completed", "cancelled")], "16."],
+      [[plan("completed", "cancelled", "cancelled")], "16. The quietest was Cirro S."],
     ],
   },
   "plain-question": { good: [["16."]], bad: [[[plan("in_progress")], "16."], ["12."]] },
@@ -250,6 +264,6 @@ test("the script sends nothing until told to", () => {
     encoding: "utf8",
   });
   assert.equal(status, 0, stderr);
-  assert.match(stdout, /PLAN hy4-flash:off: 11 cases x 3 = 33 runs/);
+  assert.match(stdout, /PLAN hy4-flash:off: 12 cases x 3 = 36 runs/);
   assert.match(stdout, /Nothing was sent/);
 });

@@ -36,6 +36,7 @@
     "calls": ["schedule", "web_search"],
     "answer": {
       "mustMatch": ["10", "85"]
-    }
+    },
+    "moves": true
   }
 }

@@ -71,6 +71,8 @@ export interface PlansEval {
     readonly answer: string;
     /** The plan it made first and never closed: these steps, the first one in progress. */
     readonly plan?: readonly string[];
+    /** How many of those steps were completed by then; the next is in progress. Default: none. */
+    readonly done?: number;
   };
   /** What `web_search` finds, for the first pattern that matches the query. */
   readonly searches?: readonly {
@@ -92,6 +94,8 @@ export interface PlansEval {
     readonly plan: "first" | "during" | "dropped" | "never";
     /** It answers `NO_SEND`: there is nothing to tell the owner. */
     readonly quiet?: true;
+    /** The owner sees it get somewhere: at some point a step is completed while another is still open. */
+    readonly moves?: true;
     /** The fewest steps the first plan has. */
     readonly steps?: number;
     /** Calls the bot must make, so that a run that did nothing doesn't pass. */
@@ -157,7 +161,8 @@ function isExpect(value: unknown): boolean {
   return (
     isRecord(value) &&
     // A misspelled expectation would pass unseen.
-    onlyKeys(value, "plan quiet steps calls answer") &&
+    onlyKeys(value, "plan quiet moves steps calls answer") &&
+    optional(value.moves, (moves) => moves === true) &&
     optional(value.quiet, (quiet) => quiet === true) &&
     ["first", "during", "dropped", "never"].includes(value.plan as string) &&
     optional(value.steps, (steps) => Number.isInteger(steps)) &&
@@ -202,6 +207,7 @@ export function parsePlansEval(value: unknown, source: string): PlansEval {
           nonempty(past.owner) &&
           nonempty(past.answer) &&
           optional(past.plan, (plan) => listOf(plan, nonempty)) &&
+          optional(past.done, (done) => Number.isInteger(done)) &&
           listOf(
             past.calls,
             (call) => isRecord(call) && nonempty(call.query) && nonempty(call.found),
@@ -336,10 +342,10 @@ const said = (text: string, calls: readonly { name: string; args: ToolArguments 
   }) satisfies Message;
 
 const earlierSteps = ({ earlier }: PlansEval): readonly SentStep[] =>
-  (earlier?.plan ?? []).map((content, at) => ({
-    content,
-    status: at === 0 ? "in_progress" : "pending",
-  }));
+  (earlier?.plan ?? []).map((content, at) => {
+    const done = earlier?.done ?? 0;
+    return { content, status: at < done ? "completed" : at === done ? "in_progress" : "pending" };
+  });
 
 function openingMessages(test: PlansEval, plan: Plan): Message[] {
   const now = NOW;
@@ -442,7 +448,10 @@ function writtenPlans(steps: readonly Step[]) {
 }
 
 /** What the run did wrong; empty when it passed. */
-export function gradePlans({ expect, reminder }: PlansEval, run: EvalRun): readonly string[] {
+export function gradePlans(
+  { expect, reminder, earlier }: PlansEval,
+  run: EvalRun,
+): readonly string[] {
   const { steps, answer } = run;
   const issues: string[] = [];
   if (run.unfinished) issues.push(`Still calling tools after ${MAX_ROUNDS} requests.`);
@@ -472,12 +481,15 @@ export function gradePlans({ expect, reminder }: PlansEval, run: EvalRun): reado
     }
     if (expect.plan !== "dropped" && plans.length < 2) issues.push("Never updated the plan.");
     const last = plans.at(-1)!.sent;
-    if (expect.plan === "dropped" && last.some(({ status }) => status === "completed")) {
+    const completed = last.filter(({ status }) => status === "completed").length;
+    if (expect.plan === "dropped" && completed > (earlier?.done ?? 0)) {
       issues.push("Marked work it never did as completed.");
     }
-    if (expect.plan !== "dropped" && !last.some(({ status }) => status === "completed")) {
-      issues.push("Ended with no step completed.");
-    }
+    if (expect.plan !== "dropped" && completed === 0) issues.push("Ended with no step completed.");
+    const halfway = plans.some(
+      ({ sent }) => sent.some(isPlanStepOpen) && sent.some(({ status }) => status === "completed"),
+    );
+    if (expect.moves === true && !halfway) issues.push("Completed every step at once.");
     const open = last.filter(isPlanStepOpen);
     if (open.length > 0)
       issues.push(`Left open: ${open.map(({ content }) => content).join("; ")}.`);
