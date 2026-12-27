@@ -41,7 +41,7 @@ Every PR in the redesign must preserve MiPi's enforced boundaries (`scripts/chec
 | Settings -> Diagnostics                                   | `diagnostics`                                                       | `SettingsPanel.tsx`, `DiagnosticsSection.tsx`                      |
 | Bot Look editor                                           | `bot.avatars`                                                       | `LookEditor.tsx`, `ChatSession.tsx`                                |
 | Stop & Steer controls (MIPI-71)                           | `run.control`                                                       | `Composer.tsx`, `Workbench.tsx`, `SessionClient`                   |
-| Bar of bots working for the open chat (MIPI-157)          | `workers`                                                           | `WorkerStatusBar.tsx`, `ChatSession.tsx`, `SessionClient`          |
+| Box of what works for the open chat (MIPI-157, MIPI-245)  | `workers`                                                           | `WorkerStatusBar.tsx`, `ChatSession.tsx`, `SessionClient`          |
 | Past message search (MIPI-132)                            | `history.search`                                                    | `Ctrl/Cmd+K` palette, `SessionClient`                              |
 | Web Push toggle (MIPI-134)                                | `web.push` _(proposed; advertised only when VAPID secrets are set)_ | Settings, `SessionClient`                                          |
 
@@ -285,6 +285,10 @@ Every row, pill and switch shows a visible `:focus-visible` ring (`2px --accent`
 - **Running cards:** `--group`, radius `14px`, padding `14px 16px`: a pulsing dot, the task name and duration, steps below it (done ✓, running, queued). **Stop** is a pill on the right (`--bg` on the group; `44px` on touch). It appears only with `run.control`. It sends `conversation.stop` for that card's conversation, so a side chat's card stops the side chat. The card then shows "Stopping…" in place of the pill until the run ends, also when Stop was pressed in the chat or in another tab (MIPI-178, `session/stopping.ts`). Waiting tasks have no Stop.
 - **Plan** and **Working for <bot>** (MIPI-174), above "Running now": the rows of the box above the message box (`WorkerStatusBar`, `onPage`) at their full height, with the lists open. The first is the open bot's own plan, also once nothing runs. The second is the bots working for it; its Stop is `worker.stop`, which ends only what the bot does for this one. A cobot at work there isn't in "Running now" too; one whose work only waits still is, since it may be running something else. "Waiting" always keeps everything. The tool calls under a running card are its activity, not its plan.
 - **Waiting:** one group of rows (icon, name, when it wakes). **Other bots:** two-column tiles, `--group`, radius `14px`.
+
+#### The box above the message box (MIPI-245)
+
+One slim row for everything at work (`WorkerBox`): `36px`, or `44px` on touch, with the mark, who does what, the step count and "+2" for the rest. A tap opens the rows, with Open and Stop; the list of a single plan opens with them. The chat's own plan alone opens to its steps right under the slim row. Who gets the row: a bot that needs a yes, the chat's own plan if it needs one, a bot at work, the chat's own plan with steps left, a bot that waits its turn, a plan with none left. The chat's own plan with steps left shows only while the chat or a bot working for it is at work (`planInChat`), and up to 5 seconds after the last bot ended by itself, so it doesn't blink while the answer is on its way. A Stop puts it away at once; the Workbench always shows it.
 
 #### Approval card (chat and Workbench)
 
