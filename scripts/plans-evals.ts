@@ -207,7 +207,14 @@ export function parsePlansEval(value: unknown, source: string): PlansEval {
           nonempty(past.owner) &&
           nonempty(past.answer) &&
           optional(past.plan, (plan) => listOf(plan, nonempty)) &&
-          optional(past.done, (done) => Number.isInteger(done)) &&
+          optional(
+            past.done,
+            (done) =>
+              Number.isInteger(done) &&
+              (done as number) >= 0 &&
+              Array.isArray(past.plan) &&
+              (done as number) < past.plan.length,
+          ) &&
           listOf(
             past.calls,
             (call) => isRecord(call) && nonempty(call.query) && nonempty(call.found),
@@ -371,44 +378,47 @@ function openingMessages(test: PlansEval, plan: Plan): Message[] {
     ];
   }
   const earlier = test.earlier;
+  const planned: Message[] =
+    plan.entries.length === 0
+      ? []
+      : [
+          said(
+            "",
+            [
+              {
+                name: UPDATE_PLAN_TOOL_NAME,
+                args: { entries: earlierSteps(test).map((step) => ({ ...step })) },
+              },
+            ],
+            90,
+          ),
+          {
+            role: "toolResult",
+            toolCallId: "past-90",
+            toolName: UPDATE_PLAN_TOOL_NAME,
+            content: [{ type: "text", text: savedText(plan.entries) }],
+            isError: false,
+            timestamp: now,
+          },
+        ];
+  const searched = (earlier?.calls ?? []).flatMap(({ query, found }, at): Message[] => [
+    said("", [{ name: WEB_SEARCH_TOOL_NAME, args: { query } }], at),
+    {
+      role: "toolResult",
+      toolCallId: `past-${at}`,
+      toolName: WEB_SEARCH_TOOL_NAME,
+      content: [{ type: "text", text: found }],
+      isError: false,
+      timestamp: now,
+    },
+  ]);
   const before: Message[] =
     earlier === undefined
       ? []
       : [
           user(stampInput("Jerome", earlier.owner, undefined, now)),
-          ...(plan.entries.length === 0
-            ? []
-            : [
-                said(
-                  "",
-                  [
-                    {
-                      name: UPDATE_PLAN_TOOL_NAME,
-                      args: { entries: earlierSteps(test).map((step) => ({ ...step })) },
-                    },
-                  ],
-                  90,
-                ),
-                {
-                  role: "toolResult" as const,
-                  toolCallId: "past-90",
-                  toolName: UPDATE_PLAN_TOOL_NAME,
-                  content: [{ type: "text" as const, text: savedText(plan.entries) }],
-                  isError: false,
-                  timestamp: now,
-                },
-              ]),
-          ...earlier.calls.flatMap(({ query, found }, at): Message[] => [
-            said("", [{ name: WEB_SEARCH_TOOL_NAME, args: { query } }], at),
-            {
-              role: "toolResult",
-              toolCallId: `past-${at}`,
-              toolName: WEB_SEARCH_TOOL_NAME,
-              content: [{ type: "text", text: found }],
-              isError: false,
-              timestamp: now,
-            },
-          ]),
+          // A list with a step done was written after the searches that did it.
+          ...((earlier.done ?? 0) > 0 ? [...searched, ...planned] : [...planned, ...searched]),
           said(earlier.answer, []),
         ];
   return [
