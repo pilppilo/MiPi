@@ -38,9 +38,16 @@ import {
   changeTexts,
   reminderSubject,
   subjectNames,
-  toldAsUncertain,
 } from "../lib/change-line.ts";
-import { failedCall, failureLines, plugCallOf, plugOutput } from "../lib/failed-call.ts";
+import {
+  failedCall,
+  failureLines,
+  outcomeUnknown,
+  PLUG_CALL,
+  plugCallOf,
+  plugOutput,
+  toldAsUncertain,
+} from "../lib/failed-call.ts";
 import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
 import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
 import { seenEntry } from "./session/seen.ts";
@@ -897,15 +904,30 @@ export function TranscriptList({
   function failedQuietly({ id }: TranscriptEntry): readonly string[] {
     const failures = checks.get(id)?.failures ?? [];
     const changes = changesOf.get(id)?.data.changes ?? [];
-    return toldAsUncertain(failures.length, changes) ? [] : failureLines(failures);
+    return failureLines(
+      failures.flatMap(({ call, text, unknown }) =>
+        unknown && toldAsUncertain(call, changes) ? [] : [text],
+      ),
+    );
   }
 
-  /** When the reminder came, by the last one before `id` that `subject` names. */
+  /**
+   * When the reminder that `subject` names came, for what stands at `id`. Only from the same run: past a gap or an earlier
+   * answer, a repeating reminder's last time would pass for this one.
+   */
   function cameAt(subject: string, id: number): number | undefined {
-    return entries.findLast(
-      (one) =>
-        one.role === "scheduled" && one.id < id && subject.includes(reminderSubject(one.text)),
-    )?.timestamp;
+    for (const one of entries.toReversed()) {
+      if (one.id >= id) continue;
+      if (gapsAfter.has(one.id) || one.role === "compaction" || one.role === "reset")
+        return undefined;
+      if (one.role === "scheduled" && subject.includes(reminderSubject(one.text))) {
+        return one.timestamp;
+      }
+      if (one.role === "assistant" && one.ended === undefined && !one.toolCalls?.length) {
+        return undefined;
+      }
+    }
+    return undefined;
   }
 
   function transcriptRow(entry: TranscriptEntry) {
@@ -1211,9 +1233,17 @@ const saysNothing = ({ role, text, toolCalls, ended }: TranscriptEntry): boolean
   (toolCalls ?? []).length === 0 &&
   (isNoSend(text) || visibleAnswer(text) === "");
 
+type FailedStep = {
+  readonly call: ToolAttempt;
+  /** What failed, as a sentence. */
+  readonly text: string;
+  /** Nobody knows whether it did its work. */
+  readonly unknown: boolean;
+};
+
 export type SilentCheck = {
   /** The calls that stayed failed, a sentence each. One that a later round's call fixed doesn't count, as in core. */
-  readonly failures: readonly string[];
+  readonly failures: readonly FailedStep[];
   /** The reminders it answered, by name. */
   readonly subject: string;
 };
@@ -1233,7 +1263,7 @@ export function silentChecks(
   let failures: Array<{
     readonly attempt: ToolAttempt | undefined;
     readonly round: number;
-    readonly text: string;
+    readonly step: FailedStep;
   }> = [];
   let round = 0;
   let calls = new Map<string, ToolAttempt>();
@@ -1258,7 +1288,8 @@ export function silentChecks(
           // The client keeps Pi Durable's own word on a call apart from what the tool said.
           const said = entry.text.trim() || `<harness>${entry.diagnostics?.[0]?.message ?? ""}`;
           const text = failedCall(call, said, toolName(name, options));
-          failures.push({ attempt, round, text });
+          const unknown = outcomeUnknown(entry.toolResult.details, entry.diagnostics);
+          failures.push({ attempt, round, step: { call, text, unknown } });
         } else if (attempt !== undefined) {
           const now = round;
           failures = failures.filter(
@@ -1284,7 +1315,7 @@ export function silentChecks(
           inputs.every(({ role }) => role === "scheduled")
         ) {
           checks.set(entry.id, {
-            failures: failures.map(({ text }) => text),
+            failures: failures.map(({ step }) => step),
             subject: inputs.map(({ text }) => reminderSubject(text)).join(", "),
           });
         }
@@ -1433,6 +1464,13 @@ const stepName = (call: ToolAttempt, options: Options | undefined): string => {
   return service === undefined ? toolName(call.name, options) : `Use ${service}`;
 };
 
+/** What a step asked a service for: " · workitem_comment: create". */
+const askedFor = (call: ToolAttempt): string => {
+  const { tool, action } = plugCallOf(call) ?? {};
+  if (tool === undefined) return "";
+  return ` · ${tool}${action === undefined ? "" : `: ${action}`}`;
+};
+
 /** Tool calls as one quiet line: what was used, by plain name, and whether it worked. Open, each call's result. */
 function ToolFold({
   steps,
@@ -1480,12 +1518,11 @@ function ToolFold({
         {steps.map(({ key, call, status, output, result }) => (
           <li key={key}>
             <strong>{stepName(call, options)}</strong>
-            {plugCallOf(call)?.asked === undefined ? "" : ` · ${plugCallOf(call)!.asked}`} ·{" "}
-            {toolStatusLabel[status]}
+            {askedFor(call)} · {toolStatusLabel[status]}
             {result === undefined ? null : <Pictures entry={result} />}
             {output === undefined || output.trim().length === 0 ? null : (
               <ToolOutput
-                text={plugCallOf(call) === undefined ? output : plugOutput(output)}
+                text={call.name === PLUG_CALL ? plugOutput(output) : output}
                 open={false}
               />
             )}

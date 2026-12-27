@@ -46,6 +46,7 @@ import {
 import { permissionOf } from "../../../agent/permission.ts";
 import { type ChangeEnding, changeNote } from "../../../agent/run-changes.ts";
 import { actionOf } from "../../../lib/change-line.ts";
+import { MAY_HAVE_RUN } from "../../../lib/failed-call.ts";
 import { attribute, clip, defang } from "../../../lib/fence.ts";
 import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
 import { type McpOutcome, type McpPost, mcpRequest, publicPost, sessionKey } from "./mcp.ts";
@@ -788,7 +789,11 @@ export const plugCallTool: ToolRegistration = {
       MAX_EXTENDED_RAW_BYTES,
       note,
     );
-    await note?.ended(endingOf(outcome));
+    const ending = endingOf(outcome);
+    await note?.ended(ending);
+    // Kept on the result, so that a change told as "may not have gone through" isn't told as a failure too.
+    const unknown =
+      note !== undefined && ending === "uncertain" ? { details: { [MAY_HAVE_RUN]: true } } : {};
     // A signed-in plug's answer is private data from its host (MIPI-119), recorded before the model reads it with
     // where it came from as the plug stands now (MIPI-154). A plug set to public results only records nothing.
     const source = plugOriginSource(plug);
@@ -804,14 +809,17 @@ export const plugCallTool: ToolRegistration = {
           : ask(firstReason(asked.reason, fromVault), asked.hosts);
       }
       case "refused":
-        return toolText(`Plug call refused: ${outcome.reason}`, true);
+        return { ...toolText(`Plug call refused: ${outcome.reason}`, true), ...unknown };
       case "failed":
-        return toolText(`Plug call failed: ${outcome.reason}`, true);
+        return { ...toolText(`Plug call failed: ${outcome.reason}`, true), ...unknown };
       case "error":
-        return toolText(
-          `<plug name="${attribute(plug.name)}" tool="${attribute(tool.name)}" error="true">\n${defang(outcome.message)}\n</plug>\n${DATA_NOTE}${outcome.code === -32602 ? " The server says the arguments are invalid: the owner may need to refresh the plug in Settings → Plugs." : ""}`,
-          true,
-        );
+        return {
+          ...unknown,
+          ...toolText(
+            `<plug name="${attribute(plug.name)}" tool="${attribute(tool.name)}" error="true">\n${defang(outcome.message)}\n</plug>\n${DATA_NOTE}${outcome.code === -32602 ? " The server says the arguments are invalid: the owner may need to refresh the plug in Settings → Plugs." : ""}`,
+            true,
+          ),
+        };
       case "result":
         return shapeCallResult(plug, tool.name, outcome.result, api, context);
       default: {

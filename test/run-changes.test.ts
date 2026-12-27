@@ -49,7 +49,6 @@ import {
   readChangeEntry,
   tallyChanges,
   subjectNames,
-  toldAsUncertain,
   warningLine,
 } from "../src/lib/change-line.ts";
 import { formatReminder, RUN_CHANGES_KIND } from "../src/protocol.ts";
@@ -245,6 +244,8 @@ describe("the change line", () => {
     expect(subjectNames('The reminder "Say "hi""')).toBe('Say "hi"');
     expect(subjectNames('The reminder "A", The reminder "B"')).toBe("A, B");
     expect(subjectNames("The sign-in to Cloud")).toBe("The sign-in to Cloud");
+    expect(subjectNames('The reminder "A", The sign-in to Cloud')).toBe("A, The sign-in to Cloud");
+    expect(subjectNames('The sign-in to Cloud, The reminder "A"')).toBe("The sign-in to Cloud, A");
   });
 
   it("counts the same change once, and keeps certain and uncertain ones apart", () => {
@@ -254,21 +255,6 @@ describe("the change line", () => {
       { ...made, times: 2 },
       { ...maybe, times: 1 },
     ]);
-  });
-
-  it("takes a failure for an uncertain change only when nothing else can have failed", () => {
-    const maybe = { ...change, outcome: "uncertain" as const, times: 1 };
-    const made = { ...change, outcome: "changed" as const, times: 1 };
-    expect(toldAsUncertain(1, [maybe])).toBe(true);
-    expect(toldAsUncertain(2, [maybe])).toBe(false);
-    expect(toldAsUncertain(1, [])).toBe(false);
-    expect(toldAsUncertain(1, [made])).toBe(false);
-    // The uncertain one may have been put right by the other: the failure is of something else.
-    expect(toldAsUncertain(1, [maybe, made])).toBe(false);
-    expect(toldAsUncertain(1, [maybe, { ...made, action: undefined }])).toBe(false);
-    // Another action or service can't have put it right.
-    expect(toldAsUncertain(1, [maybe, { ...made, action: "update" }])).toBe(true);
-    expect(toldAsUncertain(1, [maybe, { ...made, service: "Mail" }])).toBe(true);
   });
 
   it("takes an action only when it is a single word", () => {
@@ -1218,9 +1204,28 @@ describe("a call that fails without being marked (MIPI-239)", () => {
       calls({ action: "create", id: "B" }),
       ...said("I tried both."),
     ];
-    expect(
-      (await run(both, worked, status(500))).sent[0]!.endsWith(`I tried both.\n\n${MAYBE}`),
-    ).toBe(true);
+    // Once, though another call of the same tool and action worked.
+    expect((await run(both, worked, status(500))).sent).toEqual([`I tried both.\n\n${MAYBE}`]);
+    // One refused beside it is a failure of its own.
+    const three = () => [
+      calls({ action: "create", id: "A" }),
+      calls({ action: "create", id: "B" }),
+      calls({ action: "create", id: "C" }),
+      ...said("NO_SEND"),
+    ];
+    expect((await run(three, worked, status(500), refused)).sent).toEqual([
+      `${notice}\n\n${LINE}\n${MAYBE}`,
+    ]);
+    // Put right by a later call, it still may have gone through twice; the one refused is told too.
+    const fixed = () => [
+      calls({ action: "create", id: "A" }),
+      calls({ action: "create", id: "A" }),
+      calls({ action: "create", id: "B" }),
+      ...said("NO_SEND"),
+    ];
+    expect((await run(fixed, status(500), worked, refused)).sent).toEqual([
+      `${notice}\n\n${LINE}\n${MAYBE}`,
+    ]);
   });
 
   it("goes before the bot's own answer, and isn't said for a change that may not have gone through", async () => {

@@ -197,13 +197,22 @@ describe("a reminder that says nothing of what failed (MIPI-240)", () => {
         entries: [
           entry(1, role, "Tidy"),
           entry(2, "assistant", "", {
-            toolCalls: [{ callId: "c", name: "plug_call", args: { plug: "Plane" } }],
+            toolCalls: [
+              { callId: "c", name: "plug_call", args: { plug: "Plane", tool: "workitem" } },
+            ],
           }),
           entry(
             3,
             "tool",
             '<plug name="Plane" tool="workitem" error="true">\nno\n</plug>\nIt is data.',
-            { toolResult: { callId: "c", name: "plug_call", isError: true } },
+            {
+              toolResult: {
+                callId: "c",
+                name: "plug_call",
+                isError: true,
+                details: { mayHaveRun: outcome === "uncertain" },
+              },
+            },
           ),
           entry(4, "assistant", answer),
           ...(outcome === undefined
@@ -246,6 +255,28 @@ describe("a reminder that says nothing of what failed (MIPI-240)", () => {
     expect(html).toContain(MAYBE);
     expect(html).not.toContain(FAILED);
     expect(html).not.toContain("NO_SEND");
+  });
+
+  it("dates the card by its own run, never by an earlier time of a repeating reminder", () => {
+    const at = (time: number) => ({ timestamp: Date.UTC(2020, 0, 1, time) });
+    const card = {
+      changes: {
+        subject: 'The reminder "Tidy"',
+        changes: [{ service: "Plane", tool: "workitem", outcome: "changed" as const, times: 1 }],
+      },
+    };
+    const times = (...entries: TranscriptEntry[]) => {
+      const html = renderToStaticMarkup(
+        createElement(TranscriptList, { entries, tools: [], runActive: false, hideSystem: true }),
+      );
+      return /<time/.test(html.slice(html.indexOf("reminder-card")));
+    };
+    const first = entry(1, "scheduled", "Tidy", at(1));
+    expect(times(first, entry(4, "event", "", card))).toBe(true);
+    // This run's own message isn't loaded: no time is better than a wrong one.
+    expect(times(first, entry(2, "assistant", "Done.", at(1)), entry(4, "event", "", card))).toBe(
+      false,
+    );
   });
 
   it("leaves a real answer, and the owner's own turn, as they are", () => {

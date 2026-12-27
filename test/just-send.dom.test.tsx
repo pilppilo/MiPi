@@ -181,6 +181,8 @@ describe("waiting messages in the chat", () => {
     );
     expect(order(ui.host)).toEqual(["wheat", "Water the plants"]);
     expect(ui.host.querySelectorAll(".transcript-message--scheduled")).toHaveLength(1);
+    // One line, which opens its instructions.
+    expect(ui.host.querySelectorAll("details.reminder-line")).toHaveLength(1);
     expect(ui.host.textContent).not.toContain("What should we work on?");
   });
 

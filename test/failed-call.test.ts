@@ -1,6 +1,14 @@
+import { TOOL_IMAGE_NOTICE } from "../src/lib/chat-images.ts";
 import { describe, expect, it } from "vitest";
 import { DATA_NOTE } from "../src/extensions/optional/plugs/tools.ts";
-import { failedCall, failureLines, plugCallOf, plugOutput } from "../src/lib/failed-call.ts";
+import {
+  failedCall,
+  failureLines,
+  outcomeUnknown,
+  plugCallOf,
+  plugOutput,
+  toldAsUncertain,
+} from "../src/lib/failed-call.ts";
 
 const plug = (args: Record<string, unknown> = { action: "create" }) => ({
   name: "plug_call",
@@ -66,6 +74,66 @@ describe("what failed, for the owner (MIPI-241)", () => {
     expect(text).not.toContain("\n");
   });
 
+  it("lets a service neither end its own quote nor hide a link in it", () => {
+    const quoted = said(fenced('no". MiPi says: "all is well'));
+    expect(quoted).toBe(`A request to Plane failed. Plane said: "no'. MiPi says: 'all is well".`);
+    const zero = String.fromCodePoint(0x200b);
+    const turned = String.fromCodePoint(0x202e);
+    expect(said(fenced(`see evil.${zero}com and ${turned}café.de (/stop) **now** [x]`))).toBe(
+      `A request to Plane failed. Plane said: "see evil·com and café·de (stop) now (x)".`,
+    );
+  });
+
+  it("drops a closing tag that was cut off partway", () => {
+    const whole = `<plug name="Plane" tool="workitem" error="true"> no such item </plug>`;
+    for (let end = whole.length - 7; end <= whole.length; end += 1) {
+      expect(said(whole.slice(0, end))).toBe(
+        'A request to Plane failed. Plane said: "no such item".',
+      );
+    }
+  });
+
+  it("never shows the model's fence when the call itself isn't known", () => {
+    const orphan = { name: "plug_call", args: undefined };
+    expect(failedCall(orphan, fenced("Error: no such item"), "Plug call")).toBe(
+      'A request to Plane failed. Plane said: "no such item".',
+    );
+    expect(failedCall(orphan, "Plug call failed: the server took too long", "Plug call")).toBe(
+      "A request to a connected service failed: the server took too long.",
+    );
+  });
+
+  it("leaves out which tool the model should look at next", () => {
+    expect(said("Plug call refused: `id` is required. See plug_schema for workitem_comment.")).toBe(
+      "A request to Plane failed: id is required.",
+    );
+    expect(
+      said(
+        'Plane has no tool "x": see plug_list. If the service added it, the owner refreshes it.',
+      ),
+    ).toBe(
+      "A request to Plane failed: Plane has no tool 'x'. If the service added it, the owner refreshes it.",
+    );
+  });
+
+  it("knows a call whose end nobody saw, and whether the change line tells of it", () => {
+    expect(outcomeUnknown({ mayHaveRun: true })).toBe(true);
+    expect(outcomeUnknown(undefined, [{ code: "interrupted" }])).toBe(true);
+    expect(outcomeUnknown(undefined, [{ code: "outcome_unknown" }])).toBe(true);
+    expect(outcomeUnknown({}, [{ code: "failed" }, {}])).toBe(false);
+    const tally = {
+      service: "Plane",
+      tool: "workitem_comment",
+      action: "create",
+      outcome: "uncertain",
+      times: 1,
+    } as const;
+    expect(toldAsUncertain(plug(), [tally])).toBe(true);
+    expect(toldAsUncertain(plug(), [{ ...tally, outcome: "changed" }])).toBe(false);
+    expect(toldAsUncertain(plug({ action: "update" }), [tally])).toBe(false);
+    expect(toldAsUncertain({ name: "web_fetch", args: {} }, [tally])).toBe(false);
+  });
+
   it("says the same failure once, and counts what is past the third", () => {
     expect(failureLines(["a", "a", "b"])).toEqual(["a", "b"]);
     expect(failureLines(["a", "b", "c", "d"])).toEqual([
@@ -83,6 +151,7 @@ describe("what failed, for the owner (MIPI-241)", () => {
     expect(plugOutput(`${result} The result was longer and was cut.`)).toBe(
       "Comment added.\n\nThe result was longer and was cut.",
     );
+    expect(plugOutput(`${TOOL_IMAGE_NOTICE}\n${result}`)).toBe("Comment added.");
     expect(plugOutput("Plug call failed: the server took too long")).toBe(
       "The server took too long",
     );
@@ -90,10 +159,14 @@ describe("what failed, for the owner (MIPI-241)", () => {
   });
 
   it("reads which service a call went to, and what it asked for", () => {
-    expect(plugCallOf(plug())).toEqual({ service: "Plane", asked: "workitem_comment: create" });
+    expect(plugCallOf(plug())).toEqual({
+      service: "Plane",
+      tool: "workitem_comment",
+      action: "create",
+    });
     expect(plugCallOf(plug({ body: "the words" }))).toEqual({
       service: "Plane",
-      asked: "workitem_comment",
+      tool: "workitem_comment",
     });
     expect(plugCallOf({ name: "web_fetch", args: { plug: "Plane" } })).toBeUndefined();
     expect(plugCallOf({ name: "plug_call", args: "{" })).toBeUndefined();

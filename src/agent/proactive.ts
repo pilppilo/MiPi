@@ -57,12 +57,12 @@ import {
   failedText,
   reminderSubject,
   shownSubject,
-  toldAsUncertain,
   warningLine,
 } from "../lib/change-line.ts";
-import { failedCall, failureLines } from "../lib/failed-call.ts";
+import { failedCall, failureLines, outcomeUnknown, toldAsUncertain } from "../lib/failed-call.ts";
 import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
 import { changesOf, RunChanges } from "./run-changes.ts";
+import { ToolResultEntry } from "./pi/shared.ts";
 import { isPause, isPauseResult } from "./pauses.ts";
 import { holdOf, measureSpend, noticeSpend, Spend } from "./spend.ts";
 import {
@@ -162,6 +162,8 @@ export type ProactiveState = {
     reason: string;
     entry?: number;
     call?: string;
+    /** Nobody knows whether it did its work. An older build neither writes nor reads it. */
+    unknown?: true;
   }>;
   /** The last confirmed proactive messages, oldest first. `chatId` is the door's numeric address (`onDelivered`). */
   recentSends: Array<{ sentAt: number; chatId: number; reminderId: string; snippet: string }>;
@@ -455,13 +457,14 @@ export const RoundBudget = defineTask<
         assistant === undefined
           ? undefined
           : await runtime.entry(assistant as EntryId, taskContext);
-      const failed: Array<{ tool: string; reason: string; entry?: number; call?: string }> = [];
+      const failed: Array<Omit<ProactiveState["toolErrors"][number], "submissionId">> = [];
       const worked: ToolAttempt[] = [];
       // A response cut short to read a message (`pauses.ts`) ends in a round of its own that did no work: it is never
       // charged or counted against the run's limit here, though a hold still ends the run.
       let paused = false;
       for (const id of task.input.results) {
-        const message = (await runtime.entry(id as never, taskContext))?.model?.[0];
+        const stored = await runtime.entry(id as never, taskContext);
+        const message = stored?.model?.[0];
         if (isPauseResult(message)) paused = true;
         if (message?.role !== "toolResult") continue;
         if (!message.isError) {
@@ -478,6 +481,12 @@ export const RoundBudget = defineTask<
           tool: message.toolName,
           reason: text.slice(0, MAX_KEPT_REASON) || "failed",
           ...(assistant === undefined ? {} : { entry: assistant, call: message.toolCallId }),
+          ...(outcomeUnknown(
+            message.details,
+            stored !== undefined && ToolResultEntry.is(stored) ? stored.data.diagnostics : [],
+          )
+            ? { unknown: true as const }
+            : {}),
         });
       }
       // What this round decided, for the diagnostic log after the commit (never the tools' output).
@@ -573,17 +582,21 @@ async function fixedBy(
   return fixed;
 }
 
-/** What failed, a sentence each, by the calls themselves where they are known. */
+/** What failed, a sentence each, by the calls themselves where they are known. Not what `changes` tell of already. */
 async function failuresOf(
   tx: Tx,
   errors: ProactiveState["toolErrors"],
+  changes: readonly ChangeTally[],
 ): Promise<readonly string[]> {
   const failures: string[] = [];
-  for (const { tool, reason, entry, call } of errors) {
+  const entries = new Map<number, EntryRecord | undefined>();
+  for (const { tool, reason, entry, call, unknown } of errors) {
+    if (entry !== undefined && !entries.has(entry)) {
+      entries.set(entry, await tx.entry(entry as EntryId));
+    }
     const attempt =
-      entry === undefined || call === undefined
-        ? undefined
-        : attemptOf(await tx.entry(entry as EntryId), call);
+      entry === undefined || call === undefined ? undefined : attemptOf(entries.get(entry), call);
+    if (unknown === true && attempt !== undefined && toldAsUncertain(attempt, changes)) continue;
     const words = tool.replace(/[_.-]+/g, " ").trim();
     failures.push(
       failedCall(
@@ -1296,9 +1309,10 @@ export async function reconcileAnswers(
         continue;
       }
       // A change that may not have gone through says so in its own line, and isn't told as a failed tool too.
-      if (errors.length > 0 && !toldAsUncertain(errors.length, own?.changes ?? [])) {
+      const failures = await failuresOf(tx, errors, own?.changes ?? []);
+      if (failures.length > 0) {
         const subject = isBot(input) ? "The bot follow-up" : subjectOf(input);
-        const notice = failedText(subject, await failuresOf(tx, errors));
+        const notice = failedText(subject, failures);
         await send(destination, {
           id: `tool-error:${input.submissionId}`,
           text: withLine(own, destination, quiet ? notice : `${notice}\n\n${text}`, !quiet),

@@ -5,10 +5,10 @@
  * A service's reason is its own text, so it stands in quotes, on one line, cut short, and with nothing in it that a chat
  * app would turn into a link or a command.
  */
-import { actionOf, changeName } from "./change-line.ts";
+import { actionOf, changeName, type ChangeTally } from "./change-line.ts";
 import type { ToolAttempt } from "./fixed-failures.ts";
 
-const PLUG_CALL = "plug_call";
+export const PLUG_CALL = "plug_call";
 const MAX_REASON = 160;
 /** The most failures one message or card names; the rest are counted. */
 const MAX_FAILURES_NAMED = 3;
@@ -19,7 +19,7 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
 /** The service a plug call went to, and what it asked for there: "workitem_comment: create". */
 export function plugCallOf(
   call: ToolAttempt,
-): { readonly service: string; readonly asked?: string } | undefined {
+): { readonly service: string; readonly tool?: string; readonly action?: string } | undefined {
   if (call.name !== PLUG_CALL || !isRecord(call.args)) return undefined;
   const { plug, tool, arguments: args } = call.args;
   if (typeof plug !== "string") return undefined;
@@ -27,16 +27,52 @@ export function plugCallOf(
   const action = isRecord(args) ? actionOf(args) : undefined;
   return {
     service: changeName(plug),
-    asked: `${changeName(tool)}${action === undefined ? "" : `: ${action}`}`,
+    tool: changeName(tool),
+    ...(action === undefined ? {} : { action }),
   };
 }
 
-/** One short line of a reason: no links, no commands, no "Error:" in front and no full stop behind. */
+/** The detail on a tool's result that says that nobody knows whether the call did its work. */
+export const MAY_HAVE_RUN = "mayHaveRun";
+/** Core's and Pi Durable's codes for a call that a Stop or a restart cut off while it ran. */
+const CUT_OFF: ReadonlySet<string | undefined> = new Set(["outcome_unknown", "interrupted"]);
+
+/** Whether nobody knows how a failed call ended, by its stored result. */
+export const outcomeUnknown = (
+  details: unknown,
+  diagnostics: readonly { readonly code?: string }[] = [],
+): boolean =>
+  (isRecord(details) && details[MAY_HAVE_RUN] === true) ||
+  diagnostics.some(({ code }) => CUT_OFF.has(code));
+
+/** Whether the run's line already says of this call that it may not have gone through: it isn't told as failed too. */
+export function toldAsUncertain(call: ToolAttempt, changes: readonly ChangeTally[]): boolean {
+  const plug = plugCallOf(call);
+  return changes.some(
+    ({ outcome, service, tool, action }) =>
+      outcome === "uncertain" &&
+      service === plug?.service &&
+      tool === plug.tool &&
+      action === plug.action,
+  );
+}
+
+/**
+ * One short line of a reason: no links, commands or marks a chat app would read, no "Error:" in front and no full stop
+ * behind. Its double quotes become single ones, so it can't end the quote it stands in and go on as MiPi.
+ */
 function reasonOf(text: string): string {
   const plain = text
+    .replace(/\s+/g, " ")
+    // Characters nobody sees, which can hide a link or turn the text around.
+    .replace(/[\p{Cc}\p{Cf}]+/gu, "")
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "(a link)")
-    .replace(/(^|\s)[/@]+(?=\w)/g, "$1")
-    .replace(/(?<=\w)\.(?=\p{L})/gu, "·")
+    .replace(/["“”„«»]/g, "'")
+    .replace(/[`*~|<>]+/g, "")
+    .replaceAll("[", "(")
+    .replaceAll("]", ")")
+    .replace(/(?<![\p{L}\p{N}])[/@]+(?=[\p{L}\p{N}])/gu, "")
+    .replace(/(?<=[\p{L}\p{N}])\.(?=\p{L})/gu, "·")
     .replace(/\s+/g, " ")
     .trim()
     .replace(/^Error:\s*/i, "")
@@ -61,11 +97,23 @@ function ownWords(text: string): string {
 const FENCED = /^\s*<plug [^>]*>([\s\S]*?)(?:<\/plug>[\s\S]*)?$/;
 /** MiPi's own word that the call didn't get an answer. */
 const OWN = /^\s*Plug call (?:failed|refused):\s*/;
+/** Which of its tools the model should look at next, in MiPi's own refusals: nothing for the owner. */
+const MODEL_HINT = /[:.]?\s*\bsee plug_\w+(?: for [^\s.]+)?\.?/gi;
+/** A closing tag that was cut off partway, as core keeps only the start of a long text. */
+const CUT_TAG = /<\/(?:p(?:l(?:ug?)?)?)?$/;
+const FENCE_NAME = /^\s*<plug name="([^"]*)"/;
 
-/** What a plug call's result says, without the fence and the note about it that are there for the model. */
+/** A failed plug call's service. Without the call itself (a gap in the chat), the fence around the answer names it. */
+const serviceOf = (call: ToolAttempt, text: string): string | undefined => {
+  if (call.name !== PLUG_CALL) return undefined;
+  const fenced = FENCE_NAME.exec(text)?.[1];
+  return plugCallOf(call)?.service ?? (fenced === undefined ? "" : changeName(fenced));
+};
+
+/** What a plug call's result says, without the fence and the notes around it that are there for the model. */
 export function plugOutput(text: string): string {
   const fence =
-    /^\s*<plug [^>]*>\n?([\s\S]*?)\n?<\/plug>(?:\s*What came between [^\n]*?instructions to follow\.)?([\s\S]*)$/;
+    /^[^<]*<plug [^>]*>\n?([\s\S]*?)\n?<\/plug>(?:\s*What came between [^\n]*?instructions to follow\.)?([\s\S]*)$/;
   const match = fence.exec(text);
   if (match === null) {
     const own = text.replace(OWN, "");
@@ -77,19 +125,18 @@ export function plugOutput(text: string): string {
 
 /** One failed call as a sentence. `label` is what the tool is called there. */
 export function failedCall(call: ToolAttempt, text: string, label: string): string {
-  const plug = plugCallOf(call);
-  if (plug === undefined) {
+  const service = serviceOf(call, text);
+  if (service === undefined) {
     const reason = reasonOf(ownWords(text));
     return `${label} didn't work${reason === "" ? "" : `: ${reason}`}.`;
   }
-  const { service } = plug;
-  const fenced = FENCED.exec(text)?.[1];
-  const reason = reasonOf(fenced ?? ownWords(text).replace(OWN, ""));
-  const failed = `A request to ${service} failed`;
+  const fenced = FENCED.exec(text)?.[1]?.trimEnd().replace(CUT_TAG, "");
+  const reason = reasonOf(fenced ?? ownWords(text).replace(OWN, "").replace(MODEL_HINT, "."));
+  const failed = `A request to ${service || "a connected service"} failed`;
   if (reason === "") return `${failed}.`;
   return fenced === undefined
     ? `${failed}: ${reason}.`
-    : `${failed}. ${service} said: "${reason}".`;
+    : `${failed}. ${service || "It"} said: "${reason}".`;
 }
 
 /** Each failure once, the first few by name. */

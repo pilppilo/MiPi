@@ -187,39 +187,15 @@ export const shownSubject = (subject: string): string =>
     .replace(/^The reminder "/, 'Your reminder "')
     .replaceAll(', The reminder "', ', your reminder "');
 
-/** Only the names in a stored subject: "Tidy the board". */
+/** Only the names in a stored subject: "Tidy the board". A name may hold quotes of its own, so it ends where one may. */
 export const subjectNames = (subject: string): string =>
-  subject.startsWith('The reminder "')
-    ? subject
-        .replace(/^The reminder "/, "")
-        .replace(/"$/, "")
-        .replaceAll('", The reminder "', ", ")
-    : subject;
+  subject.replace(/The reminder "(.*?)"(?=$|, The )/gs, "$1");
 
 /** What failed, with whose work it was: `Your reminder "Tidy": a request to Plane failed.` */
 export function failedText(subject: string, failures: readonly string[]): string {
   const [first = "", ...rest] = failures;
   const line = `${shownSubject(subject)}: ${first.slice(0, 1).toLowerCase()}${first.slice(1)}`;
   return [line, ...rest].join("\n");
-}
-
-/**
- * Whether a run's failed calls are all changes that the line already says may not have gone through, so that telling of
- * a failure too would say it twice. An uncertain change doesn't count where a call that worked may have put it right
- * (`fixes`: the same tool, and no other action): then the failure is another one.
- */
-export function toldAsUncertain(failures: number, changes: readonly ChangeTally[]): boolean {
-  const { made, maybe } = split(changes);
-  const open = maybe.filter(
-    ({ service, tool, action }) =>
-      !made.some(
-        (one) =>
-          one.service === service &&
-          one.tool === tool &&
-          (one.action === action || one.action === undefined || action === undefined),
-      ),
-  );
-  return failures > 0 && failures <= timesOf(open);
 }
 
 /** What the transcript keeps of a reminder's changes, for the web chat. The model never reads it. */
