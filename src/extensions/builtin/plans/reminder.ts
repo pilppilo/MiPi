@@ -32,8 +32,11 @@ export const OPEN_STEPS_REMINDER =
   `${UPDATE_PLAN_TOOL_NAME}: beside your next tool call, or, when all the work is done, before you write your answer. ` +
   "Don't mention this note.]";
 
-/** What a call to `update_plan` left: a list with steps open, or one with none. Undefined: it left no list. */
-type PlanLeft = "open" | "closed" | undefined;
+/**
+ * What a call to `update_plan` left: a list with steps open, one with every step closed, or no list, as after clearing
+ * it. Undefined: the call failed, so it says nothing.
+ */
+type PlanLeft = "open" | "closed" | "none" | undefined;
 
 type ToolResult = Extract<Message, { role: "toolResult" }>;
 type ToolCall = Extract<
@@ -52,36 +55,49 @@ function planLeft(call: ToolCall, result: ToolResult | undefined): PlanLeft {
   };
   if (entries === undefined) {
     const text = result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
-    if (text.startsWith(NO_PLAN)) return undefined;
+    if (text.startsWith(NO_PLAN)) return "none";
     return /^\[[ ~]\] /mu.test(text) ? "open" : "closed";
   }
-  return Array.isArray(entries) &&
-    entries.some((entry: Partial<PlanStep> | null) => {
-      const status = entry?.status;
-      return status !== undefined && isPlanStepOpen({ status });
-    })
+  if (!Array.isArray(entries)) return "closed";
+  if (entries.length === 0) return "none";
+  return entries.some((entry: Partial<PlanStep> | null) => {
+    const status = entry?.status;
+    return status !== undefined && isPlanStepOpen({ status });
+  })
     ? "open"
     : "closed";
 }
 
-/** One answer with tool calls: how many calls of work it made, what it left of the plan, and whether all went well. */
+/** One answer with tool calls. */
 interface Round {
+  /** How many calls of work it made: any but those about the plan. */
   readonly work: number;
   readonly plan: PlanLeft;
+  /** Nothing in it failed or was refused. */
   readonly clean: boolean;
+  /** It came after the newest message from outside. */
+  readonly newest: boolean;
 }
 
-/** The rounds since the last word from outside: a message that joined the run starts the count again. */
+/**
+ * The rounds of the run so far. A run ends with an answer without calls, so a message that joined it halfway doesn't hide
+ * the plan written before. A response cut short to read one (pi-ledger L27) ends no run, and is no round.
+ */
 function roundsOf(messages: readonly Message[]): readonly Round[] {
-  const run = messages.slice(messages.findLastIndex(({ role }) => role === "user") + 1);
-  const results = new Map(
-    run.flatMap((message) =>
-      message.role === "toolResult" ? [[message.toolCallId, message] as const] : [],
-    ),
+  const ended = messages.findLastIndex(
+    (message) =>
+      message.role === "assistant" && !message.content.some(({ type }) => type === "toolCall"),
   );
-  return run.flatMap((message): Round[] => {
-    if (message.role !== "assistant") return [];
-    // The made-up call that reads a new message (pi-ledger L27) is no round.
+  const joined = messages.findLastIndex(({ role }) => role === "user");
+  const results = new Map(
+    messages
+      .slice(ended + 1)
+      .flatMap((message) =>
+        message.role === "toolResult" ? [[message.toolCallId, message] as const] : [],
+      ),
+  );
+  return messages.flatMap((message, at): Round[] => {
+    if (at <= ended || message.role !== "assistant") return [];
     const calls = message.content.flatMap((part) =>
       part.type === "toolCall" && !isPauseCall(part.id) ? [part] : [],
     );
@@ -92,24 +108,34 @@ function roundsOf(messages: readonly Message[]): readonly Round[] {
         work: calls.length - plans.length,
         plan: plans.map((call) => planLeft(call, results.get(call.id))).findLast(Boolean),
         clean: calls.every(({ id }) => results.get(id)?.isError !== true),
+        newest: at > joined,
       },
     ];
   });
 }
 
+const didWork = ({ work }: Round): boolean => work > 0;
+
 /** The reminder a request with these messages needs, if any. */
 function reminderFor(messages: readonly Message[]): string | undefined {
   const rounds = roundsOf(messages);
-  const written = rounds.findLastIndex(({ plan }) => plan !== undefined);
-  if (written !== -1 && rounds[written]!.plan === "closed") return undefined;
-  // A plan written by itself comes before any work: the round after it only starts the first step.
-  const alone = written !== -1 && rounds[written]!.work === 0;
-  const since = rounds.slice(written + 1).filter(({ work }) => work > 0);
-  const due = written === -1 ? ((since[0]?.work ?? 0) >= MANY ? 1 : ROUNDS) : alone ? 2 : 1;
-  // The first round from then on in which nothing failed, and only while that is the newest.
-  const at = since.findIndex(({ clean }, index) => index + 1 >= due && clean);
-  if (at === -1 || since[at] !== rounds.at(-1)) return undefined;
-  return written === -1 ? NO_PLAN_REMINDER : OPEN_STEPS_REMINDER;
+  const at = rounds.findLastIndex(({ plan }) => plan !== undefined);
+  const written = rounds[at];
+  if (written?.plan === "open") {
+    const since = rounds.slice(at + 1).filter(didWork);
+    // A plan written by itself comes before any work: the round after it only starts the first step.
+    const due = written.work === 0 ? 2 : 1;
+    // The first round from then on in which nothing failed, and only while that is the newest.
+    const reminded = since.find(({ clean }, index) => index + 1 >= due && clean);
+    return reminded !== undefined && reminded === rounds.at(-1) ? OPEN_STEPS_REMINDER : undefined;
+  }
+  // Finished for what was asked last. One finished before that says nothing about the new message.
+  if (written?.plan === "closed" && written.newest) return undefined;
+  // A new message, or a plan cleared, starts the count again. A call tried once more after a failure is no second step.
+  const work = rounds.slice(Math.max(at, 0)).filter((round) => round.newest && didWork(round));
+  const due = (work[0]?.work ?? 0) >= MANY ? 1 : ROUNDS;
+  const reminded = work.filter(({ clean }) => clean)[due - 1];
+  return reminded !== undefined && reminded === rounds.at(-1) ? NO_PLAN_REMINDER : undefined;
 }
 
 /** The messages of a request with its reminder on the last tool result; undefined when it needs none. */

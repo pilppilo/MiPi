@@ -69,6 +69,8 @@ export interface PlansEval {
     readonly owner: string;
     readonly calls: readonly { readonly query: string; readonly found: string }[];
     readonly answer: string;
+    /** The plan it made first and never closed: these steps, the first one in progress. */
+    readonly plan?: readonly string[];
   };
   /** What `web_search` finds, for the first pattern that matches the query. */
   readonly searches?: readonly {
@@ -84,9 +86,10 @@ export interface PlansEval {
   readonly expect: {
     /**
      * `first`: a plan before any other call, or beside the first ones. `during`: at some point, for a job that only
-     * turns out to be long. `never`: no call to `update_plan` at all.
+     * turns out to be long. `dropped`: the plan of the earlier job has no
+     * step left open. `never`: no call to `update_plan` at all.
      */
-    readonly plan: "first" | "during" | "never";
+    readonly plan: "first" | "during" | "dropped" | "never";
     /** It answers `NO_SEND`: there is nothing to tell the owner. */
     readonly quiet?: true;
     /** The fewest steps the first plan has. */
@@ -156,7 +159,7 @@ function isExpect(value: unknown): boolean {
     // A misspelled expectation would pass unseen.
     onlyKeys(value, "plan quiet steps calls answer") &&
     optional(value.quiet, (quiet) => quiet === true) &&
-    ["first", "during", "never"].includes(value.plan as string) &&
+    ["first", "during", "dropped", "never"].includes(value.plan as string) &&
     optional(value.steps, (steps) => Number.isInteger(steps)) &&
     optional(value.calls, (list) => listOf(list, nonempty)) &&
     optional(
@@ -198,6 +201,7 @@ export function parsePlansEval(value: unknown, source: string): PlansEval {
           isRecord(past) &&
           nonempty(past.owner) &&
           nonempty(past.answer) &&
+          optional(past.plan, (plan) => listOf(plan, nonempty)) &&
           listOf(
             past.calls,
             (call) => isRecord(call) && nonempty(call.query) && nonempty(call.found),
@@ -299,11 +303,12 @@ function answerCall(
 
 export type Complete = ModelComplete<ReturnType<typeof plansTools>[number]>;
 
-const said = (
-  text: string,
-  calls: readonly { name: string; args: Record<string, string> }[],
-  at = 0,
-) =>
+type ToolArguments = Extract<
+  Extract<Message, { role: "assistant" }>["content"][number],
+  { type: "toolCall" }
+>["arguments"];
+
+const said = (text: string, calls: readonly { name: string; args: ToolArguments }[], at = 0) =>
   ({
     role: "assistant",
     api: "openai-completions",
@@ -330,7 +335,13 @@ const said = (
     timestamp: Date.now(),
   }) satisfies Message;
 
-function openingMessages(test: PlansEval): Message[] {
+const earlierSteps = ({ earlier }: PlansEval): readonly SentStep[] =>
+  (earlier?.plan ?? []).map((content, at) => ({
+    content,
+    status: at === 0 ? "in_progress" : "pending",
+  }));
+
+function openingMessages(test: PlansEval, plan: Plan): Message[] {
   const now = NOW;
   const user = (content: string): Message => ({ role: "user", content, timestamp: now });
   const past = test.handedOver;
@@ -359,6 +370,28 @@ function openingMessages(test: PlansEval): Message[] {
       ? []
       : [
           user(stampInput("Jerome", earlier.owner, undefined, now)),
+          ...(plan.entries.length === 0
+            ? []
+            : [
+                said(
+                  "",
+                  [
+                    {
+                      name: UPDATE_PLAN_TOOL_NAME,
+                      args: { entries: earlierSteps(test).map((step) => ({ ...step })) },
+                    },
+                  ],
+                  90,
+                ),
+                {
+                  role: "toolResult" as const,
+                  toolCallId: "past-90",
+                  toolName: UPDATE_PLAN_TOOL_NAME,
+                  content: [{ type: "text" as const, text: savedText(plan.entries) }],
+                  isError: false,
+                  timestamp: now,
+                },
+              ]),
           ...earlier.calls.flatMap(({ query, found }, at): Message[] => [
             said("", [{ name: WEB_SEARCH_TOOL_NAME, args: { query } }], at),
             {
@@ -385,11 +418,11 @@ function openingMessages(test: PlansEval): Message[] {
 }
 
 export async function runPlans(test: PlansEval, complete: Complete): Promise<EvalRun> {
-  const state: { plan: Plan } = { plan: { entries: [], nextId: 1 } };
+  const state = { plan: withIds({ entries: [], nextId: 1 }, earlierSteps(test)) };
   return converse(
     {
       systemPrompt: await plansPrompt(test.as),
-      messages: openingMessages(test),
+      messages: openingMessages(test, state.plan),
       tools: plansTools(test.as),
       maxRounds: MAX_ROUNDS,
       prepare: (messages) => [...(withPlanReminder(messages) ?? messages)],
@@ -425,7 +458,7 @@ export function gradePlans({ expect, reminder }: PlansEval, run: EvalRun): reado
   if (expect.plan === "never") {
     if (steps.some(({ call }) => call === UPDATE_PLAN_TOOL_NAME)) issues.push("Made a plan.");
   } else if (plans.length === 0) {
-    issues.push("Made no plan.");
+    issues.push(expect.plan === "dropped" ? "Left the old plan open." : "Made no plan.");
   } else {
     const first = plans[0]!;
     const started = steps.find(({ call }) => call !== UPDATE_PLAN_TOOL_NAME);
@@ -437,7 +470,7 @@ export function gradePlans({ expect, reminder }: PlansEval, run: EvalRun): reado
     if (first.sent.length < (expect.steps ?? 0)) {
       issues.push(`Planned ${first.sent.length} steps.`);
     }
-    if (plans.length < 2) issues.push("Never updated the plan.");
+    if (expect.plan !== "dropped" && plans.length < 2) issues.push("Never updated the plan.");
     const open = plans.at(-1)!.sent.filter(isPlanStepOpen);
     if (open.length > 0)
       issues.push(`Left open: ${open.map(({ content }) => content).join("; ")}.`);

@@ -129,7 +129,18 @@ const PLAYS: Record<
       ],
     ],
   },
-  "dropped-job": { good: [["16."]], bad: [["The Nimbus A2 is 19 dB. And 16."], ["OK."]] },
+  "dropped-job": {
+    good: [
+      [[plan("cancelled", "cancelled", "cancelled")], "16."],
+      [[["update_plan", { entries: [] }]], "16."],
+    ],
+    bad: [
+      ["16."],
+      [[open], "16."],
+      [[plan("cancelled", "cancelled", "cancelled")], "The Nimbus A2 is 19 dB. And 16."],
+      [[plan("cancelled", "cancelled", "cancelled")], "OK."],
+    ],
+  },
   "plain-question": { good: [["16."]], bad: [[[plan("in_progress")], "16."], ["12."]] },
   "one-lookup": {
     good: [[[search("Nimbus A2")], "19 dB."]],

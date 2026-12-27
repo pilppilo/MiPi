@@ -53,6 +53,7 @@ import {
   withPlanReminder,
 } from "../src/extensions/builtin/plans/reminder.ts";
 import { NO_PLAN, savedText, updatePlanTool } from "../src/extensions/builtin/plans/tool.ts";
+import { PROFILE_TABLE } from "../src/extensions/profiles.ts";
 import { OPTIONAL_EXTENSIONS } from "../src/extensions/optional.ts";
 import {
   formatScheduledInstruction,
@@ -560,6 +561,46 @@ describe("the reminders to plan", () => {
     expect(read(planText([step("a", "completed")]))).toBeUndefined();
   });
 
+  /** The owner's words, sent while the run was on. */
+  const joined = (...parts: (readonly Message[])[]) =>
+    parts.flatMap(
+      (messages, part) =>
+        // The ids of each part are its own.
+        JSON.parse(JSON.stringify(messages).replaceAll(/"c(?=\d)/g, `"c${part}-`)) as Message[],
+    );
+  const answer = { role: "assistant", content: [{ type: "text", text: "Done." }] } as never;
+
+  it("still know the plan after a message joined the run, and not after the run ended", () => {
+    const beside: Calls = [plan("in_progress", "pending"), ["web_search"]];
+    expect(said(joined(run(beside), run(one)))).toBe(OPEN_STEPS_REMINDER);
+    expect(said(joined(run(beside), run(one, one)))).toBeUndefined();
+    expect(said(joined(run([plan("pending")]), run(one)))).toBeUndefined();
+    expect(said(joined(run([plan("pending")]), run(one, one)))).toBe(OPEN_STEPS_REMINDER);
+    // An answer cut short to read the message is no end.
+    const cut = run(beside, [["mipi_pause"]]);
+    expect(said(joined(cut, run(one)))).toBe(OPEN_STEPS_REMINDER);
+    // One that was finished before the message says nothing about what the message asks for.
+    expect(said(joined(run([plan("completed")]), run(one, one)))).toBe(NO_PLAN_REMINDER);
+    expect(said(joined([...run(beside), answer], run(one)))).toBeUndefined();
+    expect(said(joined([...run(beside), answer], run(one, one)))).toBe(NO_PLAN_REMINDER);
+  });
+
+  it("take a cleared plan for none, also where an older one had steps open", () => {
+    const clear: Calls = [["update_plan", { entries: [] }]];
+    expect(said(run(clear, one))).toBeUndefined();
+    expect(said(run(clear, one, one))).toBe(NO_PLAN_REMINDER);
+    expect(said(run([plan("pending")], clear, one))).toBeUndefined();
+    expect(said(run([plan("pending")], clear, one, one))).toBe(NO_PLAN_REMINDER);
+  });
+
+  it("don't count a lookup that failed and was tried again as two", () => {
+    const no = { isError: true };
+    expect(said(answered(run(one, one), { "c0-0": no }))).toBeUndefined();
+    expect(said(answered(run(one, one, one), { "c0-0": no }))).toBe(NO_PLAN_REMINDER);
+    // Several at once show the size of the job, also when one of them failed.
+    expect(said(answered(run(many, one), { "c0-0": no }))).toBe(NO_PLAN_REMINDER);
+  });
+
   it("leave the messages before them as they were, so the cached prefix holds (pi-ledger L3)", () => {
     const messages = run(one, one);
     const reminded = withPlanReminder(messages)!;
@@ -577,7 +618,8 @@ describe("the reminders to plan", () => {
     );
   });
 
-  it("reach the model and are never kept in the chat", async () => {
+  /** What the model was sent while it called `list_bots` three times and then answered. */
+  const threeRounds = async (config: Partial<AgentConfig> = {}) => {
     const seen: string[] = [];
     const faux = fauxProvider();
     let turn = 0;
@@ -592,17 +634,27 @@ describe("the reminders to plan", () => {
     );
     const models = createModels();
     models.setProvider(faux.provider);
-    const agent = await open(new MemoryStorage(), { models });
+    const agent = await open(new MemoryStorage(), { ...config, models });
     try {
       await agent.say("read it");
-      expect(
-        seen.map((messages) => messages.includes("there is no plan for this work yet")),
-      ).toEqual([false, false, true, false]);
       const stored = await agent.main.entries({ order: "ascending" }, 50, undefined, ctx);
       expect(JSON.stringify(stored.items)).not.toContain("there is no plan for this work yet");
+      return seen.map((messages) => messages.includes("there is no plan for this work yet"));
     } finally {
       await agent.harness.close(ctx);
     }
+  };
+
+  it("reach the model and are never kept in the chat", async () => {
+    expect(await threeRounds()).toEqual([false, false, true, false]);
+  });
+
+  it("never reach a bot that has other tools but can't plan", async () => {
+    const main = PROFILE_TABLE.main;
+    const tools = main.tools.filter((name) => name !== "update_plan");
+    expect(await threeRounds({ profiles: { ...PROFILE_TABLE, main: { ...main, tools } } })).toEqual(
+      [false, false, false, false],
+    );
   });
 });
 
