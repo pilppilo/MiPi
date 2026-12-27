@@ -380,6 +380,14 @@ function targetRefusal(mode: WorkerMessage["mode"], given: string | undefined) {
 const assignmentLabel = (id: string | undefined) =>
   id === undefined ? "" : ` Assignment ID: ${id}.`;
 
+/**
+ * Said where work is handed over, close to where it matters: a bot told to do something in a certain way was reported to
+ * have done it so, when its reply only held the result (MIPI-174).
+ */
+export const REPLY_ONLY =
+  " You will see only that reply, not how it worked: if the reply doesn't say it did something you asked for, such as " +
+  "keeping a plan, don't tell the owner that it did.";
+
 function messageWorkResult(sent: SentWork, name: string, mode: WorkerMessage["mode"]) {
   switch (sent.kind) {
     case "held":
@@ -390,7 +398,7 @@ function messageWorkResult(sent: SentWork, name: string, mode: WorkerMessage["mo
       return result(refusalText(sent.refusal, name));
     case "sent":
       return result(
-        `${mode === "steer" ? `Steered ${name}'s work` : `Sent work to ${name}`}. Its reply will follow.${assignmentLabel(sent.assignmentId)}`,
+        `${mode === "steer" ? `Steered ${name}'s work` : `Sent work to ${name}`}. Its reply will follow.${REPLY_ONLY}${assignmentLabel(sent.assignmentId)}`,
       );
     case "redirected":
       if (sent.skipped !== undefined) {

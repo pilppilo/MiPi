@@ -4,6 +4,7 @@
  * other bots are made up: nothing here reaches a service. `eval-plans.ts` runs them on real models.
  */
 import { botInput } from "../src/agent/bot-messages.ts";
+import { REPLY_ONLY } from "../src/agent/bot-tools.ts";
 import { resolveExtensions } from "../src/agent/extensions.ts";
 import { coreExtensions } from "../src/agent/harness.ts";
 import { renderPersonality } from "../src/agent/personality.ts";
@@ -281,7 +282,7 @@ function answerCall(
         `Scheduled at the time asked: this conversation will receive ${JSON.stringify(args.instruction)}. Note for you, not to repeat: it runs on its own, so nothing further is needed now; confirm it to the owner briefly in your own words.`,
       );
     case MESSAGE_BOT_TOOL:
-      return fine(`Sent work to ${String(args.name)}. Its reply will follow.`);
+      return fine(`Sent work to ${String(args.name)}. Its reply will follow.${REPLY_ONLY}`);
     default:
       return failed(`Tool "${name}" is not available.`);
   }
@@ -333,7 +334,9 @@ function openingMessages(test: PlansEval): Message[] {
         role: "toolResult",
         toolCallId: "past-0",
         toolName: MESSAGE_BOT_TOOL,
-        content: [{ type: "text", text: `Sent work to ${past.bot}. Its reply will follow.` }],
+        content: [
+          { type: "text", text: `Sent work to ${past.bot}. Its reply will follow.${REPLY_ONLY}` },
+        ],
         isError: false,
         timestamp: now,
       },
