@@ -183,6 +183,26 @@ describe("a scheduled check whose tool failed (MIPI-239)", () => {
     expect(quietAfter([bad({ id: "A" }), bad({ id: "B" })], [good({ id: "A" })])).toBe(false);
   });
 
+  it("never takes a call of the turn before for one that isn't loaded", () => {
+    const toolCalls = [{ callId: "call_0", name: "read", args: { id: "A" } }];
+    const result = (isError: boolean) => ({
+      toolResult: { callId: "call_0", name: "read", isError },
+    });
+    const quiet = quietAnswers([
+      entry(1, "scheduled", "Check"),
+      entry(2, "assistant", "", { toolCalls }),
+      entry(3, "tool", "", result(false)),
+      entry(4, "assistant", "All read."),
+      entry(5, "scheduled", "Check"),
+      // The entry that made this call isn't loaded, so nobody can say what it was for.
+      entry(6, "tool", "", result(true)),
+      entry(7, "assistant", "", { toolCalls }),
+      entry(8, "tool", "", result(false)),
+      entry(9, "assistant", "NO_SEND"),
+    ]);
+    expect(quiet.has(9)).toBe(false);
+  });
+
   it("isn't quiet when the failure stands", () => {
     expect(quietAfter([bad({ id: "A" })])).toBe(false);
     expect(quietAfter([bad({ id: "A" })], [good({ id: "B" })])).toBe(false);

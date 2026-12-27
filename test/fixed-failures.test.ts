@@ -15,6 +15,8 @@ describe("a call that fixes an earlier failure", () => {
     ["leaves out what the tool doesn't take", { action: "get", x: 1 }, { action: "get" }, true],
     ["is the same call again", { id: "A", tags: ["a", "b"] }, { tags: ["a", "b"], id: "A" }, true],
     ["adds a field inside an argument", { q: { a: 1 } }, { q: { a: 1, b: 2 } }, true],
+    ["gives what was wholly left out", {}, { action: "get", id: "A" }, true],
+    ["keeps nothing that was given", { id: "A" }, { action: "list", project: "P" }, false],
     ["is for another item", { action: "get", id: "A" }, { action: "get", id: "B" }, false],
     ["is another action", { action: "update", id: "A" }, { action: "get", id: "A" }, false],
     ["differs inside an argument", { q: { a: 1 } }, { q: { a: 2 } }, false],

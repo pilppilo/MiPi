@@ -548,9 +548,12 @@ async function fixedBy(
 ): Promise<ReadonlySet<number>> {
   const fixed = new Set<number>();
   if (worked.length === 0) return fixed;
+  // One entry can hold several failed calls, and each is stored once for every input of its run.
+  const entries = new Map<number, EntryRecord | undefined>();
   for (const [at, { submissionId, entry, call }] of errors.entries()) {
     if (!inputs.has(submissionId) || entry === undefined || call === undefined) continue;
-    const attempt = attemptOf(await tx.entry(entry as EntryId), call);
+    if (!entries.has(entry)) entries.set(entry, await tx.entry(entry as EntryId));
+    const attempt = attemptOf(entries.get(entry), call);
     if (attempt !== undefined && worked.some((later) => fixes(later, attempt))) fixed.add(at);
   }
   return fixed;

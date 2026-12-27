@@ -1119,6 +1119,11 @@ describe("a call that fails without being marked (MIPI-239)", () => {
               return kind === "proactive.settled" && detail?.["origin"] === "bot";
             })?.detail,
           ).toMatchObject({ outcome });
+          // What the bot that asked reads.
+          await agent.harness.waitForIdle(ctx);
+          const read = JSON.stringify(await transcript(agent.harness, parent));
+          expect(read).toContain("All read.");
+          expect(read.includes("The bot hit a failed tool (plug_call)")).toBe(outcome === "failed");
         } finally {
           await agent.close();
         }

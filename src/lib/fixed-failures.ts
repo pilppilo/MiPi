@@ -4,8 +4,8 @@
  *
  * A bot that leaves an argument out is refused, and calls again with it: nobody needs to hear of that. A bot that can't
  * read one page and then reads another has still not read the first. All that tells the two apart is what was sent, so a
- * later call fixes a failure only when nothing given in both has a different value. A wrong value set right looks like
- * another item, and stays a failure: telling once too often is better than hiding one.
+ * later call fixes a failure only when it keeps some of what was given, and nothing given in both has a different value.
+ * A wrong value set right looks like another item, and stays a failure: telling once too often is better than hiding one.
  */
 
 export type ToolAttempt = { readonly name: string; readonly args: unknown };
@@ -28,12 +28,16 @@ function same(one: unknown, other: unknown): boolean {
   return one === other;
 }
 
-/** Whether nothing named in both differs. Records are compared field by field, so an argument may come or go inside one. */
+/**
+ * Whether nothing named in both differs. Records are compared field by field, so an argument may come or go inside one.
+ * Two that name nothing in common say nothing about each other, so they don't agree, unless one is empty.
+ */
 function agrees(failed: unknown, later: unknown): boolean {
   if (!isRecord(failed) || !isRecord(later)) return same(failed, later);
-  return Object.keys(failed).every(
-    (name) => !Object.hasOwn(later, name) || agrees(failed[name], later[name]),
-  );
+  const names = Object.keys(failed);
+  const shared = names.filter((name) => Object.hasOwn(later, name));
+  if (shared.length === 0) return names.length === 0 || Object.keys(later).length === 0;
+  return shared.every((name) => agrees(failed[name], later[name]));
 }
 
 /** Whether `later`, a call that worked in a later round, is the failed one done right. */

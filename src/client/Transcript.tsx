@@ -1038,6 +1038,8 @@ export function quietAnswers(entries: readonly TranscriptEntry[]): ReadonlySet<n
   const settle = () => {
     inputs = [];
     failures = [];
+    // A provider may use a call's id again in the next turn.
+    calls = new Map();
   };
   for (const entry of entries) {
     switch (entry.role) {
