@@ -159,7 +159,11 @@ function Row({
     }
     const step = at.current.getBoundingClientRect();
     const head = item.firstElementChild?.getBoundingClientRect().height ?? 0;
-    box.scrollTop += step.top + step.height / 2 - (frame.top + head + (frame.height - head) / 2);
+    // A step taller than what is left, as on a phone held sideways, shows its start.
+    box.scrollTop += Math.min(
+      step.top + step.height / 2 - (frame.top + head + (frame.height - head) / 2),
+      step.top - (frame.top + head),
+    );
   }, [open]);
   const more = below.filter((part) => part !== "").join(" · ");
   const text = (
@@ -220,8 +224,8 @@ function ownKind({
   working,
   approval,
 }: NonNullable<WorkerStatusBarProps["own"]>): RowKind {
-  if (approval) return "approval";
-  if (entries.some(isPlanStepOpen)) return working ? "thinking" : "idle";
+  // An approval after the last step isn't about the plan: that one stays done.
+  if (entries.some(isPlanStepOpen)) return approval ? "approval" : working ? "thinking" : "idle";
   return entries.some(({ status }) => status === "completed") ? "done" : "idle";
 }
 

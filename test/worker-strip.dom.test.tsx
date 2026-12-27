@@ -181,6 +181,8 @@ describe("a plan in the box (MIPI-174)", () => {
     const asks = show([], { own: { ...own, approval: true } }).container;
     expect(asks.querySelector(".worker-mark--approval")).not.toBeNull();
     expect(asks.querySelector(".worker-mark--working")).toBeNull();
+    const after = show([], { own: { ...own, plan: plan("completed"), approval: true } }).container;
+    expect(after.querySelector(".worker-mark--done")).not.toBeNull();
   });
 
   it("opens the chat's own list too, and says what the box holds", () => {
@@ -216,12 +218,13 @@ describe("a plan in the box (MIPI-174)", () => {
   });
 
   it("opens a long list with the step it is on in the middle, under its row, and a finished one at its row", () => {
-    // A box of 256 at 500, a row of 52 at its top, and steps of 40 below it.
+    // A box of 256 at 500, a row of 52 at its top, and steps below it.
+    let tall = 40;
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
       this: Element,
     ) {
       const at = [...document.querySelectorAll(".plan-step")].indexOf(this as HTMLElement);
-      if (at !== -1) return new DOMRect(0, 552 + at * 40, 300, 40);
+      if (at !== -1) return new DOMRect(0, 552 + at * tall, 300, tall);
       return new DOMRect(0, 500, 300, this.classList.contains("worker-strip") ? 256 : 52);
     });
     const opened = (...statuses: PlanStepStatus[]) => {
@@ -237,6 +240,9 @@ describe("a plan in the box (MIPI-174)", () => {
     // None in progress: the next one is the current one.
     expect(opened(...before, "pending", "pending")).toBe(158);
     expect(opened(...before, "completed")).toBe(0);
+    // Taller than the 204 that are left: its start goes right under the row.
+    tall = 300;
+    expect(opened(...before, "in_progress")).toBe(6 * 300);
     vi.restoreAllMocks();
   });
 });
