@@ -174,6 +174,7 @@ describe("a plan in the box (MIPI-174)", () => {
     const done = show([], { own: { plan: plan("completed", "completed"), working: true } });
     expect(done.container.textContent).toBe("Plan done2 of 2");
     expect(done.container.querySelector(".worker-mark--working")).toBeNull();
+    expect(done.container.querySelector(".worker-mark--done")).not.toBeNull();
     const dropped = show([], { own: { plan: plan("cancelled"), working: false } });
     expect(dropped.container.textContent).toBe("Plan dropped");
   });

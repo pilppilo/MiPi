@@ -7,7 +7,7 @@
  * A row with a plan (MIPI-174) names the step it is on, counts the steps, and opens to the whole list. The open chat's
  * own plan is a row above the bots'.
  */
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
   isPlanStepOpen,
   type Options,
@@ -61,8 +61,16 @@ export function activityText(activity: WorkerActivity, options?: Options): strin
   }
 }
 
-/** The row's mark: a ring that turns while the bot works, a still amber dot for the owner, a gray ring in the queue. */
-function StateMark({ kind }: { readonly kind: WorkerActivity["kind"] | "idle" }) {
+/** The row's mark: a ring that turns while the bot works, a still amber dot for the owner, a gray ring in the queue, a check once done. */
+type RowKind = WorkerActivity["kind"] | "idle" | "done";
+
+function StateMark({ kind }: { readonly kind: RowKind }) {
+  if (kind === "done")
+    return (
+      <svg className="worker-mark worker-mark--done" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M5 12.5l4.5 4.5L19 7.5" />
+      </svg>
+    );
   if (kind === "approval")
     return <span className="worker-mark worker-mark--approval" aria-hidden="true" />;
   const still = kind === "queued" || kind === "idle";
@@ -123,7 +131,7 @@ function Row({
   plan,
   children,
 }: {
-  readonly kind: WorkerActivity["kind"] | "idle";
+  readonly kind: RowKind;
   readonly now: ReactNode;
   readonly below: readonly string[];
   readonly plan: PlanSummary | undefined;
@@ -131,6 +139,15 @@ function Row({
 }) {
   const [open, setOpen] = useState(false);
   const steps = useId();
+  const list = useRef<HTMLUListElement>(null);
+  // The box is small: a list opens with the step it is on in the middle, as far as there is something to scroll.
+  useEffect(() => {
+    const box = list.current?.closest<HTMLElement>(".worker-strip");
+    const at = list.current?.querySelector(".plan-step--in_progress") ?? list.current;
+    if (!open || box == null || at == null) return;
+    const [step, frame] = [at.getBoundingClientRect(), box.getBoundingClientRect()];
+    box.scrollTop += step.top + step.height / 2 - (frame.top + frame.height / 2);
+  }, [open]);
   const more = below.filter((part) => part !== "").join(" · ");
   const text = (
     <>
@@ -160,7 +177,7 @@ function Row({
         {children}
       </div>
       {plan === undefined || !open ? null : (
-        <ul className="plan-steps" id={steps}>
+        <ul className="plan-steps" id={steps} ref={list}>
           {plan.entries.map(({ id, content, status }) => (
             <li key={id} className={`plan-step plan-step--${status}`}>
               <StepMark status={status} />
@@ -172,6 +189,12 @@ function Row({
       )}
     </li>
   );
+}
+
+/** The mark of the open chat's own row. */
+function ownKind({ entries }: PlanSummary, working: boolean): RowKind {
+  if (entries.some(isPlanStepOpen)) return working ? "thinking" : "idle";
+  return entries.some(({ status }) => status === "completed") ? "done" : "idle";
 }
 
 /** The step a plan is on, or what became of it once none is open. */
@@ -198,7 +221,7 @@ export function WorkerStatusBar({
       {own === undefined ? null : (
         <Row
           key="own"
-          kind={own.working && own.plan.entries.some(isPlanStepOpen) ? "thinking" : "idle"}
+          kind={ownKind(own.plan, own.working)}
           now={planNow(own.plan)}
           below={[countText(own.plan)]}
           plan={own.plan}
