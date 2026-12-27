@@ -2,15 +2,32 @@
  * The bots working for the open chat (MIPI-157 PR 4, redrawn in MIPI-228): a flat box above the message box, one row
  * each. Its first line is the bot and what it is doing now, its second the task; then Open and Stop. Purpose bots first
  * of all, and a bot's own cobots the same way. The rows come from the agent (`workers.list`), so the box goes when the
- * work does, and MIPI-174 can put a plan under a row.
+ * work does.
+ *
+ * A row with a plan (MIPI-174) names the step it is on, counts the steps, and opens to the whole list. The open chat's
+ * own plan is a row above the bots'.
  */
-import type { Options, WorkerActivity, WorkerSummary } from "../protocol.ts";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  isPlanStepOpen,
+  type Options,
+  planProgress,
+  type PlanStep,
+  type PlanStepStatus,
+  type PlanSummary,
+  type WorkerActivity,
+  type WorkerSummary,
+} from "../protocol.ts";
 import { toolDoing } from "./names.ts";
 import { Chevron } from "./settings-ui.tsx";
 
 export interface WorkerStatusBarProps {
   /** The open chat's bots only (`workersOf`). */
   readonly workers: readonly WorkerSummary[];
+  /** The open chat's own plan, whether a run is on, and whether it waits for the owner's yes. */
+  readonly own?:
+    | { readonly plan: PlanSummary; readonly working: boolean; readonly approval: boolean }
+    | undefined;
   readonly label: (conversationId: number) => string;
   /** The conversations being stopped (`stoppingConversations`). */
   readonly stopping: ReadonlySet<number>;
@@ -46,13 +63,22 @@ export function activityText(activity: WorkerActivity, options?: Options): strin
   }
 }
 
-/** The row's mark: a ring that turns while the bot works, a still amber dot for the owner, a gray ring in the queue. */
-function StateMark({ kind }: WorkerActivity) {
+/** The row's mark: a ring that turns while the bot works, a still amber dot for the owner, a gray ring in the queue, a check once done. */
+type RowKind = WorkerActivity["kind"] | "idle" | "done";
+
+function StateMark({ kind }: { readonly kind: RowKind }) {
+  if (kind === "done")
+    return (
+      <svg className="worker-mark worker-mark--done" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M5 12.5l4.5 4.5L19 7.5" />
+      </svg>
+    );
   if (kind === "approval")
     return <span className="worker-mark worker-mark--approval" aria-hidden="true" />;
+  const still = kind === "queued" || kind === "idle";
   return (
     <svg
-      className={kind === "queued" ? "worker-mark" : "worker-mark worker-mark--working"}
+      className={still ? "worker-mark" : "worker-mark worker-mark--working"}
       viewBox="0 0 18 18"
       fill="none"
       strokeWidth={2.2}
@@ -60,38 +86,207 @@ function StateMark({ kind }: WorkerActivity) {
       aria-hidden="true"
     >
       <circle cx="9" cy="9" r="7" />
-      {kind === "queued" ? null : <path d="M9 2a7 7 0 0 1 7 7" />}
+      {still ? null : <path d="M9 2a7 7 0 0 1 7 7" />}
     </svg>
   );
 }
 
+/** Said before a step for a screen reader, which can't see its mark. */
+const STEP_SAID: Readonly<Record<PlanStepStatus, string>> = {
+  pending: "To do",
+  in_progress: "Now",
+  completed: "Done",
+  cancelled: "Dropped",
+};
+
+function StepMark({ status }: Pick<PlanStep, "status">) {
+  switch (status) {
+    case "in_progress":
+    case "pending":
+      return <span className="plan-dot" aria-hidden="true" />;
+    case "completed":
+    case "cancelled":
+      return (
+        <svg className="plan-tick" viewBox="0 0 24 24" aria-hidden="true">
+          <path d={status === "completed" ? "M5 12.5l4.5 4.5L19 7.5" : "M7 7l10 10M17 7L7 17"} />
+        </svg>
+      );
+    default: {
+      const _: never = status;
+      return null;
+    }
+  }
+}
+
+/** "2 of 5"; nothing for a plan whose every step was dropped. */
+function countText(plan: PlanSummary | undefined): string {
+  if (plan === undefined) return "";
+  const { completed, total } = planProgress(plan.entries);
+  return total === 0 ? "" : `${completed} of ${total}`;
+}
+
+/** One row of the box. With a plan, its text opens and closes the list; `children` are its other buttons. */
+function Row({
+  kind,
+  now,
+  below,
+  plan,
+  children,
+}: {
+  readonly kind: RowKind;
+  readonly now: ReactNode;
+  readonly below: readonly string[];
+  readonly plan: PlanSummary | undefined;
+  readonly children?: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const steps = useId();
+  const row = useRef<HTMLLIElement>(null);
+  // The next plan of this bot starts closed.
+  if (plan === undefined && open) setOpen(false);
+  const current = plan === undefined ? undefined : planProgress(plan.entries).current?.id;
+  const at = useRef<HTMLLIElement>(null);
+  // The box is small: a list opens with the step it is on in the middle of what its own row, which stays on top, leaves
+  // free. One with no step left opens at its row. Only on opening, so a step that is done never moves what is read.
+  useEffect(() => {
+    const item = row.current;
+    const box = item?.closest<HTMLElement>(".worker-strip");
+    if (!open || item == null || box == null) return;
+    const frame = box.getBoundingClientRect();
+    if (at.current === null) {
+      box.scrollTop += item.getBoundingClientRect().top - frame.top;
+      return;
+    }
+    const step = at.current.getBoundingClientRect();
+    const head = item.firstElementChild?.getBoundingClientRect().height ?? 0;
+    // A step taller than what is left, as on a phone held sideways, shows its start.
+    box.scrollTop += Math.min(
+      step.top + step.height / 2 - (frame.top + head + (frame.height - head) / 2),
+      step.top - (frame.top + head),
+    );
+  }, [open]);
+  const more = below.filter((part) => part !== "").join(" · ");
+  const text = (
+    <>
+      <StateMark kind={kind} />
+      <span className="worker-row-text">
+        <span className="worker-row-now">{now}</span>
+        {more === "" ? null : (
+          <>
+            {/* Two lines to see, one name to hear: "Check PR 2" and "1 of 3" would run together. */}
+            <span className="visually-hidden">, </span>
+            <span className="worker-row-task">{more}</span>
+          </>
+        )}
+      </span>
+    </>
+  );
+  return (
+    <li className="worker-item" ref={row}>
+      <div className="worker-row">
+        {plan === undefined ? (
+          text
+        ) : (
+          <button
+            type="button"
+            className="worker-row-plan"
+            aria-expanded={open}
+            aria-controls={open ? steps : undefined}
+            onClick={() => setOpen(!open)}
+          >
+            {text}
+          </button>
+        )}
+        {children}
+      </div>
+      {plan === undefined || !open ? null : (
+        <ul className="plan-steps" id={steps}>
+          {plan.entries.map(({ id, content, status }) => (
+            <li
+              key={id}
+              ref={id === current ? at : undefined}
+              className={`plan-step plan-step--${status}`}
+            >
+              <StepMark status={status} />
+              <span className="visually-hidden">{STEP_SAID[status]}: </span>
+              <span>{content}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+/** The mark of the open chat's own row. */
+function ownKind({
+  plan: { entries },
+  working,
+  approval,
+}: NonNullable<WorkerStatusBarProps["own"]>): RowKind {
+  // An approval after the last step isn't about the plan: that one stays done.
+  if (entries.some(isPlanStepOpen)) return approval ? "approval" : working ? "thinking" : "idle";
+  return entries.some(({ status }) => status === "completed") ? "done" : "idle";
+}
+
+/** The step a plan is on, or what became of it once none is open. */
+function planNow({ entries }: PlanSummary): string {
+  const { current, total } = planProgress(entries);
+  return current?.content ?? (total === 0 ? "Plan dropped" : "Plan done");
+}
+
 export function WorkerStatusBar({
   workers,
+  own,
   label,
   stopping,
   options,
   onOpen,
   onStop,
 }: WorkerStatusBarProps) {
-  if (workers.length === 0) return null;
+  if (workers.length === 0 && own === undefined) return null;
   return (
-    <ul className="worker-strip" aria-label="Bots working for this chat">
-      {workers.map(({ conversationId, task, more, activity }) => {
+    <ul
+      className="worker-strip"
+      aria-label={
+        own === undefined
+          ? "Bots working for this chat"
+          : workers.length === 0
+            ? "Plan"
+            : "Plan, and bots working for this chat"
+      }
+    >
+      {own === undefined ? null : (
+        <Row
+          key="own"
+          kind={ownKind(own)}
+          now={planNow(own.plan)}
+          below={[countText(own.plan)]}
+          plan={own.plan}
+        />
+      )}
+      {workers.map(({ conversationId, task, more, activity, plan }) => {
         const name = label(conversationId);
         const ending = stopping.has(conversationId) && activity.kind !== "queued";
         const now: WorkerActivity = ending ? { kind: "stopping" } : activity;
-        const below = [task, more === 0 ? "" : `${more} more`].filter((part) => part !== "");
+        // The step it is on says more than "is thinking", but not more than that it waits, or stops.
+        const step =
+          now.kind === "thinking" || now.kind === "tools"
+            ? planProgress(plan?.entries ?? []).current?.content
+            : undefined;
         return (
-          <li key={conversationId} className="worker-row">
-            <StateMark {...now} />
-            <span className="worker-row-text">
-              <span className="worker-row-now">
-                <strong>{name}</strong> {activityText(now, options)}
-              </span>
-              {below.length === 0 ? null : (
-                <span className="worker-row-task">{below.join(" · ")}</span>
-              )}
-            </span>
+          <Row
+            key={conversationId}
+            kind={now.kind}
+            now={
+              <>
+                <strong>{name}</strong>
+                {step === undefined ? ` ${activityText(now, options)}` : ` · ${step}`}
+              </>
+            }
+            below={[countText(plan), task, more === 0 ? "" : `${more} more`]}
+            plan={plan}
+          >
             <button
               type="button"
               className="worker-row-open"
@@ -114,7 +309,7 @@ export function WorkerStatusBar({
                 </svg>
               </button>
             )}
-          </li>
+          </Row>
         );
       })}
     </ul>
