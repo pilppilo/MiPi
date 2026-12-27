@@ -1,8 +1,10 @@
 /** The strip of bots working for the open chat (MIPI-157 PR 4), and the one Stopping state it shares (MIPI-178). */
+import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   activityText,
   planInChat,
+  WORK_PAUSE_MS,
   workerApprovals,
   WorkerBox,
   WorkerStatusBar,
@@ -356,6 +358,29 @@ describe("the slim row (MIPI-245)", () => {
     expect(ui.host.textContent).toBe("");
     ui.rerender(box({ own }));
     expect(slim(ui.host).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps an open plan, and the box as it is, while a bot's answer is on its way to the chat", () => {
+    vi.useFakeTimers();
+    try {
+      const idle = { ...own, working: false };
+      const ui = mount(box({ own: idle, workers: [row(6, { kind: "thinking" })] }));
+      const later = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+      click(slim(ui.host));
+      // The bot is done, and the chat hasn't begun to read its answer.
+      ui.rerender(box({ own: idle }));
+      later(WORK_PAUSE_MS - 1);
+      expect(slim(ui.host).getAttribute("aria-expanded")).toBe("true");
+      // It reads it: the time starts again only once it stops.
+      ui.rerender(box({ own }));
+      later(WORK_PAUSE_MS * 2);
+      expect(slim(ui.host).getAttribute("aria-expanded")).toBe("true");
+      ui.rerender(box({ own: idle }));
+      later(WORK_PAUSE_MS);
+      expect(ui.host.textContent).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("leaves out a plan with steps left once nothing works for the chat, never a finished one", () => {

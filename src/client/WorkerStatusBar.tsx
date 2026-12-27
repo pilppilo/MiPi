@@ -348,6 +348,21 @@ export const planInChat = (
     ? own
     : undefined;
 
+/** Between a bot's last step and the chat reading its answer, nothing is at work for a moment. */
+export const WORK_PAUSE_MS = 5_000;
+
+/** Whether work goes on, or stopped only just now. Work that had ended before this screen looked doesn't count. */
+function useWorkGoesOn(working: boolean): boolean {
+  const [goesOn, setGoesOn] = useState(working);
+  if (working && !goesOn) setGoesOn(true);
+  useEffect(() => {
+    if (working || !goesOn) return;
+    const timer = window.setTimeout(() => setGoesOn(false), WORK_PAUSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [working, goesOn]);
+  return working || goesOn;
+}
+
 /** Whose work the slim row names: undefined for the chat's own plan. What waits for the owner comes first. */
 function leadOf(
   workers: readonly WorkerSummary[],
@@ -371,7 +386,11 @@ export function WorkerBox({
   ...props
 }: Omit<WorkerStatusBarProps, "onPage" | "startOpen">) {
   const { workers, stopping, label, options } = props;
-  const own = planInChat(plan, workers);
+  const goesOn = useWorkGoesOn(
+    workers.length > 0 || plan?.working === true || plan?.approval === true,
+  );
+  // An open plan, and the box the owner opened, don't blink between a bot's end and the chat reading its answer.
+  const own = goesOn ? plan : planInChat(plan, workers);
   const [open, setOpen] = useState(false);
   const rows = useId();
   const count = workers.length + (own === undefined ? 0 : 1);
