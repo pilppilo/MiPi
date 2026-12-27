@@ -643,9 +643,6 @@ describe("the reminders to plan", () => {
     const dropped = savedText([step("a", "completed"), step("b", "cancelled")]);
     expect(dropped).toContain("because the job was called off");
     expect(savedText([step("a", "completed")])).not.toContain("called off");
-    // While steps are open, it says to keep the list current.
-    expect(savedText([step("a", "completed"), step("b")])).toContain("The owner watches this list");
-    expect(dropped).not.toContain("The owner watches this list");
     expect(savedText([step("a", "completed"), step("b", "in_progress")])).not.toContain(
       "Now write",
     );

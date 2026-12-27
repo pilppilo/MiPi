@@ -59,19 +59,12 @@ How:
 /** What reading the plan back answers when there is none. */
 export const NO_PLAN = "There is no plan for the work you are on.";
 
-/** What a saved list is answered with: what to do about the plan next, since here the model reads it (MIPI-174). */
+/** What a saved list is answered with. Once the work is done, it says where the answer goes. */
 export function savedText(sent: readonly SentStep[]): string {
   if (sent.length === 0) return "Plan cleared.";
-  const next = sent.some(isPlanStepOpen)
-    ? KEEP_CURRENT
-    : `${isDone(sent) ? ANSWER_NEXT : ""}${isDone(sent) && isCutShort(sent) ? CALLED_OFF : ""}`;
+  const next = isDone(sent) ? `${ANSWER_NEXT}${isCutShort(sent) ? CALLED_OFF : ""}` : "";
   return `Plan saved: ${planText(sent)}${next}`;
 }
-
-/** Without it, a plan stands still while the work is done, and then goes from nothing to all of it. */
-const KEEP_CURRENT =
-  "\n\nThe owner watches this list. Each time results come back, look which steps they finished, in any order, and " +
-  `call ${UPDATE_PLAN_TOOL_NAME} with those completed, together with your next calls.`;
 
 /** Every step closed, and some of them done: a job dropped whole has nothing to report. */
 const isDone = (sent: readonly SentStep[]): boolean =>
