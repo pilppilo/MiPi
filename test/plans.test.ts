@@ -514,6 +514,12 @@ describe("the reminders to plan", () => {
     }
   });
 
+  it("never go on a call that was refused or failed", () => {
+    const messages = run(one, one);
+    const refused = [...messages.slice(0, -1), { ...messages.at(-1)!, isError: true }];
+    expect(said(refused as never)).toBeUndefined();
+  });
+
   it("leave the messages before them as they were, so the cached prefix holds (pi-ledger L3)", () => {
     const messages = run(one, one);
     const reminded = withPlanReminder(messages)!;
@@ -539,9 +545,7 @@ describe("the reminders to plan", () => {
         seen.push(JSON.stringify(messages));
         turn += 1;
         return turn <= 3
-          ? fauxAssistantMessage([fauxToolCall("web_fetch", { url: "file:///test.txt" })], {
-              stopReason: "toolUse",
-            })
+          ? fauxAssistantMessage([fauxToolCall("list_bots", {})], { stopReason: "toolUse" })
           : say("Done.");
       }),
     );

@@ -7,7 +7,7 @@
  * - **Steps left open**, a round after the plan was last written: otherwise a job can end with a plan that stays on the
  *   owner's screen as unfinished. Once for each time the plan is written.
  *
- * Each goes on one request, never in the chat: a question answered sooner never sees one. They are read off the messages
+ * Neither goes on a call that failed or was refused. Each goes on one request, never in the chat: a question answered sooner never sees one. They are read off the messages
  * alone, so a retry or a restart sends the same again, and come last, so the cached prefix stays the same (pi-ledger L3).
  */
 import type { Message } from "../../../agent/pi/ai.ts";
@@ -70,7 +70,8 @@ function reminderFor(messages: readonly Message[]): string | undefined {
 /** The messages of a request with its reminder on the last tool result; undefined when it needs none. */
 export function withPlanReminder(messages: readonly Message[]): readonly Message[] | undefined {
   const last = messages.at(-1);
-  if (last?.role !== "toolResult") return undefined;
+  // A refusal, or a failure, stands alone: what to do about it comes first.
+  if (last?.role !== "toolResult" || last.isError) return undefined;
   const text = reminderFor(messages);
   return text === undefined
     ? undefined

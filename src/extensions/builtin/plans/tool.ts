@@ -45,7 +45,7 @@ Examples:
 - Another bot: "Check these three suppliers and send back their prices": plan first, the same as for the owner.
 - "What do I need for a visa?", and the first page sends you to a page for each document: plan then, before you open them.
 - "What time does the pharmacy close?": no plan.
-- "Look up tomorrow's weather and remind me to take an umbrella": no plan.
+- "Look up tomorrow's weather and set a reminder for an umbrella": no plan.
 
 How:
 - Send the full list every time; it replaces the last one.
