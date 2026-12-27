@@ -123,7 +123,14 @@ export interface EvalSuite<Case extends { readonly id: string; readonly row: num
   readonly grade: (test: Case, run: EvalRun) => readonly string[];
 }
 
-/** `--models a,b:off` picks the models, `--passes 3` how often each case runs, `--only` the cases whose id starts so. */
+/** The names in a comma-separated option. The workflow passes a blank one as "". */
+const listed = (option: string | undefined): readonly string[] =>
+  (option ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter((name) => name !== "");
+
+/** `--models a,b:off` picks the models, `--passes 3` how often each case runs, `--only a,b` the cases whose id starts so. */
 export async function evalCommand<Case extends { readonly id: string; readonly row: number }>(
   suite: EvalSuite<Case>,
 ): Promise<void> {
@@ -140,10 +147,7 @@ export async function evalCommand<Case extends { readonly id: string; readonly r
   const passes = Number(values.passes || "3");
   if (!Number.isInteger(passes) || passes < 1) throw new Error("--passes takes a whole number.");
   const models = createGoModels((name) => process.env[name]);
-  const asked = (values.models ?? "")
-    .split(",")
-    .map((id) => id.trim())
-    .filter((id) => id !== "");
+  const asked = listed(values.models);
   const chosen = (asked.length === 0 ? suite.models : asked).map((entry) => {
     const [id = "", level] = entry.split(":");
     const model = models.getModel(MODEL_PROVIDER, id);
@@ -157,8 +161,13 @@ export async function evalCommand<Case extends { readonly id: string; readonly r
       reasoning: clampThinkingLevel(model, level ?? DEFAULT_THINKING_LEVEL),
     };
   });
+  const only = listed(values.only);
+  // An empty start fits every case, and each case costs the owner's allowance.
+  if (values.only && only.length === 0) throw new Error("--only names no case.");
+  const missed = only.filter((start) => !suite.cases.some(({ id }) => id.startsWith(start)));
+  if (missed.length > 0) throw new Error(`No ${suite.name} eval matches ${missed.join(", ")}.`);
   const cases = suite.cases
-    .filter(({ id }) => !values.only || id.startsWith(values.only))
+    .filter(({ id }) => only.length === 0 || only.some((start) => id.startsWith(start)))
     .sort((a, b) => a.row - b.row);
   if (cases.length === 0) throw new Error(`No ${suite.name} eval matches.`);
 

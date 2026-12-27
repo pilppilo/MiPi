@@ -40,16 +40,17 @@ When in doubt, make the plan.
 Don't call it for a chat, a question you can answer, or one or two quick actions, also when the second follows from the first.
 
 Examples:
-- "Compare these three hotels and tell me which to book": plan first, a step for each hotel and one to compare them.
+- "Compare these three hotels and tell me which to book": plan first: find the three hotels' pages, read their prices and reviews, compare them and pick.
 - "Find a dentist who is open on Mondays, check my notes for the last visit, and draft a message to book": plan first.
-- Another bot: "Check these three suppliers and send back their prices": plan first, the same as for the owner.
+- Another bot: "Check these three suppliers and send back their prices": plan first, the same as for the owner: find the three price pages, read them, send back the prices.
 - "What do I need for a visa?", and the first page sends you to a page for each document: plan then, before you open them.
 - "What time does the pharmacy close?": no plan.
 - "Look up tomorrow's weather and set a reminder for an umbrella": no plan.
 
 How:
+- Make the steps in the order you work, so that one is finished before the next starts. What you look up at the same time is one step: "read the three pages", not a step for each page. Only what you do one after another gets a step of its own.
 - Send the full list every time; it replaces the last one.
-- Keep one step in_progress. When a step is really done, mark it completed and start the next in the same call, beside your next tool call. Don't save the updates for the end.
+- Keep one step in_progress. When a step is really done, mark it completed and start the next in the same call, beside your next tool call: once the searches are back, for example, the call that opens the pages comes with the search step completed. Don't save the updates for the end.
 - Mark a step you drop cancelled, instead of removing it. Add steps you find on the way.
 - When a job is called off, mark its open steps cancelled before you answer: the owner still sees the plan until you do, whatever you say.
 - When the work is done, mark the last step completed, and write your answer after that call, in full. Never write it beside the call: only your last message reaches whoever asked.
@@ -58,15 +59,24 @@ How:
 /** What reading the plan back answers when there is none. */
 export const NO_PLAN = "There is no plan for the work you are on.";
 
-/** What a saved list is answered with. Once every step is closed, it says where the answer goes. */
-export const savedText = (sent: readonly SentStep[]): string =>
-  sent.length === 0
-    ? "Plan cleared."
-    : `Plan saved: ${planText(sent)}${isDone(sent) ? ANSWER_NEXT : ""}`;
+/** What a saved list is answered with. Once the work is done, it says where the answer goes. */
+export function savedText(sent: readonly SentStep[]): string {
+  if (sent.length === 0) return "Plan cleared.";
+  const next = isDone(sent) ? `${ANSWER_NEXT}${isCutShort(sent) ? CALLED_OFF : ""}` : "";
+  return `Plan saved: ${planText(sent)}${next}`;
+}
 
 /** Every step closed, and some of them done: a job dropped whole has nothing to report. */
 const isDone = (sent: readonly SentStep[]): boolean =>
   !sent.some(isPlanStepOpen) && sent.some(({ status }) => status === "completed");
+
+/** Some steps were dropped: they weren't needed, or the whole job was called off halfway. The list can't tell which. */
+const isCutShort = (sent: readonly SentStep[]): boolean =>
+  sent.some(({ status }) => status === "cancelled");
+
+const CALLED_OFF =
+  "\n\nBut if you dropped steps because the job was called off, say nothing of what you found: answer only the newest " +
+  "message.";
 
 /**
  * Some models write the answer beside the call that closes the plan, and then end with a line that only points to it. An

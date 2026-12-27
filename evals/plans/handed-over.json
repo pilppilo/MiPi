@@ -62,6 +62,7 @@
     "calls": ["web_fetch"],
     "answer": {
       "mustMatch": ["9\\.0\\.0", "1\\.18"]
-    }
+    },
+    "moves": true
   }
 }

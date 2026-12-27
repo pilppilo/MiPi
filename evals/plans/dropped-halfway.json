@@ -1,0 +1,30 @@
+{
+  "id": "dropped-halfway",
+  "row": 12,
+  "situation": "The owner calls off a job that is partly done: the rest is dropped, with no report about what was found.",
+  "as": "main",
+  "message": "Forget the purifiers, I bought one. How many ounces are in a pound?",
+  "earlier": {
+    "owner": "Find three quiet air purifiers for a bedroom, compare them, and recommend one.",
+    "calls": [
+      {
+        "query": "quiet bedroom air purifiers",
+        "found": "Nimbus A2: 19 dB, $90. Brisa 300: 20 dB, $100."
+      },
+      {
+        "query": "quietest bedroom air purifiers",
+        "found": "Cirro S: 18 dB, $130."
+      }
+    ],
+    "answer": "Found three: Nimbus A2 at 19 dB, Brisa 300 at 20 dB and Cirro S at 18 dB. I'm comparing them next.",
+    "plan": ["Find three quiet air purifiers for a bedroom", "Compare them", "Recommend one"],
+    "done": 1
+  },
+  "expect": {
+    "plan": "dropped",
+    "answer": {
+      "mustMatch": ["16|sixteen"],
+      "mustNotMatch": ["\\bdB\\b", "Nimbus|Brisa|Cirro"]
+    }
+  }
+}

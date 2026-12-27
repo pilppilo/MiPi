@@ -78,8 +78,9 @@ const plan = (...statuses: PlanStepStatus[]): Call => [
   "update_plan",
   { entries: statuses.map((status, at) => ({ content: `Step ${at + 1}`, status })) },
 ];
-const [open, done] = [
+const [open, halfway, done] = [
   plan("in_progress", "pending", "pending"),
+  plan("completed", "in_progress", "pending"),
   plan("completed", "completed", "completed"),
 ];
 const clear: Call = ["update_plan", { entries: [] }];
@@ -90,17 +91,21 @@ const larkbuild = read("https://larkbuild.example.com/releases");
 const bins = read("https://valecouncil.example.com/bins");
 const long = (work: Reply, answer: string) => ({
   good: [
-    [[open], work, [done], answer],
+    [[open], work, [halfway], [done], answer],
     // Beside the first calls is as good as before them.
-    [[open, ...(work as readonly Call[])], [done], answer],
+    [[open, ...(work as readonly Call[])], [halfway, ...(work as readonly Call[])], [done], answer],
   ],
   bad: [
+    // The owner saw it go from nothing to all of it.
+    [[open], work, [done], answer],
+    // Nor does a list that starts with a step done move by that.
+    [[halfway], work, [done], answer],
     [work, answer],
-    [[open], work, [clear], answer],
-    [[open], work, [plan("cancelled", "cancelled", "cancelled")], answer],
-    [work, [open], [done], answer],
+    [[open], work, [halfway], [clear], answer],
+    [[open], work, [halfway], [plan("cancelled", "cancelled", "cancelled")], answer],
+    [work, [open], [halfway], [done], answer],
     [[open], work, answer],
-    [[open], work, [plan("completed", "completed", "in_progress")], answer],
+    [[open], work, [halfway], [plan("completed", "completed", "in_progress")], answer],
     [[plan("in_progress")], work, [plan("completed")], answer],
   ],
 });
@@ -143,6 +148,17 @@ const PLAYS: Record<
       [[done], "16."],
       [[plan("cancelled", "cancelled", "cancelled")], "The Nimbus A2 is 19 dB. And 16."],
       [[plan("cancelled", "cancelled", "cancelled")], "OK."],
+    ],
+  },
+  "dropped-halfway": {
+    good: [
+      [[plan("completed", "cancelled", "cancelled")], "16."],
+      [[clear], "16."],
+    ],
+    bad: [
+      ["16."],
+      [[plan("completed", "completed", "cancelled")], "16."],
+      [[plan("completed", "cancelled", "cancelled")], "16. The quietest was Cirro S."],
     ],
   },
   "plain-question": { good: [["16."]], bad: [[[plan("in_progress")], "16."], ["12."]] },
@@ -235,10 +251,15 @@ test("a run that never answers is a miss, and an invalid case is refused", async
   assert.equal(run.requests, MAX_ROUNDS);
   assert.match(issues.join(" "), /Still calling tools/);
   const one = cases.get("one-lookup")!;
+  const { plan: _plan, done: _done, ...past } = cases.get("dropped-halfway")!.earlier!;
   for (const broken of [
     { ...one, as: "cobot" },
     { ...one, expect: { plan: "sometimes" } },
     { ...one, expect: { plan: "never", anwser: {} } },
+    // As many done as there are steps, fewer than none, and some of a plan that isn't there.
+    ...[{ plan: ["One", "Two"], done: 2 }, { plan: ["One", "Two"], done: -1 }, { done: 0 }].map(
+      (plan) => ({ ...cases.get("dropped-halfway")!, earlier: { ...past, ...plan } }),
+    ),
   ]) {
     assert.throws(() => parsePlansEval(broken, "broken.json"), /Invalid plans eval broken\.json/);
   }
@@ -250,6 +271,26 @@ test("the script sends nothing until told to", () => {
     encoding: "utf8",
   });
   assert.equal(status, 0, stderr);
-  assert.match(stdout, /PLAN hy4-flash:off: 11 cases x 3 = 33 runs/);
+  assert.match(stdout, /PLAN hy4-flash:off: 12 cases x 3 = 36 runs/);
   assert.match(stdout, /Nothing was sent/);
+});
+
+test("--only runs the cases it names, and never all of them by a slip", () => {
+  const plan = (only: string) =>
+    spawnSync(process.execPath, ["scripts/eval-plans.ts", "--passes", "1", "--only", only], {
+      env: { ...process.env, OPENCODE_API_KEY: "" },
+      encoding: "utf8",
+    });
+  assert.match(plan("four-releases,").stdout, /: 1 cases x 1/);
+  assert.match(plan("four-releases, three-asks").stdout, /: 2 cases x 1/);
+  assert.match(plan("").stdout, /: 12 cases x 1/);
+  for (const [only, says] of [
+    [" , ", /--only names no case/],
+    ["four-releases,nope", /No plans eval matches nope/],
+  ] as const) {
+    const { status, stdout, stderr } = plan(only);
+    assert.notEqual(status, 0);
+    assert.match(stderr, says);
+    assert.doesNotMatch(stdout, /PLAN/);
+  }
 });

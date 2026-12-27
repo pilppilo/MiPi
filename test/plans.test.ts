@@ -639,6 +639,10 @@ describe("the reminders to plan", () => {
 
   it("say where the answer goes once the work is done, and not before, or for a job that was dropped", () => {
     expect(savedText([step("a", "cancelled")])).not.toContain("Now write");
+    // Dropped halfway, or without a step it didn't need: only the bot knows which.
+    const dropped = savedText([step("a", "completed"), step("b", "cancelled")]);
+    expect(dropped).toContain("because the job was called off");
+    expect(savedText([step("a", "completed")])).not.toContain("called off");
     expect(savedText([step("a", "completed"), step("b", "in_progress")])).not.toContain(
       "Now write",
     );

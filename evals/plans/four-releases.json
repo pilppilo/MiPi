@@ -78,6 +78,7 @@
     "calls": ["web_fetch"],
     "answer": {
       "mustMatch": ["2\\.31\\.4", "Tarnlint"]
-    }
+    },
+    "moves": true
   }
 }
