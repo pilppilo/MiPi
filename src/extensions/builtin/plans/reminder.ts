@@ -4,8 +4,8 @@
  *
  * - **No plan yet**, where it shows by now that there is more to the job: after `ROUNDS` rounds of tool calls, or one
  *   round of `MANY` calls. Once a run.
- * - **Steps left open**, once there was a round to finish one in: otherwise a job can end with a plan that stays on the
- *   owner's screen as unfinished. Once for each time the plan is written.
+ * - **Steps left open**, after each of the first `NUDGES` rounds of work since the plan was last written. Without it, a
+ *   plan stands still while the work is done, or stays on the owner's screen as unfinished.
  *
  * A round in which a call failed or was refused gets none, since what to do about that comes first: the next round
  * without one does. Each goes on one request, never in the chat, so a question answered sooner never sees one. They are
@@ -23,14 +23,18 @@ const ROUNDS = 2;
 /** Several things looked up at once. */
 const MANY = 3;
 
+/** The first often finishes a step, and the second is the end of many a job. More would only nag. */
+const NUDGES = 2;
+
 export const NO_PLAN_REMINDER =
   "[Note from MiPi, not from the tool: there is no plan for this work yet. If three or more steps are left, such as " +
   `pages still to open, call ${UPDATE_PLAN_TOOL_NAME} now, before or beside the next one. If not, just carry on. Either ` +
   "way, don't mention this note.]";
 
 export const OPEN_STEPS_REMINDER =
-  "[Note from MiPi, not from the tool: your plan still has open steps. Mark the ones that are done with " +
-  `${UPDATE_PLAN_TOOL_NAME}: beside your next tool call, or, when all the work is done, before you write your answer. ` +
+  "[Note from MiPi, not from the tool: your plan still has open steps. If a step is done by now, also one " +
+  `further down the list, mark it completed with ${UPDATE_PLAN_TOOL_NAME} beside your next tool call, not later. When all ` +
+  "the work is done, close the plan before you write your answer. " +
   "Don't mention this note.]";
 
 /**
@@ -131,9 +135,8 @@ function reminderFor(messages: readonly Message[]): string | undefined {
   if (written?.plan === "open") {
     // Rounds in which nothing failed: a call tried once more is no second step.
     const since = rounds.slice(at + 1).filter((round) => didWork(round) && round.clean);
-    // A plan written by itself comes before any work: the round after it only starts the first step.
-    const reminded = since[written.work === 0 ? 1 : 0];
-    return reminded !== undefined && reminded === rounds.at(-1) ? OPEN_STEPS_REMINDER : undefined;
+    const nudged = since.length <= NUDGES && since.length > 0 && since.at(-1) === rounds.at(-1);
+    return nudged ? OPEN_STEPS_REMINDER : undefined;
   }
   // Finished for what was asked last. One finished before that says nothing about the new message.
   if (written?.plan === "closed" && written.newest) return undefined;

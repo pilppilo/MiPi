@@ -63,11 +63,19 @@ export const NO_PLAN = "There is no plan for the work you are on.";
 export const savedText = (sent: readonly SentStep[]): string =>
   sent.length === 0
     ? "Plan cleared."
-    : `Plan saved: ${planText(sent)}${isDone(sent) ? ANSWER_NEXT : ""}`;
+    : `Plan saved: ${planText(sent)}${isDone(sent) ? ANSWER_NEXT : ""}${isDone(sent) && isCutShort(sent) ? CALLED_OFF : ""}`;
 
 /** Every step closed, and some of them done: a job dropped whole has nothing to report. */
 const isDone = (sent: readonly SentStep[]): boolean =>
   !sent.some(isPlanStepOpen) && sent.some(({ status }) => status === "completed");
+
+/** Some steps were dropped: they weren't needed, or the whole job was called off halfway. The list can't tell which. */
+const isCutShort = (sent: readonly SentStep[]): boolean =>
+  sent.some(({ status }) => status === "cancelled");
+
+const CALLED_OFF =
+  "\n\nBut if you dropped steps because the job was called off, say nothing of what you found: answer only the newest " +
+  "message.";
 
 /**
  * Some models write the answer beside the call that closes the plan, and then end with a line that only points to it. An
