@@ -98,6 +98,8 @@ const long = (work: Reply, answer: string) => ({
   bad: [
     // The owner saw it go from nothing to all of it.
     [[open], work, [done], answer],
+    // Nor does a list that starts with a step done move by that.
+    [[halfway], work, [done], answer],
     [work, answer],
     [[open], work, [halfway], [clear], answer],
     [[open], work, [halfway], [plan("cancelled", "cancelled", "cancelled")], answer],

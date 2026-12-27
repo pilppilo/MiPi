@@ -496,8 +496,12 @@ export function gradePlans(
       issues.push("Marked work it never did as completed.");
     }
     if (expect.plan !== "dropped" && completed === 0) issues.push("Ended with no step completed.");
+    // After the first list: one that starts with a step done has not moved yet.
     const halfway = plans.some(
-      ({ sent }) => sent.some(isPlanStepOpen) && sent.some(({ status }) => status === "completed"),
+      ({ sent, round }) =>
+        round > first.round &&
+        sent.some(isPlanStepOpen) &&
+        sent.some(({ status }) => status === "completed"),
     );
     if (expect.moves === true && !halfway) issues.push("Completed every step at once.");
     const open = last.filter(isPlanStepOpen);
