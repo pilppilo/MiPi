@@ -337,6 +337,10 @@ describe("the slim row (MIPI-245)", () => {
     expect(says({ own, workers: [queued, row(9, { kind: "thinking" })] })).toMatch(/^Reader is/);
     expect(says({ own, workers: [queued] })).toMatch(/^Step 2/);
     expect(says({ workers: [queued] })).toMatch(/^Coder is waiting its turn/);
+    // A plan with no step left is the last to say something.
+    const done = { ...own, plan: plan("completed"), working: false };
+    expect(says({ own: done, workers: [queued] })).toMatch(/^Coder is waiting its turn/);
+    expect(says({ workers: [row(9, { kind: "stopping" }), busy] })).toMatch(/^Coder is thinking/);
     // Its Stop was pressed: it no longer waits for a yes.
     expect(says({ workers: [asks], stopping: new Set([9]) })).toMatch(/^Reader is stopping/);
   });
@@ -345,6 +349,9 @@ describe("the slim row (MIPI-245)", () => {
     const ui = mount(box({ own }));
     click(slim(ui.host));
     expect(ui.host.querySelectorAll(".plan-step")).toHaveLength(2);
+    // The slim row already says its step and count: no second row does.
+    expect(slim(ui.host).textContent).toBe("Step 2, 1 of 2");
+    expect(ui.host.querySelector(".worker-item")).toBeNull();
     ui.rerender(box());
     expect(ui.host.textContent).toBe("");
     ui.rerender(box({ own }));

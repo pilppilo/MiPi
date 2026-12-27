@@ -3826,6 +3826,12 @@ kbd {
   text-align: start;
 }
 
+/* Open, it ends in the line above the rows. */
+.worker-box > .worker-slim[aria-expanded="true"] {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
 .worker-box > .worker-slim:active:not(:disabled) {
   transform: none;
 }
@@ -4121,6 +4127,10 @@ kbd {
     background: none;
     color: var(--ink);
   }
+}
+
+.worker-strip--own {
+  padding-block-start: 6px;
 }
 
 .worker-box .worker-strip {

@@ -9,7 +9,7 @@
  * The rows come from the agent (`workers.list`), so they go when the work does. The Workbench shows the same rows on its
  * page, at their full height and with every list open.
  */
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
 import {
   type ApprovalSummary,
   isPlanStepOpen,
@@ -156,6 +156,61 @@ function countText(plan: PlanSummary | undefined): string {
   return total === 0 ? "" : `${completed} of ${total}`;
 }
 
+/** A plan's steps, and when it last changed. `at` gets the step it is on. */
+function PlanList({
+  plan,
+  at,
+}: {
+  readonly plan: PlanSummary;
+  readonly at: RefObject<HTMLLIElement | null>;
+}) {
+  const current = planProgress(plan.entries).current?.id;
+  return (
+    <>
+      <ul className="plan-steps">
+        {plan.entries.map(({ id, content, status }) => (
+          <li
+            key={id}
+            ref={id === current ? at : undefined}
+            className={`plan-step plan-step--${status}`}
+          >
+            <StepMark status={status} />
+            <span className="visually-hidden">{STEP_SAID[status]}: </span>
+            <span>{content}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="plan-updated">Updated {clockTime(plan.updatedAt)}</p>
+    </>
+  );
+}
+
+/** Scrolls `box` until a step is in the middle of what `head`, which stays on top, leaves free. */
+function showStep(box: HTMLElement, at: HTMLElement, head: number): void {
+  const frame = box.getBoundingClientRect();
+  const step = at.getBoundingClientRect();
+  // A step taller than what is left, as on a phone held sideways, shows its start.
+  box.scrollTop += Math.min(
+    step.top + step.height / 2 - (frame.top + head + (frame.height - head) / 2),
+    step.top - (frame.top + head),
+  );
+}
+
+/** The chat's own plan alone, under the slim row, which already names its step and counts them. */
+function OwnList({ plan }: { readonly plan: PlanSummary }) {
+  const box = useRef<HTMLDivElement>(null);
+  const at = useRef<HTMLLIElement>(null);
+  // Only on opening, as a row's list.
+  useEffect(() => {
+    if (box.current !== null && at.current !== null) showStep(box.current, at.current, 0);
+  }, []);
+  return (
+    <div className="worker-strip worker-strip--own" ref={box}>
+      <PlanList plan={plan} at={at} />
+    </div>
+  );
+}
+
 /** One row of the box. With a plan, its text opens and closes the list; `children` are its other buttons. */
 function Row({
   kind,
@@ -180,7 +235,6 @@ function Row({
   const row = useRef<HTMLLIElement>(null);
   // The next plan of this bot starts as the first did.
   if (plan === undefined && open !== startOpen) setOpen(startOpen);
-  const current = plan === undefined ? undefined : planProgress(plan.entries).current?.id;
   const at = useRef<HTMLLIElement>(null);
   // The box is small: a list opens with the step it is on in the middle of what its own row, which stays on top, leaves
   // free. One with no step left opens at its row. Only on opening, so a step that is done never moves what is read.
@@ -193,13 +247,7 @@ function Row({
       box.scrollTop += item.getBoundingClientRect().top - frame.top;
       return;
     }
-    const step = at.current.getBoundingClientRect();
-    const head = item.firstElementChild?.getBoundingClientRect().height ?? 0;
-    // A step taller than what is left, as on a phone held sideways, shows its start.
-    box.scrollTop += Math.min(
-      step.top + step.height / 2 - (frame.top + head + (frame.height - head) / 2),
-      step.top - (frame.top + head),
-    );
+    showStep(box, at.current, item.firstElementChild?.getBoundingClientRect().height ?? 0);
   }, [open, onPage]);
   const more = below.filter((part) => part !== "").join(" · ");
   const text = (
@@ -237,20 +285,7 @@ function Row({
       </div>
       {plan === undefined || !open ? null : (
         <div className="plan-list" id={steps}>
-          <ul className="plan-steps">
-            {plan.entries.map(({ id, content, status }) => (
-              <li
-                key={id}
-                ref={id === current ? at : undefined}
-                className={`plan-step plan-step--${status}`}
-              >
-                <StepMark status={status} />
-                <span className="visually-hidden">{STEP_SAID[status]}: </span>
-                <span>{content}</span>
-              </li>
-            ))}
-          </ul>
-          <p className="plan-updated">Updated {clockTime(plan.updatedAt)}</p>
+          <PlanList plan={plan} at={at} />
         </div>
       )}
     </li>
@@ -322,8 +357,12 @@ function leadOf(
   const asking = workers.find((worker) => nowOf(worker, stopping).kind === "approval");
   if (asking !== undefined) return asking;
   if (own !== undefined && ownKind(own) === "approval") return undefined;
-  const busy = workers.find(({ activity }) => activity.kind !== "queued");
-  return busy ?? (own === undefined ? workers[0] : undefined);
+  const at = (...kinds: readonly WorkerActivity["kind"][]) =>
+    workers.find((worker) => kinds.includes(nowOf(worker, stopping).kind));
+  const busy = at("thinking", "tools") ?? at("stopping");
+  if (busy !== undefined) return busy;
+  // A plan with no step left says less than a bot that is still to start.
+  return own?.plan.entries.some(isPlanStepOpen) === true ? undefined : workers[0];
 }
 
 /** The box above the message box: one slim row for everything at work, which opens to the rows and closes them again. */
@@ -352,10 +391,8 @@ export function WorkerBox({
         aria-controls={open ? rows : undefined}
         onClick={() => setOpen(!open)}
       >
-        {open ? (
-          <span className="worker-slim-text worker-slim-title">
-            {workers.length === 0 ? "Plan" : "Working on this chat"}
-          </span>
+        {open && workers.length > 0 ? (
+          <span className="worker-slim-text worker-slim-title">Working on this chat</span>
         ) : (
           <>
             <StateMark kind={now?.kind ?? (own === undefined ? "idle" : ownKind(own))} />
@@ -386,8 +423,12 @@ export function WorkerBox({
       </button>
       {open ? (
         <div id={rows}>
-          {/* With one row there is nothing else to choose from: its list opens with it. */}
-          <WorkerStatusBar {...props} own={own} startOpen={count === 1} />
+          {workers.length === 0 && own !== undefined ? (
+            <OwnList plan={own.plan} />
+          ) : (
+            // With one row there is nothing else to choose from: its list opens with it.
+            <WorkerStatusBar {...props} own={own} startOpen={count === 1} />
+          )}
         </div>
       ) : null}
     </div>
