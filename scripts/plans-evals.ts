@@ -266,7 +266,7 @@ function sentSteps(args: unknown): readonly SentStep[] | undefined | "read" {
 }
 
 /** What a tool answers in this case, worded as the real one words it. */
-function answerCall(
+export function answerCall(
   test: PlansEval,
   name: string,
   args: Record<string, unknown>,
@@ -347,7 +347,7 @@ const earlierSteps = ({ earlier }: PlansEval): readonly SentStep[] =>
     return { content, status: at < done ? "completed" : at === done ? "in_progress" : "pending" };
   });
 
-function openingMessages(test: PlansEval, plan: Plan): Message[] {
+export function openingMessages(test: PlansEval, plan: Plan): Message[] {
   const now = NOW;
   const user = (content: string): Message => ({ role: "user", content, timestamp: now });
   const past = test.handedOver;
