@@ -1,3 +1,4 @@
+import { REPLY_ONLY } from "../src/agent/bot-tools.ts";
 import type { DiagInput } from "../src/agent/diag.ts";
 import { awaitWithContext, BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -2382,6 +2383,7 @@ describe("cobot tools (MIPI-136)", () => {
       );
       await send(main, "web:make", "make");
       expect(toolResults[0]).toContain("Made the cobot Seeds and sent it the task.");
+      expect(toolResults[0]).toContain(REPLY_ONLY);
       expect(toolResults[0]).toContain("Assignment ID:");
       const seeds = (await cobotNamed(harness, main.id, "Seeds"))!;
       expect(await harness.snapshot(ConversationMeta, seeds.id, ctx)).toMatchObject({

@@ -3,6 +3,7 @@
  * a parent's Stop cancels and what it leaves queued, that a Redirect never loses its replacement or delivers the answer
  * it replaced, and that both finish once across a restart.
  */
+import { REPLY_ONLY } from "../src/agent/bot-tools.ts";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
@@ -382,6 +383,7 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
 
         await send(main, "web:redirect", "redirect");
         expect(results.at(-1)).toContain("Redirected Scout to the new work.");
+        expect(results.at(-1)).toContain(REPLY_ONLY);
         expect(results.at(-1)).not.toContain("Withdrew");
         expect(results.at(-1)).toContain(`Your other work there goes on: ${b!.assignmentId}.`);
         expect(await settled(harness, a!.submissionId)).toMatchObject({ reason: "aborted" });

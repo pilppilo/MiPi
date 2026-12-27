@@ -54,11 +54,18 @@ How:
 - When the work is done, mark the last step completed, and write your answer after that call, in full. Never write it beside the call: only your last message reaches whoever asked.
 - Leave entries out to read the plan back when you no longer see it. Send an empty list to clear it.`;
 
+/** What reading the plan back answers when there is none. */
+export const NO_PLAN = "There is no plan for the work you are on.";
+
 /** What a saved list is answered with. Once every step is closed, it says where the answer goes. */
 export const savedText = (sent: readonly SentStep[]): string =>
   sent.length === 0
     ? "Plan cleared."
-    : `Plan saved: ${planText(sent)}${sent.some(isPlanStepOpen) ? "" : ANSWER_NEXT}`;
+    : `Plan saved: ${planText(sent)}${isDone(sent) ? ANSWER_NEXT : ""}`;
+
+/** Every step closed, and some of them done: a job dropped whole has nothing to report. */
+const isDone = (sent: readonly SentStep[]): boolean =>
+  !sent.some(isPlanStepOpen) && sent.some(({ status }) => status === "completed");
 
 /**
  * Some models write the answer beside the call that closes the plan, and then end with a line that only points to it. An
@@ -66,7 +73,8 @@ export const savedText = (sent: readonly SentStep[]): string =>
  */
 const ANSWER_NEXT =
   "\n\nNow write your whole answer, with everything you found, also what you already wrote beside a call: only your " +
-  "next message reaches whoever asked.";
+  "next message reaches whoever asked. If this is a check that found nothing to report, answer as you were told to for " +
+  "that instead.";
 
 export const updatePlanTool: ToolRegistration = {
   name: UPDATE_PLAN_TOOL_NAME,
@@ -107,9 +115,7 @@ export const updatePlanTool: ToolRegistration = {
           isForCurrentWork(plan, active) &&
           // What the chat read before a plain reset is behind it, and a step may repeat it.
           !(await plainResetSince(tx, id, plan.entry));
-        return text(
-          readable ? planText(plan.entries) : "There is no plan for the work you are on.",
-        );
+        return text(readable ? planText(plan.entries) : NO_PLAN);
       }
       const newest = Number((await tx.latestEntryId(id)) ?? 0);
       const next = withIds(plan, sent);

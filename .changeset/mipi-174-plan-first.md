@@ -11,7 +11,7 @@ MIPI-174: Bots now make a plan by themselves for a longer job. Before, they made
 **Changed**
 
 - The planning instructions say to plan first, when not to, and give examples, in the prompt and in the tool itself. The rule to open long work with a line of text is gone: some models did that instead of planning.
-- A bot that starts without a plan is reminded once when a job turns out to be long, and once to mark the steps that are done. A reminder goes on one request and is never kept in the chat.
+- A bot that starts without a plan is reminded once when a job turns out to be long, and once to mark the steps that are done. A reminder goes on one request and is never kept in the chat; the tool result it was on is read uncached once more.
 
 **Fixed**
 

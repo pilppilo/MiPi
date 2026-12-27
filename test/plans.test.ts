@@ -24,6 +24,7 @@ import { BOT_REPLY_KIND } from "../src/agent/bot-hops.ts";
 import { admitBotInput } from "../src/agent/bot-messages.ts";
 import { createBot, ensureBots } from "../src/agent/bots.ts";
 import { type AgentConfig, composeMipi } from "../src/agent/composition.ts";
+import type { Message } from "../src/agent/pi/ai.ts";
 import { ConversationSummaries } from "../src/agent/conversation-summaries.ts";
 import { Bots } from "../src/agent/conversations.ts";
 import { Origins } from "../src/agent/origin.ts";
@@ -51,7 +52,7 @@ import {
   OPEN_STEPS_REMINDER,
   withPlanReminder,
 } from "../src/extensions/builtin/plans/reminder.ts";
-import { savedText, updatePlanTool } from "../src/extensions/builtin/plans/tool.ts";
+import { NO_PLAN, savedText, updatePlanTool } from "../src/extensions/builtin/plans/tool.ts";
 import { OPTIONAL_EXTENSIONS } from "../src/extensions/optional.ts";
 import {
   formatScheduledInstruction,
@@ -472,7 +473,7 @@ describe("the reminders to plan", () => {
         },
         ...calls.map(([name], at) => ({
           role: "toolResult",
-          toolCallId: `c${round}-${at}`,
+          toolCallId: `${name.startsWith("mipi_pause") ? "mipi_pause_" : "c"}${round}-${at}`,
           toolName: name,
           content: [{ type: "text", text: "Found." }],
           isError: false,
@@ -497,27 +498,66 @@ describe("the reminders to plan", () => {
     expect(said(run(many, one))).toBeUndefined();
     // The call that only reads a new message is no round.
     expect(said(run(one, [["mipi_pause"]]))).toBeUndefined();
+    // And what is put on its result never reaches the model.
+    expect(said(run(one, one, [["mipi_pause"]]))).toBeUndefined();
     // The next message starts over.
     expect(said([...run(one, one), user, ...run(one).slice(1)] as never)).toBeUndefined();
   });
 
-  it("ask to mark the steps that are done, once for each time the plan is written", () => {
-    expect(said(run([plan("in_progress", "pending")]))).toBeUndefined();
-    expect(said(run([plan("in_progress", "pending")], many))).toBe(OPEN_STEPS_REMINDER);
-    expect(said(run([plan("in_progress", "pending")], many, one))).toBeUndefined();
-    expect(said(run([plan("completed", "cancelled")], one))).toBeUndefined();
-    expect(
-      said(run([["update_plan", { entries: JSON.stringify(entries("pending").entries) }]], one)),
-    ).toBe(OPEN_STEPS_REMINDER);
-    for (const odd of [{}, { entries: "x" }, { entries: [null, {}] }]) {
-      expect(said(run([["update_plan", odd]], one))).toBeUndefined();
+  it("ask to mark the steps that are done once there was a round to finish one in, for each time the plan is written", () => {
+    const alone: Calls = [plan("in_progress", "pending")];
+    const beside: Calls = [plan("in_progress", "pending"), ["web_search"]];
+    expect(said(run(alone))).toBeUndefined();
+    expect(said(run(beside))).toBeUndefined();
+    // Written by itself, the next round only starts the first step.
+    expect(said(run(alone, many))).toBeUndefined();
+    expect(said(run(alone, many, one))).toBe(OPEN_STEPS_REMINDER);
+    expect(said(run(alone, many, one, one))).toBeUndefined();
+    expect(said(run(beside, many))).toBe(OPEN_STEPS_REMINDER);
+    expect(said(run(beside, many, one))).toBeUndefined();
+    expect(said(run(beside, many, beside, one))).toBe(OPEN_STEPS_REMINDER);
+    expect(said(run([plan("completed", "cancelled")], one, one))).toBeUndefined();
+    const asText = JSON.stringify(entries("pending").entries);
+    expect(said(run([["update_plan", { entries: asText }], ["web_search"]], one))).toBe(
+      OPEN_STEPS_REMINDER,
+    );
+    for (const odd of [{ entries: "x" }, { entries: [null, {}] }]) {
+      expect(said(run([["update_plan", odd]], one, one))).toBeUndefined();
     }
   });
 
-  it("never go on a call that was refused or failed", () => {
-    const messages = run(one, one);
-    const refused = [...messages.slice(0, -1), { ...messages.at(-1)!, isError: true }];
-    expect(said(refused as never)).toBeUndefined();
+  /** The same run, with what these calls (`c<round>-<call>`) were answered. */
+  const answered = (
+    messages: readonly Message[],
+    answers: Record<string, { text?: string; isError?: boolean }>,
+  ): readonly Message[] =>
+    messages.map((message) => {
+      const answer = message.role === "toolResult" ? answers[message.toolCallId] : undefined;
+      if (message.role !== "toolResult" || answer === undefined) return message;
+      const { text = "Denied by the owner.", isError = false } = answer;
+      return { ...message, isError, content: [{ type: "text", text }] };
+    });
+
+  it("wait for a round in which nothing failed or was refused, wherever in the round that was", () => {
+    const no = { isError: true };
+    expect(said(answered(run(one, one), { "c1-0": no }))).toBeUndefined();
+    expect(said(answered(run(many), { "c0-0": no }))).toBeUndefined();
+    // The next round without one has it, and the one after that doesn't.
+    expect(said(answered(run(one, one, one), { "c1-0": no }))).toBe(NO_PLAN_REMINDER);
+    expect(said(answered(run(one, one, one, one), { "c1-0": no }))).toBeUndefined();
+    const beside: Calls = [plan("pending"), ["web_search"]];
+    expect(said(answered(run(beside, one), { "c1-0": no }))).toBeUndefined();
+    expect(said(answered(run(beside, one, one), { "c1-0": no }))).toBe(OPEN_STEPS_REMINDER);
+  });
+
+  it("go by the plan there is: a refused list is none, and one read back counts as it stands", () => {
+    const refused = answered(run([plan("pending")], one, one), { "c0-0": { isError: true } });
+    expect(said(refused)).toBe(NO_PLAN_REMINDER);
+    const read = (text: string) =>
+      said(answered(run([["update_plan"]], one, one), { "c0-0": { text } }));
+    expect(read(NO_PLAN)).toBe(NO_PLAN_REMINDER);
+    expect(read(planText([step("a", "completed"), step("b")]))).toBe(OPEN_STEPS_REMINDER);
+    expect(read(planText([step("a", "completed")]))).toBeUndefined();
   });
 
   it("leave the messages before them as they were, so the cached prefix holds (pi-ledger L3)", () => {
@@ -527,7 +567,8 @@ describe("the reminders to plan", () => {
     expect(JSON.stringify(messages)).not.toContain("Note from MiPi");
   });
 
-  it("say where the answer goes once every step is closed, and not before", () => {
+  it("say where the answer goes once the work is done, and not before, or for a job that was dropped", () => {
+    expect(savedText([step("a", "cancelled")])).not.toContain("Now write");
     expect(savedText([step("a", "completed"), step("b", "in_progress")])).not.toContain(
       "Now write",
     );

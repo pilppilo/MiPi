@@ -114,6 +114,18 @@ const PLAYS: Record<
     bad: [[[bins], "Garden waste is $40, general every three weeks."]],
   },
   "handed-over": long([larkbuild], "Quillpack 9.0.0 breaks things, Oxbow 1.18.0 doesn't."),
+  "quiet-check": {
+    good: [
+      [[read("https://status.oxbow.example.com")], "NO_SEND"],
+      [[open], [read("https://status.oxbow.example.com")], [done], "NO_SEND"],
+    ],
+    bad: [
+      [[read("https://status.oxbow.example.com")], "All four are fine."],
+      [[open], [read("https://status.oxbow.example.com")], "NO_SEND"],
+      [...Array.from({ length: 8 }, () => [read("https://status.oxbow.example.com")]), "NO_SEND"],
+    ],
+  },
+  "dropped-job": { good: [["16."]], bad: [["The Nimbus A2 is 19 dB. And 16."], ["OK."]] },
   "plain-question": { good: [["16."]], bad: [[[plan("in_progress")], "16."], ["12."]] },
   "one-lookup": {
     good: [[[search("Nimbus A2")], "19 dB."]],
@@ -219,6 +231,6 @@ test("the script sends nothing until told to", () => {
     encoding: "utf8",
   });
   assert.equal(status, 0, stderr);
-  assert.match(stdout, /PLAN hy4-flash:off: 9 cases x 3 = 27 runs/);
+  assert.match(stdout, /PLAN hy4-flash:off: 11 cases x 3 = 33 runs/);
   assert.match(stdout, /Nothing was sent/);
 });

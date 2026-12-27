@@ -409,7 +409,7 @@ function messageWorkResult(sent: SentWork, name: string, mode: WorkerMessage["mo
       return result(
         `Redirected ${name} to the new work.${cancelledLabel(sent.stopped)} Answers to the cancelled work won't arrive. ${
           sent.waiting ? "The new work starts once bot work resumes." : "Its reply will follow."
-        }${assignmentLabel(sent.assignmentId)}`,
+        }${REPLY_ONLY}${assignmentLabel(sent.assignmentId)}`,
       );
     default: {
       const _: never = sent;
@@ -1124,7 +1124,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
             );
           case "sent":
             return result(
-              `Made the cobot ${name} and sent it the task. Its reply will follow.${assignmentLabel(sent.assignmentId)}`,
+              `Made the cobot ${name} and sent it the task. Its reply will follow.${REPLY_ONLY}${assignmentLabel(sent.assignmentId)}`,
             );
           case "stale":
           case "refused":

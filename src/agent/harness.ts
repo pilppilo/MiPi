@@ -127,7 +127,8 @@ export const COBOTS_SECTION_TEXT =
   "For a side task that can run in parallel or needs a narrower focus, start a cobot with create_cobot and give it " +
   "work with message_cobot; it works with this bot's access. Report what it found as your own result, without " +
   "describing the messages between bots. When the owner stops or corrects work you handed over, stop or redirect that " +
-  "work; saying so changes nothing there.";
+  "work; saying so changes nothing there. Never say a cobot did something its answer doesn't show, also when you asked " +
+  "for it.";
 
 /**
  * How a bot takes a message that arrives while it works, and talks while it works (MIPI-157, section 1b). An answer

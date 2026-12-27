@@ -1,8 +1,7 @@
 /**
  * The `plans` built-in (MIPI-174): `update_plan`, the plan each chat keeps (`plan.ts`), and what of it the owner sees
- * from outside the chat (core's `conversationSummary`). A document, a tool and two reminders
- * (`reminder.ts`), with no task, so nothing is left asleep
- * where it is changed or taken out.
+ * from outside the chat (core's `conversationSummary`). A document, a tool and two reminders (`reminder.ts`), with no
+ * task, so nothing is left asleep where it is changed or taken out.
  */
 import type { MipiExtension } from "../../../agent/extensions.ts";
 import { defineExtension, GenerationTask, hook, section } from "../../../agent/pi/durable.ts";

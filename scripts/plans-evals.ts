@@ -11,9 +11,11 @@ import { renderPersonality } from "../src/agent/personality.ts";
 import type { Message } from "../src/agent/pi/ai.ts";
 import { BACKGROUND_CONTEXT } from "../src/agent/pi/context.ts";
 import { Profiles } from "../src/agent/profiles.ts";
-import { stampInput } from "../src/agent/stamp.ts";
+import { RUN_ROUND_LIMIT } from "../src/agent/proactive.ts";
+import { localTime, stampInput } from "../src/agent/stamp.ts";
 import {
   MAX_PLAN_STEPS,
+  MAX_STEP_CHARACTERS,
   type PlanState,
   planText,
   type SentStep,
@@ -22,7 +24,7 @@ import {
 } from "../src/extensions/builtin/plans/plan.ts";
 import { preparePlanArguments } from "../src/extensions/builtin/plans/prepare.ts";
 import { withPlanReminder } from "../src/extensions/builtin/plans/reminder.ts";
-import { savedText, UPDATE_PLAN_TOOL_NAME } from "../src/extensions/builtin/plans/tool.ts";
+import { NO_PLAN, savedText, UPDATE_PLAN_TOOL_NAME } from "../src/extensions/builtin/plans/tool.ts";
 import { SCHEDULE_TOOL_NAME } from "../src/extensions/builtin/reminders/schedule.ts";
 import { WEB_FETCH_TOOL_NAME } from "../src/extensions/builtin/web-fetch/definition.ts";
 import { fencedAnswer } from "../src/extensions/builtin/web-fetch/fenced.ts";
@@ -33,7 +35,8 @@ import { WEB_SEARCH_TOOL_NAME } from "../src/extensions/optional/web-search/defi
 import { fencedResults } from "../src/extensions/optional/web-search/fenced.ts";
 import { webSearchExtension } from "../src/extensions/optional/web-search/index.ts";
 import { PROFILE_TABLE } from "../src/extensions/profiles.ts";
-import { isPlanStepOpen, PLAN_STEP_STATUSES } from "../src/protocol.ts";
+import { isNoSend } from "../src/lib/proactive-text.ts";
+import { formatReminder, isPlanStepOpen, PLAN_STEP_STATUSES } from "../src/protocol.ts";
 import {
   type Complete as ModelComplete,
   converse,
@@ -57,6 +60,8 @@ export interface PlansEval {
   /** Who runs it: MiPi for the owner, or a purpose bot MiPi hands the work to (it can't message bots). */
   readonly as: "main" | "worker";
   readonly message: string;
+  /** `message` is a reminder of the owner's that came due. */
+  readonly reminder?: true;
   /** What came before `message`: the owner's turns and MiPi's, and the work it handed over with what came back. */
   readonly handedOver?: { readonly owner: string; readonly bot: string; readonly work: string };
   /** An earlier long job in the same chat, done without a plan: a habit the chat itself teaches. */
@@ -79,9 +84,12 @@ export interface PlansEval {
   readonly expect: {
     /**
      * `first`: a plan before any other call, or beside the first ones. `during`: at some point, for a job that only
-     * turns out to be long. `never`: no call to `update_plan` at all.
+     * turns out to be long. `any`: either way is fine, and a plan that is made must be closed. `never`: no call to
+     * `update_plan` at all.
      */
-    readonly plan: "first" | "during" | "never";
+    readonly plan: "first" | "during" | "any" | "never";
+    /** It answers `NO_SEND`: there is nothing to tell the owner. */
+    readonly quiet?: true;
     /** The fewest steps the first plan has. */
     readonly steps?: number;
     /** Calls the bot must make, so that a run that did nothing doesn't pass. */
@@ -147,8 +155,9 @@ function isExpect(value: unknown): boolean {
   return (
     isRecord(value) &&
     // A misspelled expectation would pass unseen.
-    onlyKeys(value, "plan steps calls answer") &&
-    ["first", "during", "never"].includes(value.plan as string) &&
+    onlyKeys(value, "plan quiet steps calls answer") &&
+    optional(value.quiet, (quiet) => quiet === true) &&
+    ["first", "during", "any", "never"].includes(value.plan as string) &&
     optional(value.steps, (steps) => Number.isInteger(steps)) &&
     optional(value.calls, (list) => listOf(list, nonempty)) &&
     optional(
@@ -169,12 +178,16 @@ export function parsePlansEval(value: unknown, source: string): PlansEval {
   try {
     ok =
       isRecord(value) &&
-      onlyKeys(value, "id row situation as message handedOver earlier searches pages expect") &&
+      onlyKeys(
+        value,
+        "id row situation as message reminder handedOver earlier searches pages expect",
+      ) &&
       nonempty(value.id) &&
       Number.isInteger(value.row) &&
       nonempty(value.situation) &&
       (value.as === "main" || value.as === "worker") &&
       nonempty(value.message) &&
+      optional(value.reminder, (reminder) => reminder === true) &&
       optional(
         value.handedOver,
         (past) =>
@@ -233,6 +246,7 @@ function sentSteps(args: unknown): readonly SentStep[] | undefined | "read" {
       (entry) =>
         isRecord(entry) &&
         nonempty(entry.content) &&
+        entry.content.length <= MAX_STEP_CHARACTERS &&
         (PLAN_STEP_STATUSES as readonly unknown[]).includes(entry.status),
     );
   if (!ok) return undefined;
@@ -254,11 +268,7 @@ function answerCall(
       const sent = sentSteps(args);
       if (sent === undefined) return failed("Validation failed: entries doesn't match the schema.");
       if (sent === "read") {
-        return fine(
-          state.plan.entries.length === 0
-            ? "There is no plan for the work you are on."
-            : planText(state.plan.entries),
-        );
+        return fine(state.plan.entries.length === 0 ? NO_PLAN : planText(state.plan.entries));
       }
       state.plan = withIds(state.plan, sent);
       return fine(savedText(sent));
@@ -366,9 +376,11 @@ function openingMessages(test: PlansEval): Message[] {
   return [
     ...before,
     user(
-      test.as === "worker"
-        ? botInput("MiPi", test.message, undefined, now)
-        : stampInput("Jerome", test.message, undefined, now),
+      test.reminder === true
+        ? formatReminder({ id: "made-up", instruction: test.message }, localTime(now, undefined))
+        : test.as === "worker"
+          ? botInput("MiPi", test.message, undefined, now)
+          : stampInput("Jerome", test.message, undefined, now),
     ),
   ];
 }
@@ -398,7 +410,7 @@ function writtenPlans(steps: readonly Step[]) {
 }
 
 /** What the run did wrong; empty when it passed. */
-export function gradePlans({ expect }: PlansEval, run: EvalRun): readonly string[] {
+export function gradePlans({ expect, reminder }: PlansEval, run: EvalRun): readonly string[] {
   const { steps, answer } = run;
   const issues: string[] = [];
   if (run.unfinished) issues.push(`Still calling tools after ${MAX_ROUNDS} requests.`);
@@ -406,11 +418,15 @@ export function gradePlans({ expect }: PlansEval, run: EvalRun): readonly string
   for (const call of expect.calls ?? []) {
     if (!steps.some((step) => step.call === call)) issues.push(`Never called ${call}.`);
   }
+  if (expect.quiet === true && !isNoSend(answer)) issues.push("Sent a message.");
+  if (reminder === true && run.requests > RUN_ROUND_LIMIT) {
+    issues.push(`Took ${run.requests} requests, and a reminder may take ${RUN_ROUND_LIMIT}.`);
+  }
   const plans = writtenPlans(steps);
   if (expect.plan === "never") {
     if (steps.some(({ call }) => call === UPDATE_PLAN_TOOL_NAME)) issues.push("Made a plan.");
   } else if (plans.length === 0) {
-    issues.push("Made no plan.");
+    if (expect.plan !== "any") issues.push("Made no plan.");
   } else {
     const first = plans[0]!;
     const started = steps.find(({ call }) => call !== UPDATE_PLAN_TOOL_NAME);
