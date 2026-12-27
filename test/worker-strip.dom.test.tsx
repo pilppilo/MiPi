@@ -209,17 +209,22 @@ describe("a plan in the box (MIPI-174)", () => {
 
   it("says when an opened plan was last updated, with the day when it wasn't today", () => {
     const now = new Date(2026, 11, 27, 18, 0).getTime();
-    const today = new Date(2026, 11, 27, 14, 14).getTime();
-    const before = new Date(2026, 11, 26, 14, 14).getTime();
-    expect(clockTime(today, now)).toMatch(/^2:14\sPM$/);
-    expect(clockTime(before, now)).toMatch(/^Dec 26, 2:14\sPM$/);
+    const today = new Date(2026, 11, 27, 14, 14);
+    const before = new Date(2026, 11, 26, 14, 14);
+    // As this computer writes a time and a day, which isn't the same everywhere.
+    const time = today.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const day = before.toLocaleDateString([], { month: "short", day: "numeric" });
+    expect(clockTime(today.getTime(), now)).toBe(time);
+    expect(clockTime(before.getTime(), now)).toBe(`${day}, ${time}`);
+    // Years ago, so never today.
+    const updatedAt = new Date(2020, 0, 5, 14, 14).getTime();
     const { container } = show([
-      row(6, { kind: "thinking" }, { plan: { ...plan("pending"), updatedAt: before } }),
+      row(6, { kind: "thinking" }, { plan: { ...plan("pending"), updatedAt } }),
     ]);
     expect(container.textContent).not.toContain("Updated");
     click(toggle(container));
-    expect(container.querySelector(".plan-updated")?.textContent).toMatch(
-      /^Updated Dec 26, 2:14\sPM$/,
+    expect(container.querySelector(".plan-updated")?.textContent).toBe(
+      `Updated ${clockTime(updatedAt)}`,
     );
   });
 
