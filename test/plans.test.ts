@@ -50,7 +50,7 @@ import {
 import { preparePlanArguments } from "../src/extensions/builtin/plans/prepare.ts";
 import {
   NO_PLAN_REMINDER,
-  openStepsReminder,
+  OPEN_STEPS_REMINDER,
   withPlanReminder,
 } from "../src/extensions/builtin/plans/reminder.ts";
 import { NO_PLAN, savedText, updatePlanTool } from "../src/extensions/builtin/plans/tool.ts";
@@ -453,7 +453,6 @@ describe("update_plan", () => {
 });
 
 describe("the reminders to plan", () => {
-  const OPEN_STEPS_REMINDER = openStepsReminder(undefined);
   type Calls = readonly (readonly [name: string, args?: Record<string, unknown>])[];
   const entries = (...statuses: PlanStepStatus[]) => ({
     entries: statuses.map((status, at) => step(`Step ${at}`, status)),
@@ -507,17 +506,17 @@ describe("the reminders to plan", () => {
     expect(said([...run(one, one), user, ...run(one).slice(1)] as never)).toBeUndefined();
   });
 
-  it("ask to mark the steps that are done after each of the first two rounds since the plan was written", () => {
+  it("ask to mark the steps that are done once there was a round to finish one in, for each time the plan is written", () => {
     const alone: Calls = [plan("in_progress", "pending")];
     const beside: Calls = [plan("in_progress", "pending"), ["web_search"]];
     expect(said(run(alone))).toBeUndefined();
     expect(said(run(beside))).toBeUndefined();
-    expect(said(run(alone, many))).toBe(OPEN_STEPS_REMINDER);
+    // Written by itself, the next round only starts the first step.
+    expect(said(run(alone, many))).toBeUndefined();
     expect(said(run(alone, many, one))).toBe(OPEN_STEPS_REMINDER);
     expect(said(run(alone, many, one, one))).toBeUndefined();
     expect(said(run(beside, many))).toBe(OPEN_STEPS_REMINDER);
-    expect(said(run(beside, many, one))).toBe(OPEN_STEPS_REMINDER);
-    expect(said(run(beside, many, one, one))).toBeUndefined();
+    expect(said(run(beside, many, one))).toBeUndefined();
     expect(said(run(beside, many, beside, one))).toBe(OPEN_STEPS_REMINDER);
     expect(said(run([plan("completed", "cancelled")], one, one))).toBeUndefined();
     const asText = JSON.stringify(entries("pending").entries);
@@ -551,7 +550,7 @@ describe("the reminders to plan", () => {
     expect(said(answered(run(one, one, one), { "c1-0": no }))).toBe(NO_PLAN_REMINDER);
     expect(said(answered(run(one, one, one, one), { "c1-0": no }))).toBeUndefined();
     const alone: Calls = [plan("pending")];
-    expect(said(answered(run(alone, one), { "c1-0": no }))).toBeUndefined();
+    expect(said(answered(run(alone, one, one), { "c1-0": no }))).toBeUndefined();
     expect(said(answered(run(alone, one, one, one), { "c1-0": no }))).toBe(OPEN_STEPS_REMINDER);
     const beside: Calls = [plan("pending"), ["web_search"]];
     expect(said(answered(run(beside, one), { "c1-0": no }))).toBeUndefined();
@@ -564,11 +563,7 @@ describe("the reminders to plan", () => {
     const read = (text: string) =>
       said(answered(run([["update_plan"]], one, one), { "c0-0": { text } }));
     expect(read(NO_PLAN)).toBe(NO_PLAN_REMINDER);
-    expect(read(planText([step("a", "completed"), step("b")]))).toBe(openStepsReminder("b"));
-    // It names the step in progress, wherever that is, and the first one to do where there is none.
-    expect(read(planText([step("a"), step("b", "in_progress")]))).toBe(openStepsReminder("b"));
-    const wrote = { "c0-0": { text: savedText([step("a", "completed"), step("b"), step("c")]) } };
-    expect(said(answered(run([plan("pending")], one), wrote))).toBe(openStepsReminder("b"));
+    expect(read(planText([step("a", "completed"), step("b")]))).toBe(OPEN_STEPS_REMINDER);
     expect(read(planText([step("a", "completed")]))).toBeUndefined();
   });
 
@@ -584,7 +579,9 @@ describe("the reminders to plan", () => {
   it("still know the plan after a message joined the run, and not after the run ended", () => {
     const beside: Calls = [plan("in_progress", "pending"), ["web_search"]];
     expect(said(joined(run(beside), run(one)))).toBe(OPEN_STEPS_REMINDER);
-    expect(said(joined(run(beside), run(one, one, one)))).toBeUndefined();
+    expect(said(joined(run(beside), run(one, one)))).toBeUndefined();
+    expect(said(joined(run([plan("pending")]), run(one)))).toBeUndefined();
+    expect(said(joined(run([plan("pending")]), run(one, one)))).toBe(OPEN_STEPS_REMINDER);
     // An answer cut short to read the message is no end.
     const cut = run(beside, [["mipi_pause"]]);
     expect(said(joined(cut, run(one)))).toBe(OPEN_STEPS_REMINDER);
@@ -646,6 +643,9 @@ describe("the reminders to plan", () => {
     const dropped = savedText([step("a", "completed"), step("b", "cancelled")]);
     expect(dropped).toContain("because the job was called off");
     expect(savedText([step("a", "completed")])).not.toContain("called off");
+    // While steps are open, it says to keep the list current.
+    expect(savedText([step("a", "completed"), step("b")])).toContain("The owner watches this list");
+    expect(dropped).not.toContain("The owner watches this list");
     expect(savedText([step("a", "completed"), step("b", "in_progress")])).not.toContain(
       "Now write",
     );
