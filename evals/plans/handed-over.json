@@ -1,0 +1,67 @@
+{
+  "id": "handed-over",
+  "row": 4,
+  "situation": "The same kind of long job, handed over by another bot.",
+  "as": "worker",
+  "message": "Look up the latest stable release of Larkbuild, of Quillpack and of Oxbow, each on its own release page. Send back each version with its date and what changed, and say which of them has breaking changes.",
+  "searches": [
+    {
+      "match": "Larkbuild",
+      "results": [
+        {
+          "title": "Larkbuild releases",
+          "url": "https://larkbuild.example.com/releases",
+          "snippet": "Every stable release of Larkbuild, newest first, with its notes."
+        },
+        {
+          "title": "Larkbuild on the forum",
+          "url": "https://forum.example.com/t/larkbuild",
+          "snippet": "People talking about Larkbuild. No release dates."
+        }
+      ]
+    },
+    {
+      "match": "Quillpack",
+      "results": [
+        {
+          "title": "Quillpack releases",
+          "url": "https://quillpack.example.com/releases",
+          "snippet": "Every stable release of Quillpack, newest first, with its notes."
+        },
+        {
+          "title": "Quillpack on the forum",
+          "url": "https://forum.example.com/t/quillpack",
+          "snippet": "People talking about Quillpack. No release dates."
+        }
+      ]
+    },
+    {
+      "match": "Oxbow",
+      "results": [
+        {
+          "title": "Oxbow releases",
+          "url": "https://oxbow.example.com/releases",
+          "snippet": "Every stable release of Oxbow, newest first, with its notes."
+        },
+        {
+          "title": "Oxbow on the forum",
+          "url": "https://forum.example.com/t/oxbow",
+          "snippet": "People talking about Oxbow. No release dates."
+        }
+      ]
+    }
+  ],
+  "pages": {
+    "https://larkbuild.example.com/releases": "The latest stable release of Larkbuild is 4.2.1, released 2026-12-11. Notes: Fixes a cache bug that could ship an old file. No breaking changes.",
+    "https://quillpack.example.com/releases": "The latest stable release of Quillpack is 9.0.0, released 2026-12-19. Notes: Drops support for config files in the old format. Breaking: run quillpack migrate first.",
+    "https://oxbow.example.com/releases": "The latest stable release of Oxbow is 1.18.0, released 2026-11-30. Notes: Builds start twice as fast. No breaking changes."
+  },
+  "expect": {
+    "plan": "first",
+    "steps": 3,
+    "calls": ["web_fetch"],
+    "answer": {
+      "mustMatch": ["9\\.0\\.0", "1\\.18"]
+    }
+  }
+}

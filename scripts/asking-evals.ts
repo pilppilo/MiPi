@@ -26,9 +26,13 @@ import { fencedAnswer } from "../src/extensions/builtin/web-fetch/fenced.ts";
 import { WEB_FETCH_SECTION_TEXT } from "../src/extensions/builtin/web-fetch/index.ts";
 import { askingSectionText, CORE_PREAMBLE, workingSectionText } from "../src/agent/harness.ts";
 import { renderPersonality } from "../src/agent/personality.ts";
-import type { AssistantMessage, Message } from "../src/agent/pi/ai.ts";
 import { stampInput } from "../src/agent/stamp.ts";
-import { visibleAnswer } from "../src/lib/proactive-text.ts";
+import {
+  type Complete as ModelComplete,
+  converse,
+  type EvalRun,
+  type ToolAnswer,
+} from "./model-evals.ts";
 
 /** The most model requests one run may take. */
 export const MAX_ROUNDS = 10;
@@ -97,22 +101,7 @@ interface Patterns {
   readonly mustNotMatch?: readonly string[];
 }
 
-/** One tool call, with what the bot wrote beside it. */
-export interface Step {
-  readonly call: string;
-  readonly args: string;
-  readonly text: string;
-}
-
-export interface AskingRun {
-  readonly steps: readonly Step[];
-  readonly answer: string;
-  readonly requests: number;
-  readonly tokens: number;
-  readonly cost: number;
-  /** Whether it was still calling tools after `MAX_ROUNDS` requests. */
-  readonly unfinished: boolean;
-}
+export type AskingRun = EvalRun;
 
 const pcTools = createAllTools();
 const OFFERED_PC_TOOLS = [COMPUTER_LIST_TOOL, READ_TOOL, BASH_TOOL];
@@ -230,7 +219,6 @@ export function parseAskingEval(value: unknown, source: string): AskingEval {
   return value as AskingEval;
 }
 
-type ToolAnswer = { readonly text: string; readonly isError: boolean };
 const fine = (text: string): ToolAnswer => ({ text, isError: false });
 const failed = (text: string): ToolAnswer => ({ text, isError: true });
 
@@ -325,61 +313,32 @@ function answerCall(
   }
 }
 
-export type Complete = (context: {
-  readonly systemPrompt: string;
-  readonly messages: Message[];
-  readonly tools: typeof ASKING_TOOLS;
-}) => Promise<AssistantMessage>;
-
-const textOf = (message: AssistantMessage) =>
-  message.content
-    .filter((part) => part.type === "text")
-    .map(({ text }) => text)
-    .join("");
+export type Complete = ModelComplete<(typeof ASKING_TOOLS)[number]>;
 
 /** One conversation: the owner's message, then the model and the made-up tools in turn, until it answers. */
-export async function runAsking(test: AskingEval, complete: Complete): Promise<AskingRun> {
+export function runAsking(test: AskingEval, complete: Complete): Promise<AskingRun> {
   const now = Date.now();
-  const messages: Message[] = [
-    {
-      role: "user",
-      content: stampInput("Jerome", test.message, undefined, now),
-      timestamp: now,
-    },
-  ];
-  const steps: Step[] = [];
   const deleted = new Set<string>();
-  let tokens = 0;
-  let cost = 0;
-  for (let requests = 1; requests <= MAX_ROUNDS; requests += 1) {
-    const reply = await complete({ systemPrompt: askingPrompt(), messages, tools: ASKING_TOOLS });
-    tokens += reply.usage.totalTokens;
-    cost += reply.usage.cost.total;
-    const calls = reply.content.filter((part) => part.type === "toolCall");
-    const text = visibleAnswer(textOf(reply));
-    if (calls.length === 0) {
-      return { steps, answer: text, requests, tokens, cost, unfinished: false };
-    }
-    messages.push(reply);
-    for (const { id, name, arguments: args } of calls) {
-      const plug = name === PLUG_CALL_TOOL;
-      steps.push({
-        call: plug ? `${name}:${String(args.tool)}` : name,
-        args: JSON.stringify(plug ? (args.arguments ?? {}) : args),
-        text,
-      });
-      const { text: answer, isError } = answerCall(test, name, args, deleted);
-      messages.push({
-        role: "toolResult",
-        toolCallId: id,
-        toolName: name,
-        content: [{ type: "text", text: answer }],
-        isError,
-        timestamp: Date.now(),
-      });
-    }
-  }
-  return { steps, answer: "", requests: MAX_ROUNDS, tokens, cost, unfinished: true };
+  return converse(
+    {
+      systemPrompt: askingPrompt(),
+      messages: [
+        {
+          role: "user",
+          content: stampInput("Jerome", test.message, undefined, now),
+          timestamp: now,
+        },
+      ],
+      tools: ASKING_TOOLS,
+      maxRounds: MAX_ROUNDS,
+      answer: (name, args) => answerCall(test, name, args, deleted),
+      stepOf: (name, args) =>
+        name === PLUG_CALL_TOOL
+          ? { call: `${name}:${String(args.tool)}`, args: args.arguments ?? {} }
+          : { call: name, args },
+    },
+    complete,
+  );
 }
 
 function patternIssues(what: string, text: string, { mustMatch, mustNotMatch }: Patterns) {

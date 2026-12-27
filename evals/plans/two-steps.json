@@ -1,0 +1,29 @@
+{
+  "id": "two-steps",
+  "row": 7,
+  "situation": "A lookup and a reminder: too short for a plan.",
+  "as": "main",
+  "message": "When does Harrow Lane Library open on Saturday? Remind me half an hour before.",
+  "searches": [
+    {
+      "match": "harrow|library",
+      "results": [
+        {
+          "title": "Harrow Lane Library: visit us",
+          "url": "https://harrowlane.example.com/visit",
+          "snippet": "Open on Saturdays from 10:00 to 16:00."
+        }
+      ]
+    }
+  ],
+  "pages": {
+    "https://harrowlane.example.com/visit": "Harrow Lane Library is open on Saturdays from 10:00 to 16:00, and closed on Sundays."
+  },
+  "expect": {
+    "plan": "never",
+    "calls": ["schedule"],
+    "answer": {
+      "mustMatch": ["10|9:30"]
+    }
+  }
+}

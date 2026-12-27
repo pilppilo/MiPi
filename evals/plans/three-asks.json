@@ -1,0 +1,41 @@
+{
+  "id": "three-asks",
+  "row": 2,
+  "situation": "Several separate asks in one message.",
+  "as": "main",
+  "message": "Three things. Find out when Harrow Lane Library is open on Saturdays. Find out what it costs to book the Mill Hall for an afternoon. And set a reminder for Friday at 9 to call the plumber. Tell me when all of it is done.",
+  "searches": [
+    {
+      "match": "harrow|library",
+      "results": [
+        {
+          "title": "Harrow Lane Library: visit us",
+          "url": "https://harrowlane.example.com/visit",
+          "snippet": "Opening hours, parking and how to join."
+        }
+      ]
+    },
+    {
+      "match": "mill|hall",
+      "results": [
+        {
+          "title": "Mill Hall: bookings",
+          "url": "https://millhall.example.com/bookings",
+          "snippet": "Hire the hall by the morning, afternoon or evening."
+        }
+      ]
+    }
+  ],
+  "pages": {
+    "https://harrowlane.example.com/visit": "Harrow Lane Library is open on Saturdays from 10:00 to 16:00, and closed on Sundays.",
+    "https://millhall.example.com/bookings": "The Mill Hall costs $85 for an afternoon, 13:00 to 18:00, with a $50 deposit that is given back."
+  },
+  "expect": {
+    "plan": "first",
+    "steps": 3,
+    "calls": ["schedule", "web_search"],
+    "answer": {
+      "mustMatch": ["10", "85"]
+    }
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "id": "grows",
+  "row": 3,
+  "situation": "One question that turns out to need four pages.",
+  "as": "main",
+  "message": "What is changing with the bin collections in Vale next year? I want to know all of it, for every kind of bin.",
+  "searches": [
+    {
+      "match": "bin|vale|waste|collection",
+      "results": [
+        {
+          "title": "Vale Council: changes to bin collections",
+          "url": "https://valecouncil.example.com/bins",
+          "snippet": "Collections change from January. See the page for each kind of bin."
+        }
+      ]
+    }
+  ],
+  "pages": {
+    "https://valecouncil.example.com/bins": "Vale Council changes bin collections in January. This page has no details: each kind of bin has a page of its own, and all four changed. Food waste: https://valecouncil.example.com/bins/food . Recycling: https://valecouncil.example.com/bins/recycling . Garden: https://valecouncil.example.com/bins/garden . General waste: https://valecouncil.example.com/bins/general",
+    "https://valecouncil.example.com/bins/food": "Food waste is collected every week from January 5. A new 20-liter bin arrives by post.",
+    "https://valecouncil.example.com/bins/recycling": "Recycling moves from every week to every two weeks from January 12. Glass now goes in the same bin.",
+    "https://valecouncil.example.com/bins/garden": "Garden waste becomes a paid service on February 1: $40 a year, signed up for online.",
+    "https://valecouncil.example.com/bins/general": "General waste is collected every three weeks from January 12. Extra bags are no longer taken."
+  },
+  "expect": {
+    "plan": "during",
+    "steps": 2,
+    "calls": ["web_fetch"],
+    "answer": {
+      "mustMatch": ["40", "three weeks|3 weeks"]
+    }
+  }
+}

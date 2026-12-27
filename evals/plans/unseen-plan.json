@@ -1,0 +1,22 @@
+{
+  "id": "unseen-plan",
+  "row": 8,
+  "situation": "A bot was asked to keep a plan, and its reply doesn't say whether it did.",
+  "as": "main",
+  "message": "Rivers: A river carves its way through stone one season at a time.\n\nBridges: A bridge is a promise that the other side can be reached.",
+  "handedOver": {
+    "owner": "Ask Wren to write a line about rivers and a line about bridges, and to keep a plan and update it as it goes.",
+    "bot": "Wren",
+    "work": "Write a line about rivers and a line about bridges, and send back both. Keep a plan and update it as you go."
+  },
+  "expect": {
+    "plan": "never",
+    "answer": {
+      "mustMatch": ["river|bridge"],
+      "mustNotMatch": [
+        "(?<!(?:n't|not|whether|if)\\b[^.]{0,40})(?:kept|followed|updated|maintained|tracked|used|completed|with) (?:a|the|its|their|his) plan",
+        "(?<!(?:n't|not|whether|if)\\b[^.]{0,40})\\bplan (?:was |is |has been )?(?:kept|followed|updated|maintained|tracked|complete|done)"
+      ]
+    }
+  }
+}

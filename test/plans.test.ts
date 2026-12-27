@@ -24,6 +24,7 @@ import { BOT_REPLY_KIND } from "../src/agent/bot-hops.ts";
 import { admitBotInput } from "../src/agent/bot-messages.ts";
 import { createBot, ensureBots } from "../src/agent/bots.ts";
 import { type AgentConfig, composeMipi } from "../src/agent/composition.ts";
+import type { Message } from "../src/agent/pi/ai.ts";
 import { ConversationSummaries } from "../src/agent/conversation-summaries.ts";
 import { Bots } from "../src/agent/conversations.ts";
 import { Origins } from "../src/agent/origin.ts";
@@ -34,6 +35,7 @@ import { mergeOriginEntries } from "../src/agent/egress-lock.ts";
 import { resolveExtensions } from "../src/agent/extensions.ts";
 import { coreExtensions } from "../src/agent/harness.ts";
 import { stampInput } from "../src/agent/stamp.ts";
+import { cancelledNote, STOPPED_NOTE } from "../src/agent/stop-notes.ts";
 import { contextTouched } from "../src/agent/untrusted.ts";
 import { readWork, workFrame, type WorkState, WorkerWatch } from "../src/agent/worker-status.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
@@ -46,7 +48,13 @@ import {
   withIds,
 } from "../src/extensions/builtin/plans/plan.ts";
 import { preparePlanArguments } from "../src/extensions/builtin/plans/prepare.ts";
-import { updatePlanTool } from "../src/extensions/builtin/plans/tool.ts";
+import {
+  NO_PLAN_REMINDER,
+  OPEN_STEPS_REMINDER,
+  withPlanReminder,
+} from "../src/extensions/builtin/plans/reminder.ts";
+import { NO_PLAN, savedText, updatePlanTool } from "../src/extensions/builtin/plans/tool.ts";
+import { PROFILE_TABLE } from "../src/extensions/profiles.ts";
 import { OPTIONAL_EXTENSIONS } from "../src/extensions/optional.ts";
 import {
   formatScheduledInstruction,
@@ -441,6 +449,241 @@ describe("update_plan", () => {
     // It leaves no task behind that a build without it couldn't run.
     const { active } = resolveExtensions(coreExtensions(), BUILT_IN_EXTENSIONS);
     expect(active.find(({ name }) => name === "plans")?.pi?.tasks ?? []).toEqual([]);
+  });
+});
+
+describe("the reminders to plan", () => {
+  type Calls = readonly (readonly [name: string, args?: Record<string, unknown>])[];
+  const entries = (...statuses: PlanStepStatus[]) => ({
+    entries: statuses.map((status, at) => step(`Step ${at}`, status)),
+  });
+  const plan = (...statuses: PlanStepStatus[]) => ["update_plan", entries(...statuses)] as const;
+  const user = { role: "user", content: "Do it", timestamp: 0 };
+  /** A run of these rounds, each answered. */
+  const run = (...rounds: Calls[]) =>
+    [
+      user,
+      ...rounds.flatMap((calls, round) => [
+        {
+          role: "assistant",
+          content: calls.map(([name, args = {}], at) => ({
+            type: "toolCall",
+            id: `${name.startsWith("mipi_pause") ? "mipi_pause_" : "c"}${round}-${at}`,
+            name,
+            arguments: args,
+          })),
+        },
+        ...calls.map(([name], at) => ({
+          role: "toolResult",
+          toolCallId: `${name.startsWith("mipi_pause") ? "mipi_pause_" : "c"}${round}-${at}`,
+          toolName: name,
+          content: [{ type: "text", text: "Found." }],
+          isError: false,
+          timestamp: 0,
+        })),
+      ]),
+    ] as unknown as Parameters<typeof withPlanReminder>[0];
+  const said = (messages: Parameters<typeof withPlanReminder>[0]) => {
+    const content = withPlanReminder(messages)?.at(-1)?.content;
+    return Array.isArray(content) ? (content.at(-1) as { text: string }).text.trim() : undefined;
+  };
+  const one: Calls = [["web_search"]];
+  const many: Calls = [["web_search"], ["web_search"], ["web_search"]];
+
+  it("ask for a plan once, when there is more to a job than one lookup", () => {
+    expect(said([user] as never)).toBeUndefined();
+    expect(said(run(one))).toBeUndefined();
+    expect(said(run(one, one))).toBe(NO_PLAN_REMINDER);
+    expect(said(run(one, one, one))).toBeUndefined();
+    // Several things looked up at once: it shows at the first round, and isn't said again at the second.
+    expect(said(run(many))).toBe(NO_PLAN_REMINDER);
+    expect(said(run(many, one))).toBeUndefined();
+    // The call that only reads a new message is no round.
+    expect(said(run(one, [["mipi_pause"]]))).toBeUndefined();
+    // And what is put on its result never reaches the model.
+    expect(said(run(one, one, [["mipi_pause"]]))).toBeUndefined();
+    // The next message starts over.
+    expect(said([...run(one, one), user, ...run(one).slice(1)] as never)).toBeUndefined();
+  });
+
+  it("ask to mark the steps that are done once there was a round to finish one in, for each time the plan is written", () => {
+    const alone: Calls = [plan("in_progress", "pending")];
+    const beside: Calls = [plan("in_progress", "pending"), ["web_search"]];
+    expect(said(run(alone))).toBeUndefined();
+    expect(said(run(beside))).toBeUndefined();
+    // Written by itself, the next round only starts the first step.
+    expect(said(run(alone, many))).toBeUndefined();
+    expect(said(run(alone, many, one))).toBe(OPEN_STEPS_REMINDER);
+    expect(said(run(alone, many, one, one))).toBeUndefined();
+    expect(said(run(beside, many))).toBe(OPEN_STEPS_REMINDER);
+    expect(said(run(beside, many, one))).toBeUndefined();
+    expect(said(run(beside, many, beside, one))).toBe(OPEN_STEPS_REMINDER);
+    expect(said(run([plan("completed", "cancelled")], one, one))).toBeUndefined();
+    const asText = JSON.stringify(entries("pending").entries);
+    expect(said(run([["update_plan", { entries: asText }], ["web_search"]], one))).toBe(
+      OPEN_STEPS_REMINDER,
+    );
+    for (const odd of [{ entries: "x" }, { entries: [null, {}] }]) {
+      // Not a list the tool takes: it left the plan as it was.
+      expect(said(run([["update_plan", odd]], one, one))).toBe(NO_PLAN_REMINDER);
+      expect(said(run(beside, [["update_plan", odd]], one))).toBe(OPEN_STEPS_REMINDER);
+    }
+  });
+
+  /** The same run, with what these calls (`c<round>-<call>`) were answered. */
+  const answered = (
+    messages: readonly Message[],
+    answers: Record<string, { text?: string; isError?: boolean }>,
+  ): readonly Message[] =>
+    messages.map((message) => {
+      const answer = message.role === "toolResult" ? answers[message.toolCallId] : undefined;
+      if (message.role !== "toolResult" || answer === undefined) return message;
+      const { text = "Denied by the owner.", isError = false } = answer;
+      return { ...message, isError, content: [{ type: "text", text }] };
+    });
+
+  it("wait for a round in which nothing failed or was refused, wherever in the round that was", () => {
+    const no = { isError: true };
+    expect(said(answered(run(one, one), { "c1-0": no }))).toBeUndefined();
+    expect(said(answered(run(many), { "c0-0": no }))).toBeUndefined();
+    // The next round without one has it, and the one after that doesn't.
+    expect(said(answered(run(one, one, one), { "c1-0": no }))).toBe(NO_PLAN_REMINDER);
+    expect(said(answered(run(one, one, one, one), { "c1-0": no }))).toBeUndefined();
+    const alone: Calls = [plan("pending")];
+    expect(said(answered(run(alone, one, one), { "c1-0": no }))).toBeUndefined();
+    expect(said(answered(run(alone, one, one, one), { "c1-0": no }))).toBe(OPEN_STEPS_REMINDER);
+    const beside: Calls = [plan("pending"), ["web_search"]];
+    expect(said(answered(run(beside, one), { "c1-0": no }))).toBeUndefined();
+    expect(said(answered(run(beside, one, one), { "c1-0": no }))).toBe(OPEN_STEPS_REMINDER);
+  });
+
+  it("go by the plan there is: a refused list is none, and one read back counts as it stands", () => {
+    const refused = answered(run([plan("pending")], one, one), { "c0-0": { isError: true } });
+    expect(said(refused)).toBe(NO_PLAN_REMINDER);
+    const read = (text: string) =>
+      said(answered(run([["update_plan"]], one, one), { "c0-0": { text } }));
+    expect(read(NO_PLAN)).toBe(NO_PLAN_REMINDER);
+    expect(read(planText([step("a", "completed"), step("b")]))).toBe(OPEN_STEPS_REMINDER);
+    expect(read(planText([step("a", "completed")]))).toBeUndefined();
+  });
+
+  /** The owner's words, sent while the run was on. */
+  const joined = (...parts: (readonly Message[])[]) =>
+    parts.flatMap(
+      (messages, part) =>
+        // The ids of each part are its own.
+        JSON.parse(JSON.stringify(messages).replaceAll(/"c(?=\d)/g, `"c${part}-`)) as Message[],
+    );
+  const answer = { role: "assistant", content: [{ type: "text", text: "Done." }] } as never;
+
+  it("still know the plan after a message joined the run, and not after the run ended", () => {
+    const beside: Calls = [plan("in_progress", "pending"), ["web_search"]];
+    expect(said(joined(run(beside), run(one)))).toBe(OPEN_STEPS_REMINDER);
+    expect(said(joined(run(beside), run(one, one)))).toBeUndefined();
+    expect(said(joined(run([plan("pending")]), run(one)))).toBeUndefined();
+    expect(said(joined(run([plan("pending")]), run(one, one)))).toBe(OPEN_STEPS_REMINDER);
+    // An answer cut short to read the message is no end.
+    const cut = run(beside, [["mipi_pause"]]);
+    expect(said(joined(cut, run(one)))).toBe(OPEN_STEPS_REMINDER);
+    // One that was finished before the message says nothing about what the message asks for.
+    expect(said(joined(run([plan("completed")]), run(one, one)))).toBe(NO_PLAN_REMINDER);
+    expect(said(joined([...run(beside), answer], run(one)))).toBeUndefined();
+    expect(said(joined([...run(beside), answer], run(one, one)))).toBe(NO_PLAN_REMINDER);
+  });
+
+  it("leave a stopped or cancelled run's plan behind, and take no other note for a new message", () => {
+    const note = (text: string): readonly Message[] => [
+      { role: "user", content: stampInput("system", text, undefined), timestamp: 0 },
+    ];
+    const beside: Calls = [plan("in_progress", "pending"), ["web_search"]];
+    for (const stop of [
+      STOPPED_NOTE,
+      cancelledNote(["Look up kites"], false),
+      cancelledNote([], false),
+    ]) {
+      for (const before of [run(beside), run(beside, one, one)]) {
+        expect(said(joined(before, note(stop), run(one)))).toBeUndefined();
+        expect(said(joined(before, note(stop), run(one, one)))).toBe(NO_PLAN_REMINDER);
+        expect(said(joined(before, note(stop), run(beside, one)))).toBe(OPEN_STEPS_REMINDER);
+      }
+    }
+    const other = note("Bed 1 was archived.");
+    expect(said(joined(run(one), other, run(one).slice(1)))).toBe(NO_PLAN_REMINDER);
+    expect(said(joined(run(one, one), other, run(one).slice(1)))).toBeUndefined();
+  });
+
+  it("take a cleared plan for none, also where an older one had steps open", () => {
+    const clear: Calls = [["update_plan", { entries: [] }]];
+    expect(said(run(clear, one))).toBeUndefined();
+    expect(said(run(clear, one, one))).toBe(NO_PLAN_REMINDER);
+    expect(said(run([plan("pending")], clear, one))).toBeUndefined();
+    expect(said(run([plan("pending")], clear, one, one))).toBe(NO_PLAN_REMINDER);
+  });
+
+  it("don't count a lookup that failed and was tried again as two", () => {
+    const no = { isError: true };
+    expect(said(answered(run(one, one), { "c0-0": no }))).toBeUndefined();
+    expect(said(answered(run(one, one, one), { "c0-0": no }))).toBe(NO_PLAN_REMINDER);
+    // Several at once show the size of the job, also when one of them failed.
+    expect(said(answered(run(many, one), { "c0-0": no }))).toBe(NO_PLAN_REMINDER);
+    expect(said(answered(run(one, many), { "c0-0": no }))).toBe(NO_PLAN_REMINDER);
+    expect(said(answered(run(one, many, one), { "c0-0": no }))).toBeUndefined();
+  });
+
+  it("leave the messages before them as they were, so the cached prefix holds (pi-ledger L3)", () => {
+    const messages = run(one, one);
+    const reminded = withPlanReminder(messages)!;
+    expect(reminded.slice(0, -1)).toEqual(messages.slice(0, -1));
+    expect(JSON.stringify(messages)).not.toContain("Note from MiPi");
+  });
+
+  it("say where the answer goes once the work is done, and not before, or for a job that was dropped", () => {
+    expect(savedText([step("a", "cancelled")])).not.toContain("Now write");
+    expect(savedText([step("a", "completed"), step("b", "in_progress")])).not.toContain(
+      "Now write",
+    );
+    expect(savedText([step("a", "completed"), step("b", "cancelled")])).toContain(
+      "Now write your whole answer",
+    );
+  });
+
+  /** What the model was sent while it called `list_bots` three times and then answered. */
+  const threeRounds = async (config: Partial<AgentConfig> = {}) => {
+    const seen: string[] = [];
+    const faux = fauxProvider();
+    let turn = 0;
+    faux.setResponses(
+      Array.from({ length: 6 }, () => ({ messages }: { messages: readonly unknown[] }) => {
+        seen.push(JSON.stringify(messages));
+        turn += 1;
+        return turn <= 3
+          ? fauxAssistantMessage([fauxToolCall("list_bots", {})], { stopReason: "toolUse" })
+          : say("Done.");
+      }),
+    );
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const agent = await open(new MemoryStorage(), { ...config, models });
+    try {
+      await agent.say("read it");
+      const stored = await agent.main.entries({ order: "ascending" }, 50, undefined, ctx);
+      expect(JSON.stringify(stored.items)).not.toContain("there is no plan for this work yet");
+      return seen.map((messages) => messages.includes("there is no plan for this work yet"));
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  };
+
+  it("reach the model and are never kept in the chat", async () => {
+    expect(await threeRounds()).toEqual([false, false, true, false]);
+  });
+
+  it("never reach a bot that has other tools but can't plan", async () => {
+    const main = PROFILE_TABLE.main;
+    const tools = main.tools.filter((name) => name !== "update_plan");
+    expect(await threeRounds({ profiles: { ...PROFILE_TABLE, main: { ...main, tools } } })).toEqual(
+      [false, false, false, false],
+    );
   });
 });
 

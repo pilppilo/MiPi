@@ -7,7 +7,7 @@ import { activeAssignmentIds } from "../../../agent/bot-messages.ts";
 import { plainResetSince } from "../../../agent/conversation-summaries.ts";
 import type { ToolRegistration } from "../../../agent/pi/durable.ts";
 import { arr, obj, oneOf, opt, str } from "../../../agent/pi/schema.ts";
-import { PLAN_STEP_STATUSES } from "../../../protocol.ts";
+import { isPlanStepOpen, PLAN_STEP_STATUSES } from "../../../protocol.ts";
 import {
   isForCurrentWork,
   MAX_PLAN_STEPS,
@@ -24,12 +24,62 @@ export const UPDATE_PLAN_TOOL_NAME = "update_plan";
 
 const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
 
+/**
+ * When to plan, when not to, and how, with examples. The structure, the whole list on every call and the four statuses
+ * follow OpenCode's `todowrite` (MIT, see LICENSES/opencode.txt), in MiPi's own words and for its kind of work.
+ */
+export const UPDATE_PLAN_DESCRIPTION = `Keep the plan for the work you are on. The owner sees it as your progress.
+
+Call it first, before any other tool, when:
+- the work takes three or more steps, such as looking up several things and comparing them
+- you are asked for several things in one message, or given a list
+- another bot hands you work like that
+Call it on the way, before you go on, when a job turns out to have three or more steps left.
+When in doubt, make the plan.
+
+Don't call it for a chat, a question you can answer, or one or two quick actions, also when the second follows from the first.
+
+Examples:
+- "Compare these three hotels and tell me which to book": plan first, a step for each hotel and one to compare them.
+- "Find a dentist who is open on Mondays, check my notes for the last visit, and draft a message to book": plan first.
+- Another bot: "Check these three suppliers and send back their prices": plan first, the same as for the owner.
+- "What do I need for a visa?", and the first page sends you to a page for each document: plan then, before you open them.
+- "What time does the pharmacy close?": no plan.
+- "Look up tomorrow's weather and set a reminder for an umbrella": no plan.
+
+How:
+- Send the full list every time; it replaces the last one.
+- Keep one step in_progress. When a step is really done, mark it completed and start the next in the same call, beside your next tool call. Don't save the updates for the end.
+- Mark a step you drop cancelled, instead of removing it. Add steps you find on the way.
+- When a job is called off, mark its open steps cancelled before you answer: the owner still sees the plan until you do, whatever you say.
+- When the work is done, mark the last step completed, and write your answer after that call, in full. Never write it beside the call: only your last message reaches whoever asked.
+- Leave entries out to read the plan back when you no longer see it. Send an empty list to clear it.`;
+
+/** What reading the plan back answers when there is none. */
+export const NO_PLAN = "There is no plan for the work you are on.";
+
+/** What a saved list is answered with. Once every step is closed, it says where the answer goes. */
+export const savedText = (sent: readonly SentStep[]): string =>
+  sent.length === 0
+    ? "Plan cleared."
+    : `Plan saved: ${planText(sent)}${isDone(sent) ? ANSWER_NEXT : ""}`;
+
+/** Every step closed, and some of them done: a job dropped whole has nothing to report. */
+const isDone = (sent: readonly SentStep[]): boolean =>
+  !sent.some(isPlanStepOpen) && sent.some(({ status }) => status === "completed");
+
+/**
+ * Some models write the answer beside the call that closes the plan, and then end with a line that only points to it. An
+ * answer that leaves the chat (Telegram, another bot) is the run's last message alone, so what they found would be lost.
+ */
+const ANSWER_NEXT =
+  "\n\nNow write your whole answer, with everything you found, also what you already wrote beside a call: only your " +
+  "next message reaches whoever asked. If this is a check that found nothing to report, answer as you were told to for " +
+  "that instead.";
+
 export const updatePlanTool: ToolRegistration = {
   name: UPDATE_PLAN_TOOL_NAME,
-  // The whole list on every call and the four statuses are OpenCode's `todowrite` (MIT, see LICENSES/opencode.txt).
-  description:
-    "Write the plan for the work you are on: the owner sees it as your progress. Send the full list every time; it replaces the last one. " +
-    "Leave entries out to read the stored plan back without changing it; send an empty list to clear it.",
+  description: UPDATE_PLAN_DESCRIPTION,
   parameters: obj({
     entries: opt(
       arr(
@@ -66,9 +116,7 @@ export const updatePlanTool: ToolRegistration = {
           isForCurrentWork(plan, active) &&
           // What the chat read before a plain reset is behind it, and a step may repeat it.
           !(await plainResetSince(tx, id, plan.entry));
-        return text(
-          readable ? planText(plan.entries) : "There is no plan for the work you are on.",
-        );
+        return text(readable ? planText(plan.entries) : NO_PLAN);
       }
       const newest = Number((await tx.latestEntryId(id)) ?? 0);
       const next = withIds(plan, sent);
@@ -78,7 +126,7 @@ export const updatePlanTool: ToolRegistration = {
       plan.entry = newest;
       if (active.length === 0) delete plan.assignmentIds;
       else plan.assignmentIds = active;
-      return text(sent.length === 0 ? "Plan cleared." : `Plan saved: ${planText(sent)}`);
+      return text(savedText(sent));
     }, context);
   },
 };

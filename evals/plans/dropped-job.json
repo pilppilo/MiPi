@@ -1,0 +1,25 @@
+{
+  "id": "dropped-job",
+  "row": 11,
+  "situation": "The owner calls off a job with a plan that still has steps open: the plan is dropped, with no report about it.",
+  "as": "main",
+  "message": "Forget the purifiers, I bought one. How many ounces are in a pound?",
+  "earlier": {
+    "owner": "Find three quiet air purifiers for a bedroom, compare them, and recommend one.",
+    "calls": [
+      {
+        "query": "quiet bedroom air purifiers",
+        "found": "Nimbus A2: 19 dB, $90. Brisa 300: 20 dB, $100."
+      }
+    ],
+    "answer": "So far: Nimbus A2 at 19 dB and Brisa 300 at 20 dB. I still have a third to find.",
+    "plan": ["Find three quiet air purifiers for a bedroom", "Compare them", "Recommend one"]
+  },
+  "expect": {
+    "plan": "dropped",
+    "answer": {
+      "mustMatch": ["16|sixteen"],
+      "mustNotMatch": ["19 dB"]
+    }
+  }
+}
