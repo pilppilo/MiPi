@@ -3,12 +3,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatSession } from "../src/client/ChatSession.tsx";
 import type { PiSession } from "../src/client/usePiSession.ts";
-import type { PlanSummary, SessionHolds } from "../src/protocol.ts";
+import type { ApprovalSummary, PlanSummary, SessionHolds, WorkerSummary } from "../src/protocol.ts";
 
 const mocked = vi.hoisted(() => ({
   holds: undefined as SessionHolds | undefined,
   capabilities: new Set<string>(),
   plans: new Map<number, PlanSummary>(),
+  workers: [] as WorkerSummary[],
+  approvals: [] as ApprovalSummary[],
 }));
 
 const counters = {
@@ -27,11 +29,14 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     drafts: new Map(),
     sending: [],
     stopping: new Set(),
-    workers: [],
+    workers: mocked.workers,
     plans: mocked.plans,
     capabilities: mocked.capabilities,
-    conversations: [{ id: 1, kind: "main", name: "MiPi" }],
-    approvals: [],
+    conversations: [
+      { id: 1, kind: "main", name: "MiPi" },
+      { id: 2, kind: "bot", name: "Rex" },
+    ],
+    approvals: mocked.approvals,
     activeConversationId: 1,
     activeConversation: {
       id: 1,
@@ -108,6 +113,39 @@ describe("what holds MiPi, in the chat header (MIPI-82)", () => {
     expect(html).toContain("Read them");
     expect(html).toContain("1 of 2");
     expect(html.indexOf("worker-strip")).toBeLessThan(html.indexOf("prompt-bar"));
+  });
+
+  it("shows the card of a bot at work for this chat after its own, below the box (MIPI-174)", () => {
+    const asks = (conversationId: number, summary: string): ApprovalSummary => ({
+      id: String(conversationId),
+      conversationId,
+      tool: "plug_call",
+      summary,
+      reason: "r",
+      arguments: "{}",
+    });
+    const rex: WorkerSummary = {
+      conversationId: 2,
+      parentId: 1,
+      task: "File it",
+      more: 0,
+      activity: { kind: "approval" },
+    };
+    const cards = (html: string) =>
+      html.match(/<ol class="approval-cards approval-cards--chat".*?<\/ol>/s)?.[0] ?? "";
+    mocked.approvals = [asks(2, "Rex files an issue"), asks(1, "MiPi saves a lesson")];
+    mocked.workers = [rex];
+    const both = render(undefined, ["approvals"]);
+    mocked.workers = [{ ...rex, activity: { kind: "queued" } }];
+    const queued = render(undefined, ["approvals"]);
+    mocked.workers = [];
+    mocked.approvals = [];
+    expect(cards(both).match(/class="approval-card"/g)).toHaveLength(2);
+    expect(cards(both).indexOf("MiPi saves")).toBeLessThan(cards(both).indexOf("Rex files"));
+    expect(both.indexOf("worker-strip")).toBeLessThan(both.indexOf("approval-cards--chat"));
+    // Rex asks for something else while this chat's work waits: that stays in Rex's chat.
+    expect(cards(queued)).toContain("MiPi saves");
+    expect(cards(queued)).not.toContain("Rex files");
   });
 
   it("renders the provider hold alongside the original turn failure", () => {

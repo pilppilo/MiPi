@@ -1,8 +1,15 @@
 /** The strip of bots working for the open chat (MIPI-157 PR 4), and the one Stopping state it shares (MIPI-178). */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { activityText, WorkerStatusBar, workersOf } from "../src/client/WorkerStatusBar.tsx";
+import {
+  activityText,
+  workerApprovals,
+  WorkerStatusBar,
+  workersOf,
+} from "../src/client/WorkerStatusBar.tsx";
+import { clockTime } from "../src/client/clock-time.ts";
 import { stoppingConversations } from "../src/client/session/stopping.ts";
 import type {
+  ApprovalSummary,
   PlanStepStatus,
   PlanSummary,
   TaskGraph,
@@ -200,6 +207,31 @@ describe("a plan in the box (MIPI-174)", () => {
     expect(label(show(bots).container)).toBe("Bots working for this chat");
   });
 
+  it("says when an opened plan was last updated, with the day when it wasn't today", () => {
+    const now = new Date(2026, 11, 27, 18, 0).getTime();
+    const today = new Date(2026, 11, 27, 14, 14).getTime();
+    const before = new Date(2026, 11, 26, 14, 14).getTime();
+    expect(clockTime(today, now)).toMatch(/^2:14\sPM$/);
+    expect(clockTime(before, now)).toMatch(/^Dec 26, 2:14\sPM$/);
+    const { container } = show([
+      row(6, { kind: "thinking" }, { plan: { ...plan("pending"), updatedAt: before } }),
+    ]);
+    expect(container.textContent).not.toContain("Updated");
+    click(toggle(container));
+    expect(container.querySelector(".plan-updated")?.textContent).toMatch(
+      /^Updated Dec 26, 2:14\sPM$/,
+    );
+  });
+
+  it("opens its lists by itself on the Workbench's page, and they still close", () => {
+    const { container } = show([row(6, { kind: "thinking" }, { plan: plan("in_progress") })], {
+      onPage: true,
+    });
+    expect(steps(container)).toEqual(["Now: Step 1"]);
+    click(toggle(container));
+    expect(steps(container)).toEqual([]);
+  });
+
   it("starts the next plan of a bot closed", () => {
     const bar = (of?: PlanSummary) => (
       <WorkerStatusBar
@@ -244,6 +276,29 @@ describe("a plan in the box (MIPI-174)", () => {
     tall = 300;
     expect(opened(...before, "in_progress")).toBe(6 * 300);
     vi.restoreAllMocks();
+  });
+});
+
+describe("approvals of the bots at work for the open chat (MIPI-174)", () => {
+  const asks = (conversationId: number): ApprovalSummary => ({
+    id: String(conversationId),
+    conversationId,
+    tool: "plug_call",
+    summary: "Create an issue",
+    reason: "r",
+    arguments: "{}",
+  });
+  const shown = (workers: readonly WorkerSummary[], stopping: readonly number[] = []) =>
+    workerApprovals([asks(1), asks(6), asks(9)], workers, new Set(stopping)).map(({ id }) => id);
+
+  it("are those of a bot that waits in this chat's work, with or without a plan", () => {
+    expect(shown([row(6, { kind: "approval" })])).toEqual(["6"]);
+  });
+
+  it("are never those of a bot whose work for this chat only waits, or goes on, or is stopping", () => {
+    expect(shown([row(6, { kind: "queued" }), row(9, { kind: "thinking" })])).toEqual([]);
+    expect(shown([row(6, { kind: "stopping" })])).toEqual([]);
+    expect(shown([row(6, { kind: "approval" })], [6])).toEqual([]);
   });
 });
 

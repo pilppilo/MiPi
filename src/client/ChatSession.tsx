@@ -67,7 +67,7 @@ import { usePhoneViewport } from "./phone-viewport.ts";
 import { TOUCH_INPUT, useMedia } from "./useMedia.ts";
 import { usePiSession } from "./usePiSession.ts";
 import { Workbench } from "./Workbench.tsx";
-import { WorkerStatusBar, workersOf } from "./WorkerStatusBar.tsx";
+import { workerApprovals, WorkerStatusBar, workersOf } from "./WorkerStatusBar.tsx";
 import { WorkbenchBrowser } from "./WorkbenchBrowser.tsx";
 import { browserActivity, browserTakeoverRequests } from "./session/browser-activity.ts";
 
@@ -301,6 +301,12 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const approvalsElsewhere = approvals.filter(
     ({ conversationId }) => conversationId !== activeConversationId,
   );
+  const workers = workersOf(session.workers, activeConversationId);
+  // What this chat shows to answer: its own, then what the bots working for it ask (MIPI-174).
+  const chatApprovals = [
+    ...approvalsHere,
+    ...workerApprovals(approvals, workers, session.stopping),
+  ];
   const ownPlan =
     activeConversationId === undefined ? undefined : session.plans.get(activeConversationId);
   const activityCount = Object.keys(activityGraph?.tasks ?? {}).length;
@@ -553,7 +559,13 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     requestAnimationFrame(() => conversationHeadingRef.current?.focus({ preventScroll: true }));
   };
 
-  /** Workbench's Other bots: the bot opens, still in Workbench. */
+  /** Stops what a bot does for the open chat, in the box and in the Workbench alike. */
+  const onStopWorker =
+    isConnected && !readOnly && activeConversationId !== undefined
+      ? (id: number) => void session.stopWorker(activeConversationId, id)
+      : undefined;
+
+  /** Workbench's Other bots, and those working for this one: the bot opens, still in Workbench. */
   const openInWorkbench = (conversationId: number): void => {
     if (conversationId === session.activeConversationId) return;
     window.history.pushState(
@@ -934,6 +946,11 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                     ? { onStop: (conversationId: number) => void session.stopRun(conversationId) }
                     : {})}
                   stopping={session.stopping}
+                  plan={ownPlan}
+                  working={activeConversation?.live?.active === true}
+                  workers={workers}
+                  options={session.options}
+                  onStopWorker={onStopWorker}
                   {...(hasBrowser
                     ? {
                         browser: {
@@ -973,7 +990,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
               <WorkerStatusBar
                 // Its own plan opens closed in every chat.
                 key={activeConversationId}
-                workers={workersOf(session.workers, activeConversationId)}
+                workers={workers}
                 own={
                   ownPlan === undefined
                     ? undefined
@@ -990,21 +1007,17 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                 stopping={session.stopping}
                 options={session.options}
                 onOpen={openWorker}
-                {...(isConnected && !readOnly && activeConversationId !== undefined
-                  ? {
-                      onStop: (id: number) => void session.stopWorker(activeConversationId, id),
-                    }
-                  : {})}
+                onStop={onStopWorker}
               />
             ) : null}
 
-            {space === "chat" && approvalsHere.length > 0 ? (
+            {space === "chat" && chatApprovals.length > 0 ? (
               <ol
                 className="approval-cards approval-cards--chat"
                 aria-label="Waiting for your approval"
                 tabIndex={0}
               >
-                {approvalsHere.map((approval) => (
+                {chatApprovals.map((approval) => (
                   <li key={approval.id}>
                     <ApprovalCard
                       approval={approval}

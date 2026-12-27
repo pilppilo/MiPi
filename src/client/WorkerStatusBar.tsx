@@ -6,9 +6,12 @@
  *
  * A row with a plan (MIPI-174) names the step it is on, counts the steps, and opens to the whole list. The open chat's
  * own plan is a row above the bots'.
+ *
+ * The Workbench shows the same rows on its page, at their full height and with every list open.
  */
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
+  type ApprovalSummary,
   isPlanStepOpen,
   type Options,
   planProgress,
@@ -18,6 +21,7 @@ import {
   type WorkerActivity,
   type WorkerSummary,
 } from "../protocol.ts";
+import { clockTime } from "./clock-time.ts";
 import { toolDoing } from "./names.ts";
 import { Chevron } from "./settings-ui.tsx";
 
@@ -35,6 +39,8 @@ export interface WorkerStatusBarProps {
   readonly onOpen: (conversationId: number) => void;
   /** Without it (offline, or a read-only chat) there is no Stop. */
   readonly onStop?: ((conversationId: number) => void) | undefined;
+  /** On the Workbench's page rather than in the box above the message box. */
+  readonly onPage?: boolean | undefined;
 }
 
 /** The bots working for `parentId`, by bot. */
@@ -42,6 +48,26 @@ export const workersOf = (
   workers: readonly WorkerSummary[],
   parentId: number | undefined,
 ): readonly WorkerSummary[] => workers.filter((worker) => worker.parentId === parentId);
+
+/**
+ * The approvals the open chat's bots wait for in the work they do for it, to answer beside its own. Only while the row
+ * says so: a bot whose work for this chat only waits may ask for something else, which is none of this chat's.
+ */
+export function workerApprovals(
+  approvals: readonly ApprovalSummary[],
+  workers: readonly WorkerSummary[],
+  stopping: ReadonlySet<number>,
+): readonly ApprovalSummary[] {
+  const asking = new Set(
+    workers
+      .filter(
+        ({ conversationId, activity }) =>
+          activity.kind === "approval" && !stopping.has(conversationId),
+      )
+      .map(({ conversationId }) => conversationId),
+  );
+  return approvals.filter(({ conversationId }) => asking.has(conversationId));
+}
 
 /** What a bot is doing now, in words that follow its name. Only ever what the agent says it does. */
 export function activityText(activity: WorkerActivity, options?: Options): string {
@@ -131,19 +157,21 @@ function Row({
   now,
   below,
   plan,
+  onPage,
   children,
 }: {
   readonly kind: RowKind;
   readonly now: ReactNode;
   readonly below: readonly string[];
   readonly plan: PlanSummary | undefined;
+  readonly onPage: boolean;
   readonly children?: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(onPage);
   const steps = useId();
   const row = useRef<HTMLLIElement>(null);
-  // The next plan of this bot starts closed.
-  if (plan === undefined && open) setOpen(false);
+  // The next plan of this bot starts as the first did: closed in the box, open on the page.
+  if (plan === undefined && open !== onPage) setOpen(onPage);
   const current = plan === undefined ? undefined : planProgress(plan.entries).current?.id;
   const at = useRef<HTMLLIElement>(null);
   // The box is small: a list opens with the step it is on in the middle of what its own row, which stays on top, leaves
@@ -151,7 +179,7 @@ function Row({
   useEffect(() => {
     const item = row.current;
     const box = item?.closest<HTMLElement>(".worker-strip");
-    if (!open || item == null || box == null) return;
+    if (onPage || !open || item == null || box == null) return;
     const frame = box.getBoundingClientRect();
     if (at.current === null) {
       box.scrollTop += item.getBoundingClientRect().top - frame.top;
@@ -164,7 +192,7 @@ function Row({
       step.top + step.height / 2 - (frame.top + head + (frame.height - head) / 2),
       step.top - (frame.top + head),
     );
-  }, [open]);
+  }, [open, onPage]);
   const more = below.filter((part) => part !== "").join(" · ");
   const text = (
     <>
@@ -200,19 +228,22 @@ function Row({
         {children}
       </div>
       {plan === undefined || !open ? null : (
-        <ul className="plan-steps" id={steps}>
-          {plan.entries.map(({ id, content, status }) => (
-            <li
-              key={id}
-              ref={id === current ? at : undefined}
-              className={`plan-step plan-step--${status}`}
-            >
-              <StepMark status={status} />
-              <span className="visually-hidden">{STEP_SAID[status]}: </span>
-              <span>{content}</span>
-            </li>
-          ))}
-        </ul>
+        <div className="plan-list" id={steps}>
+          <ul className="plan-steps">
+            {plan.entries.map(({ id, content, status }) => (
+              <li
+                key={id}
+                ref={id === current ? at : undefined}
+                className={`plan-step plan-step--${status}`}
+              >
+                <StepMark status={status} />
+                <span className="visually-hidden">{STEP_SAID[status]}: </span>
+                <span>{content}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="plan-updated">Updated {clockTime(plan.updatedAt)}</p>
+        </div>
       )}
     </li>
   );
@@ -243,11 +274,12 @@ export function WorkerStatusBar({
   options,
   onOpen,
   onStop,
+  onPage = false,
 }: WorkerStatusBarProps) {
   if (workers.length === 0 && own === undefined) return null;
   return (
     <ul
-      className="worker-strip"
+      className={onPage ? "worker-strip worker-strip--page" : "worker-strip"}
       aria-label={
         own === undefined
           ? "Bots working for this chat"
@@ -263,6 +295,7 @@ export function WorkerStatusBar({
           now={planNow(own.plan)}
           below={[countText(own.plan)]}
           plan={own.plan}
+          onPage={onPage}
         />
       )}
       {workers.map(({ conversationId, task, more, activity, plan }) => {
@@ -286,6 +319,7 @@ export function WorkerStatusBar({
             }
             below={[countText(plan), task, more === 0 ? "" : `${more} more`]}
             plan={plan}
+            onPage={onPage}
           >
             <button
               type="button"

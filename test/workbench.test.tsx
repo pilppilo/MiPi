@@ -4,7 +4,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { canStop, durationText, Workbench } from "../src/client/Workbench.tsx";
 import { tasksOfBot } from "../src/client/session/bots-list.ts";
-import type { ConversationSummary, TaskGraph } from "../src/protocol.ts";
+import type {
+  ConversationSummary,
+  PlanSummary,
+  TaskGraph,
+  WorkerSummary,
+} from "../src/protocol.ts";
 
 const conversations: ConversationSummary[] = [
   { id: 4, kind: "main", name: "MiPi" },
@@ -97,7 +102,7 @@ describe("Workbench", () => {
     // A cobot's or a helper's run says which, and has no steps of the open conversation.
     expect(running.match(/for a cobot/g)).toHaveLength(1);
     expect(running.match(/for a helper/g)).toHaveLength(1);
-    expect(running.match(/aria-label="Steps"/g)).toHaveLength(1);
+    expect(running.match(/aria-label="Activity"/g)).toHaveLength(1);
     expect(running).not.toMatch(/search_history|web_fetch|pi\.generation/);
   });
 
@@ -126,6 +131,75 @@ describe("Workbench", () => {
       /<strong>Reader<\/strong><span>Working · new messages · needs approval<\/span>/,
     );
     expect(render(6)).not.toContain("Waiting on you");
+  });
+
+  describe("plans (MIPI-174)", () => {
+    const plan = (content: string): PlanSummary => ({
+      entries: [
+        { id: "s1", content: "Find the pages", status: "completed" },
+        { id: "s2", content, status: "in_progress" },
+      ],
+      updatedAt: 1,
+    });
+    const worker = (
+      conversationId: number,
+      parentId: number,
+      overrides: Partial<WorkerSummary> = {},
+    ): WorkerSummary => ({
+      conversationId,
+      parentId,
+      task: "Compare them",
+      more: 0,
+      activity: { kind: "thinking" },
+      ...overrides,
+    });
+    const section = (html: string, id: string) =>
+      html.match(new RegExp(`aria-labelledby="workbench-${id}">(.*?)</section>`))?.[1] ?? "";
+
+    it("shows the bot's own plan with its steps, also when nothing runs", () => {
+      const html = render(4, { tools: [], plan: plan("Read them") });
+      expect(section(html, "plan")).toContain("Find the pages");
+      expect(section(html, "plan")).toContain("1 of 2");
+      expect(section(html, "plan")).toContain("Updated ");
+      expect(section(html, "plan")).not.toContain("worker-mark--working");
+      expect(html).toContain("Nothing running. MiPi is asleep.");
+      expect(section(render(4), "plan")).toBe("");
+    });
+
+    it("shows a purpose bot working for MiPi, with its plan, Open and Stop", () => {
+      const html = render(4, {
+        tools: [],
+        workers: [worker(9, 4, { plan: plan("Read them") })],
+        onStopWorker: () => {},
+      });
+      const working = section(html, "workers");
+      expect(working).toContain("Working for MiPi");
+      expect(working).toContain("<strong>Reader</strong> · Read them");
+      expect(working).toContain("Find the pages");
+      expect(working).toContain('aria-label="Open Reader"');
+      expect(working).toContain('aria-label="Stop Reader"');
+      // Something runs for it, so it doesn't say that nothing does.
+      expect(html).not.toContain("Nothing running");
+      // Offline, or in an archived chat, there is no Stop.
+      expect(section(render(4, { workers: [worker(9, 4)] }), "workers")).not.toContain("Stop");
+    });
+
+    it("shows a cobot at work once, and keeps its reminder under Waiting", () => {
+      const html = render(6, { workers: [worker(7, 6)] });
+      expect(section(html, "workers")).toContain("<strong>Trips</strong> is thinking");
+      expect(section(html, "running")).not.toContain("for a cobot");
+      expect(section(html, "waiting")).toContain("for a cobot");
+    });
+
+    it("keeps what a cobot runs while this bot's work waits there", () => {
+      const html = render(6, { workers: [worker(7, 6, { activity: { kind: "queued" } })] });
+      expect(section(html, "workers")).toContain("<strong>Trips</strong> is waiting its turn");
+      expect(section(html, "running")).toContain("for a cobot");
+      // Only waiting: nothing is running for MiPi.
+      expect(
+        render(4, { workers: [worker(9, 4, { activity: { kind: "queued" } })], tools: [] }),
+      ).toContain("Nothing running");
+    });
   });
 
   it("shows a masked Vault form for a missing secret", () => {

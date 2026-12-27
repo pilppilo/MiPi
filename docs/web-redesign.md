@@ -283,9 +283,12 @@ Every row, pill and switch shows a visible `:focus-visible` ring (`2px --accent`
 
 - Same language. Captions as above ("Waiting on you", "Running now", "Waiting", "Other bots").
 - **Running cards:** `--group`, radius `14px`, padding `14px 16px`: a pulsing dot, the task name and duration, steps below it (done ✓, running, queued). **Stop** is a pill on the right (`--bg` on the group; `44px` on touch). It appears only with `run.control`. It sends `conversation.stop` for that card's conversation, so a side chat's card stops the side chat. The card then shows "Stopping…" in place of the pill until the run ends, also when Stop was pressed in the chat or in another tab (MIPI-178, `session/stopping.ts`). Waiting tasks have no Stop.
+- **Plan** and **Working for <bot>** (MIPI-174), above "Running now": the rows of the box above the message box (`WorkerStatusBar`, `onPage`) at their full height, with the lists open. The first is the open bot's own plan, also once nothing runs. The second is the bots working for it; its Stop is `worker.stop`, which ends only what the bot does for this one. A cobot at work there isn't in "Running now" too; one whose work only waits still is, since it may be running something else. "Waiting" always keeps everything. The tool calls under a running card are its activity, not its plan.
 - **Waiting:** one group of rows (icon, name, when it wakes). **Other bots:** two-column tiles, `--group`, radius `14px`.
 
 #### Approval card (chat and Workbench)
+
+A chat shows its own cards, then those of the bots working for it, while their row says "needs your yes" (`workerApprovals`, MIPI-174). They share one list below the box with the bots.
 
 A `--group` card, radius `16px`. Top: the waiting dot, "<Bot> wants to <action>" (`15px` `600`) and the expiry on the right. Then the content quoted (`16px`) and the reason (`13px` `--muted`). Under a divider: a "Details" row › (the arguments; the value names the tool and the chat), and a borderless note row ("Add a note for <Bot> (optional)"). Then **Deny** and **Approve** pills on the right (`32px`; on a phone, full-width halves at `44px`).
 
