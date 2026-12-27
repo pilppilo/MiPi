@@ -106,6 +106,18 @@ export interface LiveCompaction {
   readonly blocking: boolean;
 }
 
+/** Why the last run ended without an answer, or the last compaction without a summary. */
+export type ConversationFailure =
+  | {
+      readonly kind: "Run";
+      readonly taskId: number;
+      readonly message: string;
+      /** The owner ended it (a Stop): nothing went wrong. */
+      readonly stopped?: true;
+    }
+  /** The chat goes on without the summary: one a reply waited for fails its run too, and shows as that. */
+  | { readonly kind: "Compaction"; readonly taskId: number; readonly message: string };
+
 /** What the client renders of one conversation, derived from its view. */
 export interface ConversationSnapshot {
   readonly id: number;
@@ -123,14 +135,8 @@ export interface ConversationSnapshot {
   readonly typing: readonly string[];
   readonly agent?: Readonly<AgentState>;
   readonly usage?: Readonly<UsageState>;
-  /** Why the last run or compaction ended without a result, until a later one starts. */
-  readonly failure?: {
-    readonly taskId: number;
-    readonly kind: string;
-    readonly message: string;
-    /** The owner ended it (a Stop): nothing went wrong. */
-    readonly stopped?: true;
-  };
+  /** Until a later run or compaction starts, or a later reply lands. */
+  readonly failure?: ConversationFailure;
 }
 
 export interface SessionState {
@@ -336,7 +342,7 @@ export function conversationSnapshot(
 ): ConversationSnapshot {
   const live = (view.docs["pi.live"] ?? {}) as unknown as LiveState;
   const partial = live.generation?.message as AssistantMessage | undefined;
-  const failure = conversationFailure(live);
+  const failure = conversationFailure(live, view.items);
   const agent = view.docs["pi.agent"] as AgentState | undefined;
   const usage = view.docs["pi.usage"] as unknown as UsageState | undefined;
   return {
@@ -384,7 +390,10 @@ const RUN_FAILURE_REASONS: Record<RunFailure["reason"], string> = {
   turn_limit: "The run reached its tool round limit",
 };
 
-function conversationFailure(live: LiveState): ConversationSnapshot["failure"] {
+function conversationFailure(
+  live: LiveState,
+  items: readonly TranscriptItem[],
+): ConversationFailure | undefined {
   const run = live.runFailure;
   if (run !== undefined) {
     if (run.reason === "aborted" && run.detail === undefined) {
@@ -398,9 +407,35 @@ function conversationFailure(live: LiveState): ConversationSnapshot["failure"] {
     };
   }
   const compaction = live.compactionFailure;
-  return compaction === undefined
-    ? undefined
-    : { taskId: compaction.taskId, kind: "Compaction", message: compaction.error };
+  if (compaction === undefined || workedSince(compaction.taskId, live, items)) return undefined;
+  return {
+    taskId: compaction.taskId,
+    kind: "Compaction",
+    // Trimmed: the note looks at its last character to see whether it needs a period.
+    message: readableError(compaction.error.replace(/^Summarization failed: /, "")).trim(),
+  };
+}
+
+/**
+ * Whether the chat went on after task `taskId`: a later run or compaction is at work, or a later reply landed. Pi
+ * Durable keeps `compactionFailure` until a compaction succeeds, however many replies come first (MIPI-243). Task IDs
+ * ascend.
+ */
+function workedSince(taskId: number, live: LiveState, items: readonly TranscriptItem[]): boolean {
+  if (live.run !== undefined && live.run.taskId > taskId) return true;
+  if ((live.compactions ?? []).some((compaction) => compaction.taskId > taskId)) return true;
+  return items.some((item) => {
+    if (item.kind !== "entry" || isEmptyPause(item.entry)) return false;
+    const { byTaskId, model } = item.entry;
+    const message = model?.[0];
+    return (
+      byTaskId !== undefined &&
+      byTaskId > taskId &&
+      message?.role === "assistant" &&
+      message.stopReason !== "error" &&
+      message.stopReason !== "aborted"
+    );
+  });
 }
 
 function liveConversation(

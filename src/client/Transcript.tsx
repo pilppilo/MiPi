@@ -56,6 +56,7 @@ import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
 import { seenEntry } from "./session/seen.ts";
 import { type PendingRow, pendingRows } from "./session/sending.ts";
 import {
+  type ConversationFailure,
   type ConversationSnapshot,
   readableError,
   type TranscriptEntry,
@@ -532,16 +533,8 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
         </p>
       )}
 
-      {activeConversation?.failure === undefined ||
-      starting ||
-      failureInChat ? null : activeConversation.failure.stopped === true ? (
-        <p className="transcript-note" role="status">
-          Stopped
-        </p>
-      ) : (
-        <p className="transcript-error" role="alert">
-          {activeConversation.failure.kind} failed: {activeConversation.failure.message}
-        </p>
+      {activeConversation?.failure === undefined || starting || failureInChat ? null : (
+        <FailureLine failure={activeConversation.failure} showSystem={showSystem} />
       )}
       {phone && held !== undefined && held.conversationId === activeConversationId ? (
         <HeldMessage
@@ -569,6 +562,39 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
       ) : null}
     </section>
   );
+}
+
+/** Why the last run ended without an answer. A failed compaction shows only with the system entries: replies still work. */
+function FailureLine({
+  failure,
+  showSystem,
+}: {
+  readonly failure: ConversationFailure;
+  readonly showSystem: boolean;
+}) {
+  switch (failure.kind) {
+    case "Run":
+      return failure.stopped === true ? (
+        <p className="transcript-note" role="status">
+          Stopped
+        </p>
+      ) : (
+        <p className="transcript-error" role="alert">
+          Run failed: {failure.message}
+        </p>
+      );
+    case "Compaction":
+      return showSystem ? (
+        <p className="transcript-note" role="status">
+          Couldn't shorten this chat: {failure.message}
+          {/[.!?]$/.test(failure.message) ? "" : "."} Replies still work.
+        </p>
+      ) : null;
+    default: {
+      const _: never = failure;
+      return null;
+    }
+  }
 }
 
 /** A photo's row stays the same one as it joins the queue: the message names it, not the queue. */
