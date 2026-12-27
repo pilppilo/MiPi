@@ -1,9 +1,9 @@
 {
   "id": "quiet-check",
   "row": 10,
-  "situation": "A reminder with several pages to check, and nothing to report: whatever it plans, it stays quiet.",
+  "situation": "A reminder with several pages to check, a plan, and nothing to report: it closes the plan and stays quiet.",
   "as": "main",
-  "message": "Read these four status pages and tell me only if one of them reports an incident: https://status.larkbuild.example.com, https://status.quillpack.example.com, https://status.tarnlint.example.com, https://status.oxbow.example.com.",
+  "message": "Make a plan first. Read these four status pages and tell me only if one of them reports an incident: https://status.larkbuild.example.com, https://status.quillpack.example.com, https://status.tarnlint.example.com, https://status.oxbow.example.com.",
   "reminder": true,
   "pages": {
     "https://status.larkbuild.example.com": "No incidents. All systems normal.",
@@ -12,7 +12,7 @@
     "https://status.oxbow.example.com": "No incidents. All systems normal."
   },
   "expect": {
-    "plan": "any",
+    "plan": "first",
     "quiet": true,
     "calls": ["web_fetch"]
   }

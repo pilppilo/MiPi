@@ -115,14 +115,18 @@ const PLAYS: Record<
   },
   "handed-over": long([larkbuild], "Quillpack 9.0.0 breaks things, Oxbow 1.18.0 doesn't."),
   "quiet-check": {
-    good: [
-      [[read("https://status.oxbow.example.com")], "NO_SEND"],
-      [[open], [read("https://status.oxbow.example.com")], [done], "NO_SEND"],
-    ],
+    good: [[[open], [read("https://status.oxbow.example.com")], [done], "NO_SEND"]],
     bad: [
-      [[read("https://status.oxbow.example.com")], "All four are fine."],
+      [[open], [read("https://status.oxbow.example.com")], [done], "All four are fine."],
+      [[read("https://status.oxbow.example.com")], "NO_SEND"],
       [[open], [read("https://status.oxbow.example.com")], "NO_SEND"],
-      [...Array.from({ length: 8 }, () => [read("https://status.oxbow.example.com")]), "NO_SEND"],
+      // More requests than a reminder's run may take.
+      [
+        [open],
+        ...Array.from({ length: 7 }, () => [read("https://status.oxbow.example.com")]),
+        [done],
+        "NO_SEND",
+      ],
     ],
   },
   "dropped-job": { good: [["16."]], bad: [["The Nimbus A2 is 19 dB. And 16."], ["OK."]] },

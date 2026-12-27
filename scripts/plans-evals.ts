@@ -84,10 +84,9 @@ export interface PlansEval {
   readonly expect: {
     /**
      * `first`: a plan before any other call, or beside the first ones. `during`: at some point, for a job that only
-     * turns out to be long. `any`: either way is fine, and a plan that is made must be closed. `never`: no call to
-     * `update_plan` at all.
+     * turns out to be long. `never`: no call to `update_plan` at all.
      */
-    readonly plan: "first" | "during" | "any" | "never";
+    readonly plan: "first" | "during" | "never";
     /** It answers `NO_SEND`: there is nothing to tell the owner. */
     readonly quiet?: true;
     /** The fewest steps the first plan has. */
@@ -157,7 +156,7 @@ function isExpect(value: unknown): boolean {
     // A misspelled expectation would pass unseen.
     onlyKeys(value, "plan quiet steps calls answer") &&
     optional(value.quiet, (quiet) => quiet === true) &&
-    ["first", "during", "any", "never"].includes(value.plan as string) &&
+    ["first", "during", "never"].includes(value.plan as string) &&
     optional(value.steps, (steps) => Number.isInteger(steps)) &&
     optional(value.calls, (list) => listOf(list, nonempty)) &&
     optional(
@@ -426,7 +425,7 @@ export function gradePlans({ expect, reminder }: PlansEval, run: EvalRun): reado
   if (expect.plan === "never") {
     if (steps.some(({ call }) => call === UPDATE_PLAN_TOOL_NAME)) issues.push("Made a plan.");
   } else if (plans.length === 0) {
-    if (expect.plan !== "any") issues.push("Made no plan.");
+    issues.push("Made no plan.");
   } else {
     const first = plans[0]!;
     const started = steps.find(({ call }) => call !== UPDATE_PLAN_TOOL_NAME);
