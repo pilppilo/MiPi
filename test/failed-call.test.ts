@@ -83,7 +83,10 @@ describe("what failed, for the owner (MIPI-241)", () => {
     expect(plugOutput(`${result} The result was longer and was cut.`)).toBe(
       "Comment added.\n\nThe result was longer and was cut.",
     );
-    expect(plugOutput("Plug call failed: no answer")).toBe("Plug call failed: no answer");
+    expect(plugOutput("Plug call failed: the server took too long")).toBe(
+      "The server took too long",
+    );
+    expect(plugOutput("Comment added.")).toBe("Comment added.");
   });
 
   it("reads which service a call went to, and what it asked for", () => {

@@ -10,7 +10,8 @@ MIPI-241: reminders take less room in the web chat, and MiPi adds no line when t
 - **With no answer, the web chat shows a small card:** what was changed, what may not have gone through or what failed, with the reminder's name and time. Telegram keeps its message.
 - **A reminder's own message is one line** with a clock and the time. Click it, or press Enter on it, for the full instructions. One waiting in the queue looks the same.
 - **A failure says what failed and why**, on the web and on Telegram: A request to Plane failed. Plane said: "action 'create' requires: workitem_id". A service's words are quoted, cut short and never become a link. This replaces MIPI-240's "Something your reminder tried didn't work".
-- **The tool row names the service**, "Use Plane" instead of "Use a connected service". Open, each call says what it asked for ("workitem_comment: create") whether it worked and what the service answered, without the tags meant for the model. So MIPI-240's Details is gone.
+- **The tool row names the service**, "Use Plane" instead of "Use a connected service". Open, each call says what it asked for ("workitem_comment: create") whether it worked and what the service answered, without the tags meant for the model.
+- **Details is on the card and on the warning line**: one short row for each kind of change, "Plane · workitem: update ×3 · done". The tool row above has every call with its whole answer.
 
 **Pi Durable**
 

@@ -2298,13 +2298,62 @@ ul.diagnostics {
   padding-inline-start: 1.4375rem;
 }
 
+.reminder-details {
+  min-inline-size: 0;
+}
+
+.reminder-details > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.reminder-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.reminder-details-word {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.reminder-details > ul {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.5rem 0 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+/* In the card the line keeps its height on a phone too, and takes a touch from around it. */
+.reminder-card .reminder-details > summary {
+  position: relative;
+  min-block-size: 0;
+}
+
+.reminder-card .reminder-details > summary::after {
+  position: absolute;
+  inset: -0.625rem 0;
+  content: "";
+}
+
+/* In the card, which has an edge already: under its words. */
+.reminder-card .reminder-details > ul {
+  padding: 0 0 0 1.4375rem;
+  border: 0;
+}
+
 /* What it did belongs to it: closer than the next message is. */
 li:has(> .transcript-message--scheduled) + li {
   margin-block-start: -0.75rem;
 }
 
 /* Close under its answer, whose own actions keep a row between them. */
-li:has(> .transcript-message--assistant .message-actions) + li > .reminder-change {
+li:has(> .transcript-message--assistant .message-actions) + li > .reminder-details {
   margin-block-start: -1.125rem;
 }
 
@@ -2528,6 +2577,7 @@ li:has(> .transcript-message--assistant .message-actions) + li > .reminder-chang
   .tool-output > summary,
   .bot-context > summary,
   .reminder-line > summary,
+  .reminder-details > summary,
   .bot-profile-panel .bot-profile-tabs [role="tab"],
   .bot-profile-panel .detail-row .choice-trigger {
     min-block-size: var(--touch);

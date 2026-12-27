@@ -34,6 +34,7 @@ import { chatDoing } from "./chat-doing.ts";
 import { toolName } from "./names.ts";
 import {
   type ChangeEntryData,
+  changeDetails,
   changeTexts,
   reminderSubject,
   subjectNames,
@@ -865,7 +866,12 @@ export function TranscriptList({
             ? []
             : [
                 <li key={`changes-${changed.entryId}`}>
-                  <ChangeRow warning text={changeTexts(changed.data.changes).maybe!} />
+                  <details className="reminder-details">
+                    <summary>
+                      <ChangeRow warning text={changeTexts(changed.data.changes).maybe!} details />
+                    </summary>
+                    <ChangeDetails changes={changed.data.changes} />
+                  </details>
                 </li>,
               ]),
         ];
@@ -1065,19 +1071,44 @@ export function TranscriptList({
 const hasWarning = ({ changes }: ChangeEntryData): boolean =>
   changes.some(({ outcome }) => outcome === "uncertain");
 
+/** The word that opens the details, in the summary it ends. */
+const DetailsWord = () => <span className="reminder-details-word">Details</span>;
+
 /** One thing MiPi says of a reminder's changes, in its own words. */
 function ChangeRow({
   text,
   warning = false,
+  details = false,
 }: {
   readonly text: string;
   readonly warning?: boolean;
+  /** It is a summary, and opens the details. */
+  readonly details?: boolean;
 }) {
   return (
-    <p className={`reminder-change${warning ? " reminder-change--warning" : ""}`}>
+    <span className={`reminder-change${warning ? " reminder-change--warning" : ""}`}>
       {warning ? <WarningIcon /> : <CheckIcon />}
-      <span>{text}</span>
-    </p>
+      <span>
+        {text}
+        {details ? (
+          <>
+            {" "}
+            <DetailsWord />
+          </>
+        ) : null}
+      </span>
+    </span>
+  );
+}
+
+/** What was changed, a row for each kind: short, where the tool row above has each call's whole answer. */
+function ChangeDetails({ changes }: { readonly changes: ChangeEntryData["changes"] }) {
+  return (
+    <ul>
+      {changeDetails(changes).map((row) => (
+        <li key={row}>{row}</li>
+      ))}
+    </ul>
   );
 }
 
@@ -1095,6 +1126,12 @@ function ChangeCard({
   readonly timestamp: number | undefined;
 }) {
   const { made, maybe } = changeTexts(changes);
+  const name = (
+    <>
+      <span>{subjectNames(subject)}</span>
+      {timestamp === undefined ? null : <LineTime timestamp={timestamp} />}
+    </>
+  );
   return (
     <article className="reminder-card">
       {made === undefined ? null : <ChangeRow text={made} />}
@@ -1102,10 +1139,20 @@ function ChangeCard({
       {failed.map((text) => (
         <ChangeRow key={text} warning text={text} />
       ))}
-      <p className="reminder-card-name">
-        <span>{subjectNames(subject)}</span>
-        {timestamp === undefined ? null : <LineTime timestamp={timestamp} />}
-      </p>
+      {changes.length === 0 ? (
+        <span className="reminder-card-name">{name}</span>
+      ) : (
+        <details className="reminder-details">
+          <summary className="reminder-card-name">
+            {name}
+            <span className="reminder-time">
+              {" · "}
+              <DetailsWord />
+            </span>
+          </summary>
+          <ChangeDetails changes={changes} />
+        </details>
+      )}
     </article>
   );
 }

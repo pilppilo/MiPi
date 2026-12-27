@@ -2,8 +2,8 @@
  * What the owner reads of a reminder's changes (MIPI-236), in plain words (MIPI-240): "1 change made in Plane". Core
  * writes it in a message and the web chat under an answer, from the same tally and in the same words.
  *
- * It names the services and nothing else: the tools are in the chat's own tool rows. A service's or tool's name can be
- * someone else's text, so every name is made one plain line first.
+ * It names the services and nothing else. The tools are only in the web chat's Details (`changeDetails`) and tool rows. A
+ * service's or tool's name can be someone else's text, so every name is made one plain line first.
  */
 
 /** `uncertain`: it was sent, and nobody knows how it ended. */
@@ -166,6 +166,17 @@ export function changeTexts(changes: readonly ChangeTally[]): {
   };
 }
 
+/** One row for each kind of change, for whoever asks: "Plane · workitem: update ×3 · done". */
+export function changeDetails(changes: readonly ChangeTally[]): string[] {
+  return changes.map(({ service, tool, action, outcome, times }) =>
+    [
+      ...(service === UNNAMED ? [] : [service]),
+      `${tool}${action === undefined ? "" : `: ${action}`}${times === 1 ? "" : ` ×${times}`}`,
+      outcome === "changed" ? "done" : "may not have gone through",
+    ].join(" · "),
+  );
+}
+
 /** What a reminder is called in what is stored. */
 export const reminderSubject = (instruction: string): string =>
   `The reminder "${instruction.length > MAX_REMINDER_LABEL ? `${instruction.slice(0, MAX_REMINDER_LABEL - 1)}…` : instruction}"`;
@@ -194,13 +205,19 @@ export function failedText(subject: string, failures: readonly string[]): string
 
 /**
  * Whether a run's failed calls are all changes that the line already says may not have gone through, so that telling of
- * a failure too would say it twice. An uncertain change counts only where nothing changed with the same tool: there, a
- * later call may have put it right, and the failure is another one.
+ * a failure too would say it twice. An uncertain change doesn't count where a call that worked may have put it right
+ * (`fixes`: the same tool, and no other action): then the failure is another one.
  */
 export function toldAsUncertain(failures: number, changes: readonly ChangeTally[]): boolean {
   const { made, maybe } = split(changes);
   const open = maybe.filter(
-    ({ service, tool }) => !made.some((one) => one.service === service && one.tool === tool),
+    ({ service, tool, action }) =>
+      !made.some(
+        (one) =>
+          one.service === service &&
+          one.tool === tool &&
+          (one.action === action || one.action === undefined || action === undefined),
+      ),
   );
   return failures > 0 && failures <= timesOf(open);
 }

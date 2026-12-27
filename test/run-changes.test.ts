@@ -42,6 +42,7 @@ import {
   actionOf,
   changeLine,
   changeName,
+  changeDetails,
   changesAlone,
   changeTexts,
   failedText,
@@ -224,6 +225,22 @@ describe("the change line", () => {
     );
   });
 
+  it("lists each kind of change in the details", () => {
+    expect(
+      changeDetails([
+        { ...change, action: "update", outcome: "changed", times: 3 },
+        { service: "GitHub", tool: "issue_write", action: "create", outcome: "changed", times: 1 },
+        { ...change, action: "close", outcome: "uncertain", times: 1 },
+        { service: "unnamed", tool: "go", outcome: "changed", times: 1 },
+      ]),
+    ).toEqual([
+      "Plane · workitem: update ×3 · done",
+      "GitHub · issue_write: create · done",
+      "Plane · workitem: close · may not have gone through",
+      "go · done",
+    ]);
+  });
+
   it("takes the names out of a stored subject", () => {
     expect(subjectNames('The reminder "Say "hi""')).toBe('Say "hi"');
     expect(subjectNames('The reminder "A", The reminder "B"')).toBe("A, B");
@@ -248,6 +265,9 @@ describe("the change line", () => {
     expect(toldAsUncertain(1, [made])).toBe(false);
     // The uncertain one may have been put right by the other: the failure is of something else.
     expect(toldAsUncertain(1, [maybe, made])).toBe(false);
+    expect(toldAsUncertain(1, [maybe, { ...made, action: undefined }])).toBe(false);
+    // Another action or service can't have put it right.
+    expect(toldAsUncertain(1, [maybe, { ...made, action: "update" }])).toBe(true);
     expect(toldAsUncertain(1, [maybe, { ...made, service: "Mail" }])).toBe(true);
   });
 

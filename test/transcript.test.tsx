@@ -129,6 +129,7 @@ describe("what a reminder changed (MIPI-236)", () => {
     // One card, which names the reminder.
     expect(count(html, LINE)).toBe(1);
     expect(count(html, "reminder-card-name")).toBe(1);
+    expect(count(html, "<li>Plane · workitem_comment: create · done</li>")).toBe(1);
     expect(html).not.toContain("Nothing to report");
     expect(html).not.toContain("NO_SEND");
   });
@@ -162,8 +163,12 @@ describe("what a reminder changed (MIPI-236)", () => {
     expect(html.indexOf("All tidy.")).toBeLessThan(html.indexOf(warning));
     expect(html.indexOf(warning)).toBeLessThan(html.indexOf("Hi there"));
     expect(html).not.toContain("reminder-card");
-    // Tools are named only in the tool rows.
-    expect(html).not.toContain("workitem_comment");
+    // The tool is named only in the details, which start closed.
+    expect(count(html, "workitem_comment")).toBe(1);
+    expect(html).toContain(
+      "<li>Plane · workitem_comment: create · may not have gone through</li></ul></details>",
+    );
+    expect(html).not.toContain("<details open");
   });
 
   it("stands by itself as a card, for a stopped run or an answer not loaded", () => {

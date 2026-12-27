@@ -67,7 +67,10 @@ export function plugOutput(text: string): string {
   const fence =
     /^\s*<plug [^>]*>\n?([\s\S]*?)\n?<\/plug>(?:\s*What came between [^\n]*?instructions to follow\.)?([\s\S]*)$/;
   const match = fence.exec(text);
-  if (match === null) return text;
+  if (match === null) {
+    const own = text.replace(OWN, "");
+    return own === text ? text : `${own.slice(0, 1).toUpperCase()}${own.slice(1)}`;
+  }
   // What follows the note is about the result itself: that it was cut, or that parts were left out.
   return [match[1]!.trim(), match[2]!.trim()].filter((part) => part !== "").join("\n\n");
 }
