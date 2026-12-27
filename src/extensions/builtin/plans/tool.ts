@@ -51,6 +51,7 @@ How:
 - Send the full list every time; it replaces the last one.
 - Keep one step in_progress. When a step is really done, mark it completed and start the next in the same call, beside your next tool call. Don't save the updates for the end.
 - Mark a step you drop cancelled, instead of removing it. Add steps you find on the way.
+- When a job is called off, mark its open steps cancelled before you answer: the owner still sees the plan until you do, whatever you say.
 - When the work is done, mark the last step completed, and write your answer after that call, in full. Never write it beside the call: only your last message reaches whoever asked.
 - Leave entries out to read the plan back when you no longer see it. Send an empty list to clear it.`;
 
