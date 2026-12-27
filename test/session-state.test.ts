@@ -521,7 +521,7 @@ describe("session state", () => {
     expect(state.snapshots[1]?.entries).toMatchObject([
       {
         role: "event",
-        text: 'The reminder "Tidy":\nMay have changed: Plane (workitem)',
+        text: 'Your reminder "Tidy": a change in Plane may not have gone through. Check it there.',
         changes: data,
         canFork: false,
       },

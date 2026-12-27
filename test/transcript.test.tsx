@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { SHORT_CODE } from "../src/client/Markdown.tsx";
-import { quietAnswers, TranscriptList } from "../src/client/Transcript.tsx";
+import { silentChecks, TranscriptList } from "../src/client/Transcript.tsx";
 import type { TranscriptEntry, ToolProgress } from "../src/client/session/session-state.ts";
 
 const toolRequest: TranscriptEntry = {
@@ -21,6 +21,10 @@ const toolRequest: TranscriptEntry = {
     },
   ],
 };
+
+/** Answers shown muted, as "Nothing to report". */
+const quietAnswers = (entries: readonly TranscriptEntry[]): ReadonlySet<number> =>
+  new Set([...silentChecks(entries)].flatMap(([id, { failures }]) => (failures === 0 ? [id] : [])));
 
 const runningTool: ToolProgress = {
   callId: "call-1",
@@ -101,8 +105,9 @@ describe("what a reminder changed (MIPI-236)", () => {
     ],
     ...(answer === undefined ? {} : { answer }),
   });
-  const LINE = "Changed: Plane (workitem_comment: create)";
-  const STANDALONE = `The reminder "Tidy":\n${LINE}`;
+  const LINE = "1 change made in Plane";
+  const STANDALONE = 'Your reminder "Tidy" made 1 change in Plane.';
+  const DETAILS = "Plane · workitem_comment: create · done";
   const render = (entries: readonly TranscriptEntry[], hideSystem = true) =>
     renderToStaticMarkup(
       createElement(TranscriptList, { entries, tools: [], runActive: false, hideSystem }),
@@ -120,7 +125,9 @@ describe("what a reminder changed (MIPI-236)", () => {
       ],
       quiet,
     );
-    expect(count(html, LINE)).toBe(1);
+    // With no answer to go under, it names the reminder.
+    expect(count(html, STANDALONE)).toBe(1);
+    expect(html).not.toContain(LINE);
     expect(html).not.toContain("Nothing to report");
     expect(html).not.toContain("NO_SEND");
   });
@@ -136,6 +143,10 @@ describe("what a reminder changed (MIPI-236)", () => {
     expect(count(html, LINE)).toBe(1);
     expect(html.indexOf("All tidy.")).toBeLessThan(html.indexOf(LINE));
     expect(html.indexOf(LINE)).toBeLessThan(html.indexOf("Hi there"));
+    expect(html).not.toContain(STANDALONE);
+    // The tool is named only in the details, which start closed.
+    expect(count(html, "workitem_comment")).toBe(1);
+    expect(html).toMatch(new RegExp(`<details class="transcript-changes"><summary>.*${DETAILS}`));
   });
 
   it("stands by itself, naming the reminder, for a stopped run or an answer not loaded", () => {
@@ -146,6 +157,72 @@ describe("what a reminder changed (MIPI-236)", () => {
       ]);
       expect(count(html, STANDALONE)).toBe(1);
     }
+  });
+});
+
+describe("a reminder that says nothing of what failed (MIPI-240)", () => {
+  const FAILED = `Something your reminder "Tidy" tried didn't work.`;
+  const MAYBE = "a change in Plane may not have gone through. Check it there.";
+  const show = (
+    answer: string,
+    outcome?: "changed" | "uncertain",
+    role: "scheduled" | "user" = "scheduled",
+    hideSystem = true,
+  ) =>
+    renderToStaticMarkup(
+      createElement(TranscriptList, {
+        entries: [
+          entry(1, role, "Tidy"),
+          entry(2, "assistant", "", {
+            toolCalls: [{ callId: "c", name: "plug_call", args: { plug: "Plane" } }],
+          }),
+          entry(3, "tool", "no", { toolResult: { callId: "c", name: "plug_call", isError: true } }),
+          entry(4, "assistant", answer),
+          ...(outcome === undefined
+            ? []
+            : [
+                entry(5, "event", "", {
+                  changes: {
+                    subject: 'The reminder "Tidy"',
+                    answer: 4,
+                    changes: [{ service: "Plane", tool: "workitem", outcome, times: 1 }],
+                  },
+                }),
+              ]),
+        ],
+        tools: [],
+        runActive: false,
+        hideSystem,
+      }),
+    )
+      .replaceAll("&quot;", '"')
+      .replaceAll("&#x27;", "'");
+
+  it.each([true, false])("says it in place of the raw answer (quiet chat: %s)", (hideSystem) => {
+    for (const answer of ["NO_SEND", ""]) {
+      const html = show(answer, undefined, "scheduled", hideSystem);
+      expect(html).toContain(FAILED);
+      expect(html).not.toContain("NO_SEND");
+    }
+  });
+
+  it("says it above a change that was made", () => {
+    const html = show("NO_SEND", "changed");
+    expect(html.indexOf(FAILED)).toBeGreaterThan(-1);
+    expect(html.indexOf(FAILED)).toBeLessThan(html.indexOf("1 change made in Plane"));
+  });
+
+  it("says only that the change may not have gone through, when that is what failed", () => {
+    const html = show("NO_SEND", "uncertain");
+    expect(html).toContain(`Your reminder "Tidy": ${MAYBE}`);
+    expect(html).not.toContain(FAILED);
+    expect(html).not.toContain("NO_SEND");
+  });
+
+  it("leaves a real answer, and the owner's own turn, as they are", () => {
+    expect(show("I tried.")).not.toContain(FAILED);
+    expect(show("I tried.")).toContain("I tried.");
+    expect(show("NO_SEND", undefined, "user")).not.toContain(FAILED);
   });
 });
 

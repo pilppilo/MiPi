@@ -356,8 +356,8 @@ describe("answer settlement", () => {
         // Once for each worker's run, however many assignments it answered.
         "The bot's work stopped after 20 rounds.",
         "The bot's work stopped after 20 rounds.",
-        'The reminder "Stretch" stopped after 8 rounds.',
-        'The reminder "Water" stopped after 20 rounds.',
+        'Your reminder "Stretch" stopped after 8 rounds.',
+        'Your reminder "Water" stopped after 20 rounds.',
       ]);
     } finally {
       await harness.close(ctx);
