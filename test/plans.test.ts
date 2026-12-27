@@ -50,7 +50,7 @@ import {
 import { preparePlanArguments } from "../src/extensions/builtin/plans/prepare.ts";
 import {
   NO_PLAN_REMINDER,
-  OPEN_STEPS_REMINDER,
+  openStepsReminder,
   withPlanReminder,
 } from "../src/extensions/builtin/plans/reminder.ts";
 import { NO_PLAN, savedText, updatePlanTool } from "../src/extensions/builtin/plans/tool.ts";
@@ -453,6 +453,7 @@ describe("update_plan", () => {
 });
 
 describe("the reminders to plan", () => {
+  const OPEN_STEPS_REMINDER = openStepsReminder(undefined);
   type Calls = readonly (readonly [name: string, args?: Record<string, unknown>])[];
   const entries = (...statuses: PlanStepStatus[]) => ({
     entries: statuses.map((status, at) => step(`Step ${at}`, status)),
@@ -563,7 +564,11 @@ describe("the reminders to plan", () => {
     const read = (text: string) =>
       said(answered(run([["update_plan"]], one, one), { "c0-0": { text } }));
     expect(read(NO_PLAN)).toBe(NO_PLAN_REMINDER);
-    expect(read(planText([step("a", "completed"), step("b")]))).toBe(OPEN_STEPS_REMINDER);
+    expect(read(planText([step("a", "completed"), step("b")]))).toBe(openStepsReminder("b"));
+    // It names the step in progress, wherever that is, and the first one to do where there is none.
+    expect(read(planText([step("a"), step("b", "in_progress")]))).toBe(openStepsReminder("b"));
+    const wrote = { "c0-0": { text: savedText([step("a", "completed"), step("b"), step("c")]) } };
+    expect(said(answered(run([plan("pending")], one), wrote))).toBe(openStepsReminder("b"));
     expect(read(planText([step("a", "completed")]))).toBeUndefined();
   });
 

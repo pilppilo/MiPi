@@ -31,11 +31,12 @@ export const NO_PLAN_REMINDER =
   `pages still to open, call ${UPDATE_PLAN_TOOL_NAME} now, before or beside the next one. If not, just carry on. Either ` +
   "way, don't mention this note.]";
 
-export const OPEN_STEPS_REMINDER =
-  "[Note from MiPi, not from the tool: your plan still has open steps. If a step is done by now, also one " +
-  `further down the list, mark it completed with ${UPDATE_PLAN_TOOL_NAME} beside your next tool call, not later. When all ` +
-  "the work is done, close the plan before you write your answer. " +
-  "Don't mention this note.]";
+/** Names the step the owner sees: a model skips a note that only says that steps are open. */
+export const openStepsReminder = (current: string | undefined): string =>
+  `[Note from MiPi, not from the tool: the owner still sees ${current === undefined ? "open steps" : JSON.stringify(current)} ` +
+  `as what you are doing. If these results finish that step, or any other, call ${UPDATE_PLAN_TOOL_NAME} now, beside ` +
+  "your next tool calls, with each finished step completed. If they finish all the work, close the plan before you " +
+  "write your answer. Don't mention this note.]";
 
 /**
  * What a call to `update_plan` left: a list with steps open, one with every step closed, or no list, as after clearing
@@ -49,6 +50,13 @@ type ToolCall = Extract<
   { type: "toolCall" }
 >;
 
+const resultText = ({ content }: ToolResult): string =>
+  content.map((part) => (part.type === "text" ? part.text : "")).join("");
+
+/** The step in progress in a plan's text (`planText`), or else the first one to do. */
+const currentStep = (text: string): string | undefined =>
+  (/^\[~\] (.+)$/mu.exec(text) ?? /^\[ \] (.+)$/mu.exec(text))?.[1];
+
 /**
  * Read off the call where it wrote the list, and off the answer where it read the list back, as after a compaction. The
  * arguments are the model's, so they are read as anything.
@@ -59,7 +67,7 @@ function planLeft(call: ToolCall, result: ToolResult | undefined): PlanLeft {
     readonly entries?: unknown;
   };
   if (entries === undefined) {
-    const text = result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    const text = resultText(result);
     if (text.startsWith(NO_PLAN)) return "none";
     return /^\[[ ~]\] /mu.test(text) ? "open" : "closed";
   }
@@ -76,6 +84,8 @@ interface Round {
   /** How many calls of work it made: any but those about the plan. */
   readonly work: number;
   readonly plan: PlanLeft;
+  /** The step the plan is at, off what the tool answered: it lists the plan either way. */
+  readonly current: string | undefined;
   /** No call in it failed or was refused, as far as its result is marked as an error. */
   readonly clean: boolean;
   /** It came after the newest message from outside. */
@@ -114,10 +124,13 @@ function roundsOf(messages: readonly Message[]): readonly Round[] {
     );
     if (calls.length === 0) return [];
     const plans = calls.filter(({ name }) => name === UPDATE_PLAN_TOOL_NAME);
+    const written = plans.findLast((call) => planLeft(call, results.get(call.id)) !== undefined);
+    const answer = written === undefined ? undefined : results.get(written.id);
     return [
       {
         work: calls.length - plans.length,
-        plan: plans.map((call) => planLeft(call, results.get(call.id))).findLast(Boolean),
+        plan: written === undefined ? undefined : planLeft(written, answer),
+        current: answer === undefined ? undefined : currentStep(resultText(answer)),
         clean: calls.every(({ id }) => results.get(id)?.isError !== true),
         newest: at > joined,
       },
@@ -136,7 +149,7 @@ function reminderFor(messages: readonly Message[]): string | undefined {
     // Rounds in which nothing failed: a call tried once more is no second step.
     const since = rounds.slice(at + 1).filter((round) => didWork(round) && round.clean);
     const nudged = since.length <= NUDGES && since.length > 0 && since.at(-1) === rounds.at(-1);
-    return nudged ? OPEN_STEPS_REMINDER : undefined;
+    return nudged ? openStepsReminder(written.current) : undefined;
   }
   // Finished for what was asked last. One finished before that says nothing about the new message.
   if (written?.plan === "closed" && written.newest) return undefined;

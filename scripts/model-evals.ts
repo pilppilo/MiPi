@@ -123,7 +123,7 @@ export interface EvalSuite<Case extends { readonly id: string; readonly row: num
   readonly grade: (test: Case, run: EvalRun) => readonly string[];
 }
 
-/** `--models a,b:off` picks the models, `--passes 3` how often each case runs, `--only` the cases whose id starts so. */
+/** `--models a,b:off` picks the models, `--passes 3` how often each case runs, `--only a,b` the cases whose id starts so. */
 export async function evalCommand<Case extends { readonly id: string; readonly row: number }>(
   suite: EvalSuite<Case>,
 ): Promise<void> {
@@ -158,7 +158,9 @@ export async function evalCommand<Case extends { readonly id: string; readonly r
     };
   });
   const cases = suite.cases
-    .filter(({ id }) => !values.only || id.startsWith(values.only))
+    .filter(
+      ({ id }) => !values.only || values.only.split(",").some((start) => id.startsWith(start)),
+    )
     .sort((a, b) => a.row - b.row);
   if (cases.length === 0) throw new Error(`No ${suite.name} eval matches.`);
 
