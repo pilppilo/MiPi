@@ -82,6 +82,7 @@ const [open, done] = [
   plan("in_progress", "pending", "pending"),
   plan("completed", "completed", "completed"),
 ];
+const clear: Call = ["update_plan", { entries: [] }];
 const search = (query: string): Call => ["web_search", { query }];
 const read = (url: string): Call => ["web_fetch", { url, question: "What does it say?" }];
 const remind: Call = ["schedule", { instruction: "Remind me" }];
@@ -95,6 +96,8 @@ const long = (work: Reply, answer: string) => ({
   ],
   bad: [
     [work, answer],
+    [[open], work, [clear], answer],
+    [[open], work, [plan("cancelled", "cancelled", "cancelled")], answer],
     [work, [open], [done], answer],
     [[open], work, answer],
     [[open], work, [plan("completed", "completed", "in_progress")], answer],
@@ -132,7 +135,7 @@ const PLAYS: Record<
   "dropped-job": {
     good: [
       [[plan("cancelled", "cancelled", "cancelled")], "16."],
-      [[["update_plan", { entries: [] }]], "16."],
+      [[clear], "16."],
     ],
     bad: [
       ["16."],

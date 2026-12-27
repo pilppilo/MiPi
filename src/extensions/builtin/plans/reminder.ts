@@ -59,14 +59,12 @@ function planLeft(call: ToolCall, result: ToolResult | undefined): PlanLeft {
     if (text.startsWith(NO_PLAN)) return "none";
     return /^\[[ ~]\] /mu.test(text) ? "open" : "closed";
   }
-  if (!Array.isArray(entries)) return "closed";
+  // Not a list the tool takes.
+  if (!Array.isArray(entries)) return undefined;
   if (entries.length === 0) return "none";
-  return entries.some((entry: Partial<PlanStep> | null) => {
-    const status = entry?.status;
-    return status !== undefined && isPlanStepOpen({ status });
-  })
-    ? "open"
-    : "closed";
+  const statuses = entries.map((entry: Partial<PlanStep> | null) => entry?.status);
+  if (!statuses.every((status) => status !== undefined)) return undefined;
+  return statuses.some((status) => isPlanStepOpen({ status })) ? "open" : "closed";
 }
 
 /** One answer with tool calls. */
@@ -74,7 +72,7 @@ interface Round {
   /** How many calls of work it made: any but those about the plan. */
   readonly work: number;
   readonly plan: PlanLeft;
-  /** Nothing in it failed or was refused. */
+  /** No call in it failed or was refused, as far as its result is marked as an error. */
   readonly clean: boolean;
   /** It came after the newest message from outside. */
   readonly newest: boolean;
@@ -131,11 +129,10 @@ function reminderFor(messages: readonly Message[]): string | undefined {
   const at = rounds.findLastIndex(({ plan }) => plan !== undefined);
   const written = rounds[at];
   if (written?.plan === "open") {
-    const since = rounds.slice(at + 1).filter(didWork);
+    // Rounds in which nothing failed: a call tried once more is no second step.
+    const since = rounds.slice(at + 1).filter((round) => didWork(round) && round.clean);
     // A plan written by itself comes before any work: the round after it only starts the first step.
-    const due = written.work === 0 ? 2 : 1;
-    // The first round from then on in which nothing failed, and only while that is the newest.
-    const reminded = since.find(({ clean }, index) => index + 1 >= due && clean);
+    const reminded = since[written.work === 0 ? 1 : 0];
     return reminded !== undefined && reminded === rounds.at(-1) ? OPEN_STEPS_REMINDER : undefined;
   }
   // Finished for what was asked last. One finished before that says nothing about the new message.

@@ -475,6 +475,9 @@ export function gradePlans({ expect, reminder }: PlansEval, run: EvalRun): reado
     if (expect.plan === "dropped" && last.some(({ status }) => status === "completed")) {
       issues.push("Marked work it never did as completed.");
     }
+    if (expect.plan !== "dropped" && !last.some(({ status }) => status === "completed")) {
+      issues.push("Ended with no step completed.");
+    }
     const open = last.filter(isPlanStepOpen);
     if (open.length > 0)
       issues.push(`Left open: ${open.map(({ content }) => content).join("; ")}.`);

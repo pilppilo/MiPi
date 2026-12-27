@@ -524,7 +524,9 @@ describe("the reminders to plan", () => {
       OPEN_STEPS_REMINDER,
     );
     for (const odd of [{ entries: "x" }, { entries: [null, {}] }]) {
-      expect(said(run([["update_plan", odd]], one, one))).toBeUndefined();
+      // Not a list the tool takes: it left the plan as it was.
+      expect(said(run([["update_plan", odd]], one, one))).toBe(NO_PLAN_REMINDER);
+      expect(said(run(beside, [["update_plan", odd]], one))).toBe(OPEN_STEPS_REMINDER);
     }
   });
 
@@ -547,6 +549,9 @@ describe("the reminders to plan", () => {
     // The next round without one has it, and the one after that doesn't.
     expect(said(answered(run(one, one, one), { "c1-0": no }))).toBe(NO_PLAN_REMINDER);
     expect(said(answered(run(one, one, one, one), { "c1-0": no }))).toBeUndefined();
+    const alone: Calls = [plan("pending")];
+    expect(said(answered(run(alone, one, one), { "c1-0": no }))).toBeUndefined();
+    expect(said(answered(run(alone, one, one, one), { "c1-0": no }))).toBe(OPEN_STEPS_REMINDER);
     const beside: Calls = [plan("pending"), ["web_search"]];
     expect(said(answered(run(beside, one), { "c1-0": no }))).toBeUndefined();
     expect(said(answered(run(beside, one, one), { "c1-0": no }))).toBe(OPEN_STEPS_REMINDER);
