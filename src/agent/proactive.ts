@@ -1113,6 +1113,9 @@ export async function reconcileAnswers(
     for (const item of group) {
       if (item.source !== "proactive") continue;
       const { input } = item;
+      // Only for a reminder that was in the run when it changed something: one that joined later changed nothing. The
+      // owner's own message, above, has the line whenever it shares the answer.
+      const own = !isBot(input) && changed?.inputs.has(input.submissionId) ? changed : undefined;
       if (await superseded(input)) {
         recordOutcome(input, "stopped", "superseded");
         continue;
@@ -1122,21 +1125,20 @@ export async function reconcileAnswers(
         recordOutcome(input, "stopped", stop);
         // Only reminder-only runs are stopped; the run ended on a tool call, with no answer of its own (and no
         // `onYield`, so no run record). The notice is the whole message.
-        await stopNotice(input, stop, group, told, changed);
-        await alertStopped(input, stop, changed);
+        await stopNotice(input, stop, group, told, own);
+        await alertStopped(input, stop, own);
         continue;
       }
       const errors = reminderOnly || isBot(input) ? errorsOf(input.submissionId) : [];
       let outcome: ProactiveRun["outcome"] = "sent";
       if (errors.length > 0) outcome = "failed";
-      else if (reminderOnly && isNoSend(text) && (changed === undefined || isBot(input)))
-        outcome = "quiet";
+      else if (reminderOnly && isNoSend(text) && own === undefined) outcome = "quiet";
       recordOutcome(input, outcome, errors.length > 0 ? "tool-error" : undefined);
       const destination = pushable(input.destination);
       if (destination === undefined) {
         // Its answer is in a web transcript: with nobody looking, an alert says there is something to read.
         // Whatever it answered, a failed tool or a change is something to read (MIPI-236).
-        if (!isBot(input) && (!quiet || errors.length > 0 || changed !== undefined)) {
+        if (!isBot(input) && (!quiet || errors.length > 0 || own !== undefined)) {
           await alertWeb(input, `answer:${answer}`);
         }
         continue;
@@ -1179,7 +1181,7 @@ export async function reconcileAnswers(
         answered.add(identity);
         await send(destination, {
           id,
-          text: withLine(changed, destination, quiet ? MIXED_FALLBACK : text),
+          text: withLine(own, destination, quiet ? MIXED_FALLBACK : text),
         });
         continue;
       }
@@ -1189,7 +1191,7 @@ export async function reconcileAnswers(
         const notice = `${subject} hit a failed tool (${tools}): ${errors[0]!.reason}`;
         await send(destination, {
           id: `tool-error:${input.submissionId}`,
-          text: withLine(changed, destination, quiet ? notice : `${notice}\n\n${text}`),
+          text: withLine(own, destination, quiet ? notice : `${notice}\n\n${text}`),
         });
         continue;
       }
@@ -1200,13 +1202,13 @@ export async function reconcileAnswers(
           id: `empty:${input.submissionId}`,
           text: isBot(input)
             ? "The bot follow-up produced no answer."
-            : withLine(changed, destination, `${subjectOf(input)} ran but produced no answer.`),
+            : withLine(own, destination, `${subjectOf(input)} ran but produced no answer.`),
         });
         continue;
       }
       await send(destination, {
         id,
-        text: isBot(input) ? text : withLine(changed, destination, text),
+        text: withLine(own, destination, text),
         // A reminder's answer joins the recent sends its next occurrences read; a labelled wake isn't a reminder's.
         ...(isBot(input) || typeof input.label === "string"
           ? {}

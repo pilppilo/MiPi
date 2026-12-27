@@ -26,7 +26,7 @@ const MAX_ACTION = 40;
 /**
  * A name as the line shows it: letters, digits and plain joining marks, on one line. Nothing in it becomes a link, since
  * a chat app makes one of a bare address by itself: a scheme's slashes go, a leading slash (a bot command) goes, and a
- * dot inside a word, as in a host name, shows as a middle dot.
+ * dot inside a word, as in a host name, shows as a middle dot. A name with nothing left (one of emoji) is "unnamed".
  */
 export function changeName(text: string): string {
   const plain = text
@@ -36,6 +36,7 @@ export function changeName(text: string): string {
     .replace(/(?<=\S)\.(?=\S)/g, "·")
     .replace(/\s+/g, " ")
     .trim();
+  if (plain === "") return "unnamed";
   const characters = [...plain];
   return characters.length > MAX_NAME ? `${characters.slice(0, MAX_NAME - 1).join("")}…` : plain;
 }

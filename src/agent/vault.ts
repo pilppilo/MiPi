@@ -3551,6 +3551,8 @@ export class Vault implements AgentVault, EphemeralRows {
           const out = signedOut(response, url, session.login, method);
           if (out === "redirect" || (out === "status" && session.statusMeansSignedOut)) {
             await response.body?.cancel().catch(() => undefined);
+            // A 401 ran nothing. A redirect to the login page may come after the work was done.
+            if (out === "status") await watch?.turnedAway();
             return { kind: "signed-out" };
           }
         }

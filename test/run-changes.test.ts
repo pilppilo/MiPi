@@ -118,6 +118,7 @@ describe("the change line", () => {
     expect(changeName("a\n[b](https://x.example/p) *c*")).toBe("a b https x·example/p c");
     expect(changeName("evil.example.com")).toBe("evil·example·com");
     expect(changeName("/stop //x")).toBe("stop x");
+    expect(changeName("🚀")).toBe("unnamed");
     expect(changeName("service:action")).toBe("service:action");
     expect(changeName("repos/create_issue")).toBe("repos/create_issue");
     expect(changeName("x".repeat(200))).toHaveLength(60);
@@ -781,14 +782,52 @@ describe("whose change it was", () => {
       }
     }));
 
+  type Destinations = Readonly<Record<string, ReminderInput["destination"]>>;
+  /** Notes a change of `took`, and expects every reminder, in one commit: so one settlement finds them all. */
+  const noteAndExpect = (
+    agent: Agent,
+    ids: ReadonlyMap<string, number>,
+    took: readonly string[],
+    all: Destinations,
+    answer?: number,
+  ) =>
+    agent.harness.commit(async (tx) => {
+      (await tx.doc(RunChanges)).changes = [
+        {
+          call: 1,
+          inputs: took.map((name) => ids.get(name)!),
+          service: "Plane",
+          tool: "workitem_comment",
+          action: "create",
+          outcome: "changed",
+        },
+      ];
+      for (const [name, destination] of Object.entries(all)) {
+        await expectProactive(
+          tx,
+          {
+            submissionId: ids.get(name)!,
+            sourceId: `reminder:${name}`,
+            instruction: name,
+            conversationId: bot,
+            destination,
+          },
+          clock.now,
+        );
+      }
+      if (answer === undefined) return;
+      const inputs = [...ids].map(([name, submissionId]) => ({
+        submissionId,
+        requestId: `sched:${name}`,
+      }));
+      (await tx.doc(Proactive)).runs = [{ answer, inputs }];
+    }, ctx);
+
   /**
    * Reminders of one chat that end together, without an answer; `took` are those in the run that changed something.
    * What Telegram and the web got, and how many alerts.
    */
-  const endTogether = async (
-    took: readonly string[],
-    all: Readonly<Record<string, ReminderInput["destination"]>>,
-  ) => {
+  const endTogether = async (took: readonly string[], all: Destinations) => {
     let result = { sent: [] as string[], subjects: [] as string[], alerts: -1 };
     await inObject(async (storage) => {
       let started = Promise.withResolvers<void>();
@@ -820,32 +859,7 @@ describe("whose change it was", () => {
           await chat.abort(ctx);
           await submission.wait(ctx);
         }
-        // Noted only now, so one settlement finds them all.
-        await agent.harness.commit(async (tx) => {
-          (await tx.doc(RunChanges)).changes = [
-            {
-              call: 1,
-              inputs: took.map((name) => ids.get(name)!),
-              service: "Plane",
-              tool: "workitem_comment",
-              action: "create",
-              outcome: "changed",
-            },
-          ];
-          for (const [name, destination] of Object.entries(all)) {
-            await expectProactive(
-              tx,
-              {
-                submissionId: ids.get(name)!,
-                sourceId: `reminder:${name}`,
-                instruction: name,
-                conversationId: chat.id,
-                destination,
-              },
-              clock.now,
-            );
-          }
-        }, ctx);
+        await noteAndExpect(agent, ids, took, all);
         await agent.settle();
         result = {
           sent: sentTexts(agent),
@@ -859,6 +873,72 @@ describe("whose change it was", () => {
     return result;
   };
   const inWeb = () => ({ kind: "web" as const, conversationId: bot });
+
+  /** The same for reminders that share one answer: the first starts the run, the rest are read while it goes on. */
+  const shareAnswer = async (reply: string, took: readonly string[], all: Destinations) => {
+    let result = { sent: [] as string[], alerts: -1, outcomes: [] as unknown[] };
+    await inObject(async (storage) => {
+      const started = Promise.withResolvers<void>();
+      const hang: FauxResponseStep = () => {
+        started.resolve();
+        return new Promise(() => {});
+      };
+      const agent = await open(storage, {
+        responses: [hang, ...said(reply)],
+        watched: () => false,
+        push: true,
+      });
+      try {
+        await subscribe(agent.harness);
+        const chat = await chatOf(agent.harness);
+        const ids = new Map<string, number>();
+        const waiting = [];
+        for (const [index, name] of Object.keys(all).entries()) {
+          const submission = await chat.submit(
+            {
+              type: "input",
+              requestId: `sched:${name}`,
+              content: name,
+              ...(index === 0 ? {} : { whenBusy: "steer" as const }),
+            },
+            ctx,
+          );
+          ids.set(name, submission.id);
+          waiting.push(submission);
+          await started.promise;
+        }
+        const answers = await Promise.all(waiting.map((submission) => submission.wait(ctx)));
+        const answer = await lastAnswer(agent.harness);
+        // One run answered them all.
+        expect(answers).toMatchObject(answers.map(() => ({ status: "done", answer })));
+        await noteAndExpect(agent, ids, took, all, Number(answer));
+        await agent.settle();
+        result = {
+          sent: sentTexts(agent),
+          alerts: await alerts(agent.harness),
+          outcomes: agent.diag
+            .filter(({ kind }) => kind === "proactive.settled")
+            .map(({ detail }) => detail?.["outcome"]),
+        };
+      } finally {
+        await agent.close();
+      }
+    });
+    return result;
+  };
+
+  it("is never put on a reminder that joined the run after the change", async () => {
+    // The change is First's, in the web chat: Second's message on Telegram says nothing of it.
+    expect(await shareAnswer("All fine.", ["First"], { First: inWeb(), Second: telegram })).toEqual(
+      { sent: ["All fine."], alerts: 1, outcomes: ["sent", "sent"] },
+    );
+    // The change is First's, on Telegram: Second, quiet in the web chat, stays quiet.
+    expect(await shareAnswer("NO_SEND", ["First"], { First: telegram, Second: inWeb() })).toEqual({
+      sent: [`The reminder "First":\n${LINE}`],
+      alerts: 0,
+      outcomes: ["sent", "quiet"],
+    });
+  });
 
   it("is never put on a reminder that only waited behind the run", async () => {
     const result = await endTogether(["First"], { First: inWeb(), Second: telegram });
