@@ -27,7 +27,7 @@ import { BotMark, botStatusLabel } from "./marks.tsx";
 import { taskName, toolName } from "./names.ts";
 import { Pill } from "./settings-ui.tsx";
 import type { WorkbenchView } from "./spaces.ts";
-import { WorkerStatusBar } from "./WorkerStatusBar.tsx";
+import { workerApprovals, WorkerStatusBar } from "./WorkerStatusBar.tsx";
 
 export interface WorkbenchProps {
   readonly bot: ConversationSummary;
@@ -179,7 +179,12 @@ export function Workbench({
   onStopWorker,
   browser,
 }: WorkbenchProps) {
-  const waitingOnOwner = approvalsForBot(conversations, approvals, bot.id);
+  // Its own, its cobots' and helpers', then those of a purpose bot at work for it, as its chat shows them (MIPI-174).
+  const itsOwn = approvalsForBot(conversations, approvals, bot.id);
+  const waitingOnOwner = [
+    ...itsOwn,
+    ...workerApprovals(approvals, workers, stopping).filter((asked) => !itsOwn.includes(asked)),
+  ];
   const tasks = tasksOfBot(conversations, graph, bot.id);
   // A cobot at work for this bot has a row of its own. One whose work only waits may be running something else.
   const atWork = new Set(
@@ -205,6 +210,8 @@ export function Workbench({
   const whereText = (conversationId: number) => {
     if (conversationId === bot.id) return undefined;
     const where = conversations.find(({ id }) => id === conversationId);
+    // A purpose bot's card names it.
+    if (where?.kind === "bot") return undefined;
     // A helper (subagent) is made by a tool call; a cobot is a worker this bot made (MIPI-136).
     return where?.owner !== undefined ? "for a helper" : "for a cobot";
   };
