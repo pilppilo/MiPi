@@ -7,7 +7,8 @@
  *   run that includes a reminder answers, or one that a message may have joined midway, an `onYield` hook asks for
  *   `RecordRun`, which stores those inputs and their request ids under the answer. A run is reminder-only exactly when every one is automated (`origin.ts`).
  * - **Rounds.** After each tool round of a reminder-only run, an `afterTools` hook asks for `RoundBudget`. It records
- *   the round's failed tools for the run's inputs and ends the run with `terminate` at its own limit (`run-limit`):
+ *   the round's failed tools for the run's inputs, drops earlier ones that a call of this round did right (MIPI-239),
+ *   and ends the run with `terminate` at its own limit (`run-limit`):
  *   `RUN_ROUND_LIMIT` rounds, or `BOT_RUN_ROUND_LIMIT` with bot work in it. The daily cap is bot work's alone
  *   (MIPI-213): only a run with bot work counts against it, and only a run of nothing else is ended by it
  *   (`daily-cap`), so a reminder is never held by it.
@@ -49,6 +50,7 @@ import { chicagoDay } from "../lib/cap-day.ts";
 import { noticeId } from "../lib/notice-id.ts";
 import { type DailyCapsChange, RUN_CHANGES_KIND } from "../protocol.ts";
 import { type ChangeEntryData, changeLine } from "../lib/change-line.ts";
+import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
 import { changesOf, RunChanges } from "./run-changes.ts";
 import { isPause, isPauseResult } from "./pauses.ts";
 import { holdOf, measureSpend, noticeSpend, Spend } from "./spend.ts";
@@ -137,8 +139,17 @@ export type ProactiveState = {
   }>;
   /** Inputs whose run `RoundBudget` ended, and why. */
   stopped: Array<{ submissionId: number; reason: StopReason }>;
-  /** Failed tools of reminder-only runs, by input. */
-  toolErrors: Array<{ submissionId: number; tool: string; reason: string }>;
+  /**
+   * Failed tools of reminder-only runs, by input, that no later call fixed. `entry` and `call` are where the call is in
+   * the transcript: what it was given is read there and not copied. An older build wrote neither and ignores both.
+   */
+  toolErrors: Array<{
+    submissionId: number;
+    tool: string;
+    reason: string;
+    entry?: number;
+    call?: string;
+  }>;
   /** The last confirmed proactive messages, oldest first. `chatId` is the door's numeric address (`onDelivered`). */
   recentSends: Array<{ sentAt: number; chatId: number; reminderId: string; snippet: string }>;
   /** Model rounds bot work took on `day` (an older build also counts reminders), and whether that day's notice was sent. */
@@ -396,9 +407,27 @@ export const RecordRun = defineTask<
   },
 });
 
+/** A call an assistant entry made, by its id. */
+function attemptOf(entry: EntryRecord | undefined, callId: string): ToolAttempt | undefined {
+  for (const message of entry?.model ?? []) {
+    if (message.role !== "assistant") continue;
+    for (const part of message.content) {
+      if (part.type === "toolCall" && part.id === callId) {
+        return { name: part.name, args: part.arguments };
+      }
+    }
+  }
+  return undefined;
+}
+
 /** Records proactive tool failures and budgets fully proactive rounds. */
 export const RoundBudget = defineTask<
-  { readonly results: number[]; readonly recordOnly?: true },
+  {
+    readonly results: number[];
+    /** The entry whose calls these are. Absent on a task that an older build made. */
+    readonly assistant?: number;
+    readonly recordOnly?: true;
+  },
   { phase: "count" },
   { terminate?: true }
 >({
@@ -407,20 +436,35 @@ export const RoundBudget = defineTask<
   initial: () => ({ phase: "count" }),
   phases: {
     count: async (task, runtime, taskContext) => {
-      const failed: Array<{ tool: string; reason: string }> = [];
+      const { assistant } = task.input;
+      const asked =
+        assistant === undefined
+          ? undefined
+          : await runtime.entry(assistant as EntryId, taskContext);
+      const failed: Array<{ tool: string; reason: string; entry?: number; call?: string }> = [];
+      const worked: ToolAttempt[] = [];
       // A response cut short to read a message (`pauses.ts`) ends in a round of its own that did no work: it is never
       // charged or counted against the run's limit here, though a hold still ends the run.
       let paused = false;
       for (const id of task.input.results) {
         const message = (await runtime.entry(id as never, taskContext))?.model?.[0];
         if (isPauseResult(message)) paused = true;
-        if (message?.role !== "toolResult" || !message.isError) continue;
+        if (message?.role !== "toolResult") continue;
+        if (!message.isError) {
+          const attempt = attemptOf(asked, message.toolCallId);
+          if (attempt !== undefined) worked.push(attempt);
+          continue;
+        }
         const text = message.content
           .flatMap((part) => (part.type === "text" ? [part.text] : []))
           .join(" ")
           .replace(/\s+/g, " ")
           .trim();
-        failed.push({ tool: message.toolName, reason: text.slice(0, 160) || "failed" });
+        failed.push({
+          tool: message.toolName,
+          reason: text.slice(0, 160) || "failed",
+          ...(assistant === undefined ? {} : { entry: assistant, call: message.toolCallId }),
+        });
       }
       // What this round decided, for the diagnostic log after the commit (never the tools' output).
       let stopped: { reason: StopReason; inputs: number } | undefined;
@@ -431,6 +475,9 @@ export const RoundBudget = defineTask<
         const run = (await tx.doc(LiveDoc, runtime.conversationId)).run;
         const inputs = run?.inputs ?? [];
         const state = await tx.doc(Proactive);
+        // Before this round's own failures join them: a call never fixes one beside it, which it can't have known of.
+        const fixed = await fixedBy(tx, state.toolErrors, new Set<number>(inputs), worked);
+        if (fixed.size > 0) state.toolErrors = state.toolErrors.filter((_, at) => !fixed.has(at));
         if (failed.length > 0) {
           recorded = inputs.length;
           state.toolErrors = bounded([
@@ -491,6 +538,26 @@ export const RoundBudget = defineTask<
     );
   },
 });
+
+/** Which of `errors`, by their place, a call that worked in this round of these inputs' run did right. */
+async function fixedBy(
+  tx: Tx,
+  errors: ProactiveState["toolErrors"],
+  inputs: ReadonlySet<number>,
+  worked: readonly ToolAttempt[],
+): Promise<ReadonlySet<number>> {
+  const fixed = new Set<number>();
+  if (worked.length === 0) return fixed;
+  // One entry can hold several failed calls, and each is stored once for every input of its run.
+  const entries = new Map<number, EntryRecord | undefined>();
+  for (const [at, { submissionId, entry, call }] of errors.entries()) {
+    if (!inputs.has(submissionId) || entry === undefined || call === undefined) continue;
+    if (!entries.has(entry)) entries.set(entry, await tx.entry(entry as EntryId));
+    const attempt = attemptOf(entries.get(entry), call);
+    if (attempt !== undefined && worked.some((later) => fixes(later, attempt))) fixed.add(at);
+  }
+  return fixed;
+}
 
 /** Tool rounds a run may take, by whether it has bot work in it. */
 const roundLimit = (botWork: boolean): number => (botWork ? BOT_RUN_ROUND_LIMIT : RUN_ROUND_LIMIT);
@@ -601,14 +668,12 @@ export const proactiveExtension = defineExtension({
         (await proactiveRunKind(api)) !== "none" || (await mayHaveBeenJoined(api))
           ? { kind: "tasks" as const, tasks: [hookTask(RecordRun, {})] }
           : undefined,
-      afterTools: async (_assistant, results, api) => {
+      afterTools: async (assistant, results, api) => {
         const kind = await proactiveRunKind(api);
-        if (kind === "only")
-          return { tasks: [hookTask(RoundBudget, { results: results.map(Number) })] };
+        const round = { results: results.map(Number), assistant: Number(assistant) };
+        if (kind === "only") return { tasks: [hookTask(RoundBudget, round)] };
         if (kind === "mixed-bot")
-          return {
-            tasks: [hookTask(RoundBudget, { results: results.map(Number), recordOnly: true })],
-          };
+          return { tasks: [hookTask(RoundBudget, { ...round, recordOnly: true })] };
         return undefined;
       },
     }),
@@ -751,8 +816,8 @@ export async function pendingSubmissions(tx: Tx, connectors: Connectors): Promis
  *   joined the run before it (`saidMidRun`); `NO_SEND` or an empty one there means the model produced nothing for the
  *   owner, so the owner is told so.
  * - A reminder in a reminder-only run sends its answer to its destination, unless the answer is `NO_SEND` and no tool
- *   failed. A failed tool always sends a notice, with any real answer. A run whose inputs weren't recorded is never
- *   quiet.
+ *   failed for good. Such a tool always sends a notice, with any real answer; one that the bot then got right doesn't
+ *   (MIPI-239). A run whose inputs weren't recorded is never quiet.
  * - A reminder in a mixed run is answered like the message beside it, once per destination.
  * - A reminder whose run changed something is never quiet: a line says what, once per run and destination (MIPI-236).
  * - A stopped run sends today's cap notice (`daily-cap`, `spend-cap`) or a notice for that reminder (`run-limit`).

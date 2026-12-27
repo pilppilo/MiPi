@@ -20,6 +20,7 @@ import {
 import { createBot } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { Vault } from "../src/agent/vault.ts";
+import { BOT_REPLY_KIND } from "../src/agent/bot-hops.ts";
 import { RunChanges } from "../src/agent/run-changes.ts";
 import { WebPushOutbox } from "../src/doors/web-push/outbox.ts";
 import { WebPushSubscriptions } from "../src/doors/web-push/state.ts";
@@ -959,6 +960,175 @@ describe("whose change it was", () => {
       subjects: ['The reminder "First"'],
       alerts: 1,
     });
+  });
+});
+
+describe("a call that fails without being marked (MIPI-239)", () => {
+  /** As Plane's server refuses a call: ordinary text, and `isError: false`. */
+  const refused: Answer = (id) =>
+    rpc(id, {
+      result: {
+        isError: false,
+        content: [{ type: "text", text: "Error: action 'create' requires: workitem_id." }],
+      },
+    });
+  const calls = (...all: Record<string, string>[]): FauxResponseStep =>
+    fauxAssistantMessage(
+      all.map((args) =>
+        fauxToolCall("plug_call", { plug: "Plane", tool: "workitem_comment", arguments: args }),
+      ),
+      { stopReason: "toolUse" },
+    );
+  /** The same reminder on Telegram, and in the web chat with nobody looking. */
+  const run = async (responses: () => readonly FauxResponseStep[], ...answers: Answer[]) => {
+    const result = { sent: [] as string[], lines: [] as string[], alerts: -1, failed: 0 };
+    for (const door of ["telegram", "web"] as const) {
+      await inObject(async (storage) => {
+        vi.stubGlobal("fetch", service(...answers).handle);
+        const agent = await open(storage, {
+          responses: responses(),
+          watched: () => false,
+          push: true,
+        });
+        try {
+          await subscribe(agent.harness);
+          await remind(
+            agent.harness,
+            "Tidy",
+            door === "web" ? { kind: "web", conversationId: bot } : telegram,
+          );
+          await agent.advance(60_000);
+          if (door === "web") {
+            result.alerts = await alerts(agent.harness);
+            result.lines = (await lines(agent.harness)).map(({ line }) => line);
+          } else {
+            result.sent = sentTexts(agent);
+            result.failed = (await transcript(agent.harness)).filter((entry) => {
+              const message = entry.model?.[0];
+              return message?.role === "toolResult" && message.isError;
+            }).length;
+          }
+          expect((await agent.harness.snapshot(Proactive, ctx))?.toolErrors).toEqual([]);
+        } finally {
+          await agent.close();
+        }
+      });
+    }
+    return result;
+  };
+  const notice = expect.stringMatching(/^The reminder "Tidy" hit a failed tool \(plug_call\): /);
+
+  it("says one of each for a change refused and then done right, with no failed-tool notice", async () => {
+    const two = `${LINE}\n${MAYBE}`;
+    expect(
+      await run(
+        () => [
+          calls({ action: "create" }),
+          calls({ action: "create", workitem_id: "W" }),
+          ...said("Added it."),
+        ],
+        refused,
+        worked,
+      ),
+    ).toEqual({ sent: [`Added it.\n\n${two}`], lines: [two], alerts: 1, failed: 1 });
+  });
+
+  it("reports a change that was never put right, whatever the bot says", async () => {
+    const result = await run(() => [calls({ action: "create" }), ...said("NO_SEND")], refused);
+    expect(result).toEqual({ sent: [notice], lines: [MAYBE], alerts: 1, failed: 1 });
+    expect(result.sent[0]!.endsWith(`\n\n${MAYBE}`)).toBe(true);
+  });
+
+  it("stays quiet about a read refused and then done right", async () => {
+    expect(
+      await run(
+        () => [calls({ action: "list" }), calls({ action: "list", id: "W" }), ...said("NO_SEND")],
+        refused,
+        worked,
+      ),
+    ).toEqual({ sent: [], lines: [], alerts: 0, failed: 1 });
+  });
+
+  it.each<[string, () => FauxResponseStep[], Answer[]]>([
+    ["never read", () => [calls({ action: "list" })], [refused]],
+    [
+      "followed by a read of something else",
+      () => [calls({ action: "list", id: "A" }), calls({ action: "list", id: "B" })],
+      [refused, worked],
+    ],
+    [
+      "beside one that worked",
+      () => [calls({ action: "list" }, { action: "list", id: "B" })],
+      [refused, worked],
+    ],
+    [
+      "put right, and then refused again",
+      () => [calls({ action: "list" }), calls({ action: "list" }), calls({ action: "list" })],
+      [refused, worked, refused],
+    ],
+  ])("reports a read that was %s, also after NO_SEND", async (_name, rounds, answers) => {
+    expect(await run(() => [...rounds(), ...said("NO_SEND")], ...answers)).toMatchObject({
+      sent: [notice],
+      lines: [],
+      alerts: 1,
+    });
+  });
+
+  it("goes by the same rule in work done for another bot", async () => {
+    for (const [answers, outcome] of [
+      [[refused, worked], "sent"],
+      [[refused], "failed"],
+    ] as const) {
+      await inObject(async (storage) => {
+        vi.stubGlobal("fetch", service(...answers).handle);
+        const agent = await open(storage, {
+          responses: [
+            calls({ action: "list" }),
+            ...(answers.length === 2 ? [calls({ action: "list", id: "W" })] : []),
+            ...said("All read."),
+          ],
+        });
+        try {
+          const chat = await chatOf(agent.harness);
+          const parent = (await agent.harness.root(ctx)).id;
+          await agent.harness.commit(async (tx) => {
+            const requestId = `bot:${parent}:call`;
+            const submissionId = await chat.admit(tx, {
+              type: "input",
+              requestId,
+              content: "Read the list.",
+              whenBusy: "followUp",
+              onAbort: "keep",
+            });
+            await expectProactive(
+              tx,
+              {
+                submissionId,
+                sourceId: requestId,
+                instruction: "Read the list.",
+                conversationId: chat.id,
+                destination: { kind: BOT_REPLY_KIND, conversationId: parent, name: "MiPi", hop: 1 },
+              },
+              clock.now,
+            );
+          }, ctx);
+          await agent.harness.waitForIdle(ctx);
+          await agent.channel.recover();
+          expect(
+            agent.diag.find(({ kind, detail }) => {
+              return kind === "proactive.settled" && detail?.["origin"] === "bot";
+            })?.detail,
+          ).toMatchObject({ outcome });
+          // What the bot that asked reads.
+          await agent.harness.waitForIdle(ctx);
+          const read = JSON.stringify(await transcript(agent.harness, parent));
+          expect(read).toContain("All read.");
+          expect(read.includes("The bot hit a failed tool (plug_call)")).toBe(outcome === "failed");
+        } finally {
+          await agent.close();
+        }
+      });
+    }
   });
 });
 
