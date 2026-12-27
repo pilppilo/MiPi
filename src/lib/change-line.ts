@@ -2,8 +2,8 @@
  * What the owner reads of a reminder's changes (MIPI-236), in plain words (MIPI-240): "1 change made in Plane". Core
  * writes it in a message and the web chat under an answer, from the same tally and in the same words.
  *
- * It names the services and nothing else. The tool and its action are only in the web chat's Details (`changeDetails`).
- * A tool's name is its server's own text, so every name is made one plain line first.
+ * It names the services and nothing else: the tools are in the chat's own tool rows. A service's or tool's name can be
+ * someone else's text, so every name is made one plain line first.
  */
 
 /** `uncertain`: it was sent, and nobody knows how it ended. */
@@ -121,7 +121,7 @@ const split = (changes: readonly ChangeTally[]) => ({
   maybe: changes.filter(({ outcome }) => outcome === "uncertain"),
 });
 
-/** What goes under the bot's answer, or under a notice: one line, or two with the certain one first. */
+/** What goes under a notice of MiPi's own: one line, or two with the certain one first. */
 export function changeLine(changes: readonly ChangeTally[]): string {
   const { made, maybe } = split(changes);
   return [
@@ -142,15 +142,28 @@ export function changesAlone({ subject, changes }: ChangeEntryData): string {
   return maybe.length === 0 ? line : `${line}\n${unsure(maybe)}`;
 }
 
-/** One row for each change, for whoever asks: "Plane · workitem_comment: create ×2 · done". */
-export function changeDetails(changes: readonly ChangeTally[]): string[] {
-  return changes.map(({ service, tool, action, outcome, times }) =>
-    [
-      ...(service === UNNAMED ? [] : [service]),
-      `${tool}${action === undefined ? "" : `: ${action}`}${times === 1 ? "" : ` ×${times}`}`,
-      outcome === "changed" ? "done" : "may not have gone through",
-    ].join(" · "),
-  );
+/** What goes under an answer (MIPI-241): the bot told what it changed, so only what may not have gone through. */
+export function warningLine(changes: readonly ChangeTally[]): string {
+  const { maybe } = split(changes);
+  return maybe.length === 0 ? "" : unsure(maybe);
+}
+
+/** The same two texts for the web chat, which draws each with its own icon. */
+export function changeTexts(changes: readonly ChangeTally[]): {
+  readonly made?: string;
+  readonly maybe?: string;
+} {
+  const { made, maybe } = split(changes);
+  const service = maybe[0]?.service;
+  // With one change in the whole run, "this change" can't be another one.
+  const only =
+    service !== undefined && timesOf(changes) === 1
+      ? `This change may not have gone through.${service === UNNAMED ? "" : ` Check it in ${service}.`}`
+      : undefined;
+  return {
+    ...(made.length === 0 ? {} : { made: madeIn(made, " made") }),
+    ...(maybe.length === 0 ? {} : { maybe: only ?? unsure(maybe) }),
+  };
 }
 
 /** What a reminder is called in what is stored. */
@@ -162,6 +175,15 @@ export const shownSubject = (subject: string): string =>
   subject
     .replace(/^The reminder "/, 'Your reminder "')
     .replaceAll(', The reminder "', ', your reminder "');
+
+/** Only the names in a stored subject: "Tidy the board". */
+export const subjectNames = (subject: string): string =>
+  subject.startsWith('The reminder "')
+    ? subject
+        .replace(/^The reminder "/, "")
+        .replace(/"$/, "")
+        .replaceAll('", The reminder "', ", ")
+    : subject;
 
 /** Tells that something the bot tried stayed failed, with no tool's name and nothing a service said. */
 export function failedText(subject: string): string {

@@ -42,12 +42,14 @@ import {
   actionOf,
   changeLine,
   changeName,
-  changeDetails,
   changesAlone,
+  changeTexts,
   failedText,
   readChangeEntry,
   tallyChanges,
+  subjectNames,
   toldAsUncertain,
+  warningLine,
 } from "../src/lib/change-line.ts";
 import { formatReminder, RUN_CHANGES_KIND } from "../src/protocol.ts";
 import { botsOnModel, PROFILES } from "./mipi.ts";
@@ -197,18 +199,34 @@ describe("the change line", () => {
     );
   });
 
-  it("lists the tools only in the details", () => {
-    expect(
-      changeDetails([
-        { ...change, outcome: "changed", times: 2 },
-        { service: "Mail", tool: "send", outcome: "uncertain", times: 1 },
-        { service: "unnamed", tool: "go", outcome: "changed", times: 1 },
-      ]),
-    ).toEqual([
-      "Plane · workitem: create ×2 · done",
-      "Mail · send · may not have gone through",
-      "go · done",
-    ]);
+  it("says under an answer only what may not have gone through (MIPI-241)", () => {
+    expect(warningLine(tallies(["Plane", 3]))).toBe("");
+    expect(warningLine(tallies(["Plane", 3], ["GitHub", 1, UNSURE]))).toBe(
+      "A change in GitHub may not have gone through. Check it there.",
+    );
+  });
+
+  it('gives the web chat each text by itself, and says "this" only of a run\'s one change', () => {
+    expect(changeTexts(tallies(["Plane", 1]))).toEqual({ made: "1 change made in Plane" });
+    expect(changeTexts(tallies(["Plane", 1, UNSURE]))).toEqual({
+      maybe: "This change may not have gone through. Check it in Plane.",
+    });
+    expect(changeTexts(tallies(["unnamed", 1, UNSURE]))).toEqual({
+      maybe: "This change may not have gone through.",
+    });
+    expect(changeTexts(tallies(["Plane", 1], ["Plane", 1, UNSURE]))).toEqual({
+      made: "1 change made in Plane",
+      maybe: "A change in Plane may not have gone through. Check it there.",
+    });
+    expect(changeTexts(tallies(["Plane", 2, UNSURE])).maybe).toBe(
+      "2 changes in Plane may not have gone through. Check them there.",
+    );
+  });
+
+  it("takes the names out of a stored subject", () => {
+    expect(subjectNames('The reminder "Say "hi""')).toBe('Say "hi"');
+    expect(subjectNames('The reminder "A", The reminder "B"')).toBe("A, B");
+    expect(subjectNames("The sign-in to Cloud")).toBe("The sign-in to Cloud");
   });
 
   it("counts the same change once, and keeps certain and uncertain ones apart", () => {
@@ -650,7 +668,8 @@ describe("a reminder that changed something", () => {
       "<think>done</think>",
       `Your reminder "Tidy" ran but produced no answer.\n\n${LINE}`,
     ],
-    ["a wrong all-clear", "Nothing was changed.", `Nothing was changed.\n\n${LINE}`],
+    // The bot answered, so what it says of the change is its own (MIPI-241).
+    ["an answer", "I added it.", "I added it."],
   ])("tells the owner on Telegram and in the web chat after %s", (_name, answer, message) =>
     inObject(async (storage) => {
       const plane = service(worked);
@@ -1139,7 +1158,7 @@ describe("a call that fails without being marked (MIPI-239)", () => {
   };
   const notice = failedNotice("Tidy");
 
-  it("tells only the change that was made after one refused, with no failed-tool notice", async () => {
+  it("says nothing under the answer of a change refused and then done right, with no failed-tool notice", async () => {
     expect(
       await run(
         () => [
@@ -1150,7 +1169,7 @@ describe("a call that fails without being marked (MIPI-239)", () => {
         refused,
         worked,
       ),
-    ).toEqual({ sent: [`Added it.\n\n${LINE}`], lines: [LINE], alerts: 1, failed: 1 });
+    ).toEqual({ sent: ["Added it."], lines: [LINE], alerts: 1, failed: 1 });
   });
 
   it("reports a refused change that was never put right as a failure, with no line", async () => {
@@ -1168,6 +1187,17 @@ describe("a call that fails without being marked (MIPI-239)", () => {
       refused,
     );
     expect(result.sent).toEqual([`${notice}\n\n${LINE}`]);
+  });
+
+  it("tells an answer's reader only of the change that may not have gone through", async () => {
+    const both = () => [
+      calls({ action: "create", id: "A" }),
+      calls({ action: "create", id: "B" }),
+      ...said("I tried both."),
+    ];
+    expect(
+      (await run(both, worked, status(500))).sent[0]!.endsWith(`I tried both.\n\n${MAYBE}`),
+    ).toBe(true);
   });
 
   it("goes before the bot's own answer, and isn't said for a change that may not have gone through", async () => {

@@ -1,6 +1,7 @@
 import {
   type KeyboardEvent,
   type PointerEvent,
+  type ReactNode,
   type WheelEvent,
   useEffect,
   useLayoutEffect,
@@ -21,21 +22,21 @@ import {
 import {
   CheckIcon,
   ChevronIcon,
+  ClockIcon,
   CloseIcon,
   CopyIcon,
   BotMark,
   PHONE_LAYOUT,
   QuoteIcon,
+  WarningIcon,
 } from "./marks.tsx";
 import { chatDoing } from "./chat-doing.ts";
 import { toolName } from "./names.ts";
 import {
   type ChangeEntryData,
-  changeDetails,
-  changeLine,
-  changesAlone,
-  failedText,
+  changeTexts,
   reminderSubject,
+  subjectNames,
   toldAsUncertain,
 } from "../lib/change-line.ts";
 import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
@@ -592,9 +593,7 @@ function PendingMessage({
   if (waitingReminder(row) !== undefined) {
     return (
       <article className="transcript-message transcript-message--scheduled">
-        <strong>{roleLabel.scheduled}</strong>
-        {shownStamp}
-        <MessageText text={text} />
+        <ReminderLine text={text}>{shownStamp}</ReminderLine>
       </article>
     );
   }
@@ -861,15 +860,11 @@ export function TranscriptList({
         const changed = changesOf.get(entry.id);
         const rows = [
           transcriptRow(entry),
-          ...(changed === undefined
+          ...(changed === undefined || saysNothing(entry) || !hasWarning(changed.data)
             ? []
             : [
                 <li key={`changes-${changed.entryId}`}>
-                  <ChangeNote
-                    data={changed.data}
-                    // A failure's own text above it names the reminder already.
-                    alone={saysNothing(entry) && failureOf(entry) === undefined}
-                  />
+                  <ChangeRow warning text={changeTexts(changed.data.changes).maybe!} />
                 </li>,
               ]),
         ];
@@ -891,27 +886,40 @@ export function TranscriptList({
     </ol>
   );
 
-  /** What to say in place of an answer that told nothing of a call that stayed failed. */
-  function failureOf({ id }: TranscriptEntry): string | undefined {
+  /** Whether a call of a check stayed failed, and its answer told nothing of it. */
+  function failedQuietly({ id }: TranscriptEntry): boolean {
     const check = checks.get(id);
-    if (check === undefined || check.failures === 0) return undefined;
-    const changes = changesOf.get(id)?.data.changes ?? [];
-    return toldAsUncertain(check.failures, changes) ? undefined : failedText(check.subject);
+    if (check === undefined || check.failures === 0) return false;
+    return !toldAsUncertain(check.failures, changesOf.get(id)?.data.changes ?? []);
+  }
+
+  /** When the reminder came, by the last one before `id` that `subject` names. */
+  function cameAt(subject: string, id: number): number | undefined {
+    return entries.findLast(
+      (one) =>
+        one.role === "scheduled" && one.id < id && subject.includes(reminderSubject(one.text)),
+    )?.timestamp;
   }
 
   function transcriptRow(entry: TranscriptEntry) {
     if (groupedResultIds.has(entry.id)) return null;
 
-    const failure = failureOf(entry);
-    if (failure !== undefined) {
+    // An answer that told nothing, though there was something to tell: the card stands in for it.
+    const data = changesOf.get(entry.id)?.data;
+    const failed = failedQuietly(entry);
+    if (failed || (data !== undefined && saysNothing(entry))) {
+      const subject = data?.subject ?? checks.get(entry.id)?.subject ?? "";
       return (
         <li key={entry.id} data-entry-id={entry.id}>
-          <p className="transcript-changes">{failure}</p>
+          <ChangeCard
+            subject={subject}
+            changes={data?.changes ?? []}
+            failed={failed}
+            timestamp={cameAt(subject, entry.id) ?? entry.timestamp}
+          />
         </li>
       );
     }
-    // It says that there was nothing to tell, and there was: the changes under it.
-    if (changesOf.has(entry.id) && saysNothing(entry)) return null;
 
     const fold = folds?.get(entry.id);
     if (fold === "folded") return null;
@@ -1015,7 +1023,11 @@ export function TranscriptList({
     if (entry.changes !== undefined) {
       return (
         <li key={entry.id} data-entry-id={entry.id}>
-          <ChangeNote data={entry.changes} alone />
+          <ChangeCard
+            subject={entry.changes.subject}
+            changes={entry.changes.changes}
+            timestamp={cameAt(entry.changes.subject, entry.id)}
+          />
         </li>
       );
     }
@@ -1049,28 +1061,89 @@ export function TranscriptList({
   }
 }
 
-/** What a reminder changed, in MiPi's own words, with the tools it used one tap away. */
-function ChangeNote({
-  data,
-  alone,
+const hasWarning = ({ changes }: ChangeEntryData): boolean =>
+  changes.some(({ outcome }) => outcome === "uncertain");
+
+/** One thing MiPi says of a reminder's changes, in its own words. */
+function ChangeRow({
+  text,
+  warning = false,
 }: {
-  readonly data: ChangeEntryData;
-  /** With no answer above it, it says which reminder it was. */
-  readonly alone: boolean;
+  readonly text: string;
+  readonly warning?: boolean;
 }) {
-  const text = alone ? changesAlone(data) : changeLine(data.changes);
   return (
-    <details className="transcript-changes">
+    <p className={`reminder-change${warning ? " reminder-change--warning" : ""}`}>
+      {warning ? <WarningIcon /> : <CheckIcon />}
+      <span>{text}</span>
+    </p>
+  );
+}
+
+/** What came of a reminder whose bot said nothing of it (MIPI-241). */
+function ChangeCard({
+  subject,
+  changes,
+  failed = false,
+  timestamp,
+}: {
+  readonly subject: string;
+  readonly changes: ChangeEntryData["changes"];
+  readonly failed?: boolean;
+  readonly timestamp: number | undefined;
+}) {
+  const { made, maybe } = changeTexts(changes);
+  return (
+    <article className="reminder-card">
+      {made === undefined ? null : <ChangeRow text={made} />}
+      {maybe === undefined ? null : <ChangeRow warning text={maybe} />}
+      {failed ? <ChangeRow warning text="Something it tried didn't work." /> : null}
+      <p className="reminder-card-name">
+        <span>{subjectNames(subject)}</span>
+        {timestamp === undefined ? null : <LineTime timestamp={timestamp} />}
+      </p>
+    </article>
+  );
+}
+
+/** " · 7:41 PM", after a name that may be cut. */
+function LineTime({ timestamp }: { readonly timestamp: number }) {
+  return (
+    <span className="reminder-time">
+      {" · "}
+      <MessageTime timestamp={new Date(timestamp)} />
+    </span>
+  );
+}
+
+/** Far more than one line shows. */
+const MAX_REMINDER_LINE = 300;
+
+/** A reminder's own message, as one line that opens its full instructions (MIPI-241). */
+function ReminderLine({
+  text,
+  timestamp,
+  children,
+}: {
+  readonly text: string;
+  readonly timestamp?: number;
+  /** Shown above the instructions, once open. */
+  readonly children?: ReactNode;
+}) {
+  return (
+    <details className="reminder-line">
       <summary>
-        {text}
-        {text.endsWith(".") ? " " : " · "}
-        <span>Details</span>
+        <ClockIcon />
+        <span className="visually-hidden">Reminder: </span>
+        <span className="reminder-name">
+          {text.trim().replace(/\s+/g, " ").slice(0, MAX_REMINDER_LINE)}
+        </span>
+        {timestamp === undefined ? null : <LineTime timestamp={timestamp} />}
       </summary>
-      <ul>
-        {changeDetails(data.changes).map((row) => (
-          <li key={row}>{row}</li>
-        ))}
-      </ul>
+      <div className="reminder-text">
+        {children}
+        <MessageText text={text} />
+      </div>
     </details>
   );
 }
@@ -1611,14 +1684,28 @@ export function TranscriptMessage({
   readonly showStamp?: boolean;
 }) {
   const timestamp = entry.timestamp === undefined ? undefined : new Date(entry.timestamp);
+  const stamp =
+    showStamp && entry.stamp !== undefined ? <MessageStamp stamp={entry.stamp} /> : null;
 
+  if (entry.role === "scheduled") {
+    return (
+      <article
+        className="transcript-message transcript-message--scheduled"
+        title={`Entry (id: ${entry.id})`}
+      >
+        <ReminderLine text={entry.text} timestamp={entry.timestamp}>
+          {stamp}
+        </ReminderLine>
+      </article>
+    );
+  }
   return (
     <article className={`transcript-message transcript-message--${entry.role}`}>
       <header>
         <EntryTitle entryId={entry.id} label={roleLabel[entry.role]} timestamp={timestamp} />
         {!entry.canFork || onFork === undefined ? null : <ForkAction onFork={onFork} />}
       </header>
-      {showStamp && entry.stamp !== undefined ? <MessageStamp stamp={entry.stamp} /> : null}
+      {stamp}
       <Pictures entry={entry} />
       {formattedRoles.has(entry.role) ? (
         <Markdown text={entry.text} />

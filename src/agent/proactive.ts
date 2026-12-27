@@ -58,6 +58,7 @@ import {
   reminderSubject,
   shownSubject,
   toldAsUncertain,
+  warningLine,
 } from "../lib/change-line.ts";
 import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
 import { changesOf, RunChanges } from "./run-changes.ts";
@@ -827,7 +828,8 @@ export async function pendingSubmissions(tx: Tx, connectors: Connectors): Promis
  *   (MIPI-239), nor does a change whose line says that it may not have gone through (MIPI-240). A run whose inputs
  *   weren't recorded is never quiet.
  * - A reminder in a mixed run is answered like the message beside it, once per destination.
- * - A reminder whose run changed something is never quiet: a line says what, once per run and destination (MIPI-236).
+ * - A reminder whose run changed something is never quiet: without an answer a line says what, once per run and
+ *   destination (MIPI-236). An answer gets one only for a change that may not have gone through (MIPI-241).
  * - A stopped run sends today's cap notice (`daily-cap`, `spend-cap`) or a notice for that reminder (`run-limit`).
  * - Inputs that ended without an answer get one notice per destination and conversation.
  */
@@ -910,8 +912,10 @@ export async function reconcileAnswers(
   type Changed = {
     readonly key: string;
     readonly changes: readonly ChangeTally[];
-    /** For under an answer or a notice. */
+    /** For under a notice of MiPi's own. */
     readonly line: string;
+    /** For under the bot's answer, which tells the rest itself (MIPI-241). Often empty. */
+    readonly warning: string;
     /** For a message of its own: it names the reminders that were in the run when it changed something. */
     readonly alone: string;
     /** The inputs that were. One that only waited behind the run, or joined it later, isn't here. */
@@ -947,21 +951,24 @@ export async function reconcileAnswers(
       key: answer === undefined ? `run:${first.submissionId}` : `answer:${answer}`,
       changes,
       line: changeLine(changes),
+      warning: warningLine(changes),
       alone: changesAlone({ subject, changes }),
       inputs: took,
       told: new Set(),
     };
   };
-  /** `text` with the run's line after it, the first time this destination hears of the run. */
+  /** `text` with the run's line after it, the first time this destination hears of the run. `answered`: it is an answer. */
   const withLine = (
     changed: Changed | undefined,
     destination: DeliveryDestination,
     text: string,
+    answered = false,
   ): string => {
     const identity = delivery.identity(destination);
     if (changed === undefined || changed.told.has(identity)) return text;
     changed.told.add(identity);
-    return `${text}\n\n${changed.line}`;
+    const line = answered ? changed.warning : changed.line;
+    return line === "" ? text : `${text}\n\n${line}`;
   };
   /** The line by itself, wherever a reminder of the run answers and no message took it along. */
   const tellRest = async (changed: Changed | undefined, items: readonly Settled[]) => {
@@ -1183,6 +1190,7 @@ export async function reconcileAnswers(
           changed,
           destination,
           parts.length === 0 ? MIXED_FALLBACK : parts.join("\n\n"),
+          parts.length > 0,
         ),
       });
     }
@@ -1257,7 +1265,7 @@ export async function reconcileAnswers(
         answered.add(identity);
         await send(destination, {
           id,
-          text: withLine(own, destination, quiet ? MIXED_FALLBACK : text),
+          text: withLine(own, destination, quiet ? MIXED_FALLBACK : text, !quiet),
         });
         continue;
       }
@@ -1267,7 +1275,7 @@ export async function reconcileAnswers(
         const notice = `${failedText(subject)} The chat has the details.`;
         await send(destination, {
           id: `tool-error:${input.submissionId}`,
-          text: withLine(own, destination, quiet ? notice : `${notice}\n\n${text}`),
+          text: withLine(own, destination, quiet ? notice : `${notice}\n\n${text}`, !quiet),
         });
         continue;
       }
@@ -1284,7 +1292,7 @@ export async function reconcileAnswers(
       }
       await send(destination, {
         id,
-        text: withLine(own, destination, text),
+        text: withLine(own, destination, text, true),
         // A reminder's answer joins the recent sends its next occurrences read; a labelled wake isn't a reminder's.
         ...(isBot(input) || typeof input.label === "string"
           ? {}

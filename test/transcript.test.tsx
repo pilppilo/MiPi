@@ -107,7 +107,6 @@ describe("what a reminder changed (MIPI-236)", () => {
   });
   const LINE = "1 change made in Plane";
   const STANDALONE = 'Your reminder "Tidy" made 1 change in Plane.';
-  const DETAILS = "Plane · workitem_comment: create · done";
   const render = (entries: readonly TranscriptEntry[], hideSystem = true) =>
     renderToStaticMarkup(
       createElement(TranscriptList, { entries, tools: [], runActive: false, hideSystem }),
@@ -125,44 +124,61 @@ describe("what a reminder changed (MIPI-236)", () => {
       ],
       quiet,
     );
-    // With no answer to go under, it names the reminder.
-    expect(count(html, STANDALONE)).toBe(1);
-    expect(html).not.toContain(LINE);
+    // One card, which names the reminder.
+    expect(count(html, LINE)).toBe(1);
+    expect(count(html, "reminder-card-name")).toBe(1);
     expect(html).not.toContain("Nothing to report");
     expect(html).not.toContain("NO_SEND");
   });
 
-  it("goes under its own answer, also when the next run began before it was written", () => {
+  it("says nothing under an answer when the change worked (MIPI-241)", () => {
+    const html = render([
+      entry(1, "scheduled", "Tidy"),
+      entry(2, "assistant", "All tidy."),
+      entry(3, "event", STANDALONE, { changes: changes(2) }),
+    ]);
+    expect(html).toContain("All tidy.");
+    expect(html).not.toMatch(/change|reminder-card/);
+  });
+
+  it("warns under its own answer, also when the next run began before it was written", () => {
+    const warning = "This change may not have gone through. Check it in Plane.";
+    const stored = changes(2);
     const html = render([
       entry(1, "scheduled", "Tidy"),
       entry(2, "assistant", "All tidy."),
       entry(3, "user", "Hi there"),
-      entry(4, "event", STANDALONE, { changes: changes(2) }),
+      entry(4, "event", STANDALONE, {
+        changes: {
+          ...stored,
+          changes: stored.changes.map((one) => ({ ...one, outcome: "uncertain" as const })),
+        },
+      }),
       entry(5, "assistant", "Hello to you."),
     ]);
-    expect(count(html, LINE)).toBe(1);
-    expect(html.indexOf("All tidy.")).toBeLessThan(html.indexOf(LINE));
-    expect(html.indexOf(LINE)).toBeLessThan(html.indexOf("Hi there"));
-    expect(html).not.toContain(STANDALONE);
-    // The tool is named only in the details, which start closed.
-    expect(count(html, "workitem_comment")).toBe(1);
-    expect(html).toMatch(new RegExp(`<details class="transcript-changes"><summary>.*${DETAILS}`));
+    expect(count(html, warning)).toBe(1);
+    expect(html.indexOf("All tidy.")).toBeLessThan(html.indexOf(warning));
+    expect(html.indexOf(warning)).toBeLessThan(html.indexOf("Hi there"));
+    expect(html).not.toContain("reminder-card");
+    // Tools are named only in the tool rows.
+    expect(html).not.toContain("workitem_comment");
   });
 
-  it("stands by itself, naming the reminder, for a stopped run or an answer not loaded", () => {
+  it("stands by itself as a card, for a stopped run or an answer not loaded", () => {
     for (const answer of [undefined, 2]) {
       const html = render([
         entry(4, "event", STANDALONE, { changes: changes(answer) }),
         entry(5, "assistant", "Hello to you."),
       ]);
-      expect(count(html, STANDALONE)).toBe(1);
+      expect(count(html, LINE)).toBe(1);
+      expect(html).toMatch(/reminder-card-name"><span>Tidy</);
     }
   });
 });
 
 describe("a reminder that says nothing of what failed (MIPI-240)", () => {
-  const FAILED = `Something your reminder "Tidy" tried didn't work.`;
-  const MAYBE = "a change in Plane may not have gone through. Check it there.";
+  const FAILED = "Something it tried didn't work.";
+  const MAYBE = "This change may not have gone through. Check it in Plane.";
   const show = (
     answer: string,
     outcome?: "changed" | "uncertain",
@@ -206,15 +222,16 @@ describe("a reminder that says nothing of what failed (MIPI-240)", () => {
     }
   });
 
-  it("says it above a change that was made", () => {
+  it("says it with a change that was made, in one card", () => {
     const html = show("NO_SEND", "changed");
-    expect(html.indexOf(FAILED)).toBeGreaterThan(-1);
-    expect(html.indexOf(FAILED)).toBeLessThan(html.indexOf("1 change made in Plane"));
+    expect(html).toContain(FAILED);
+    expect(html).toContain("1 change made in Plane");
+    expect(html.split('<article class="reminder-card">')).toHaveLength(2);
   });
 
   it("says only that the change may not have gone through, when that is what failed", () => {
     const html = show("NO_SEND", "uncertain");
-    expect(html).toContain(`Your reminder "Tidy": ${MAYBE}`);
+    expect(html).toContain(MAYBE);
     expect(html).not.toContain(FAILED);
     expect(html).not.toContain("NO_SEND");
   });
