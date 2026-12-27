@@ -411,7 +411,8 @@ function conversationFailure(
   return {
     taskId: compaction.taskId,
     kind: "Compaction",
-    message: readableError(compaction.error.replace(/^Summarization failed: /, "")),
+    // Trimmed: the note looks at its last character to see whether it needs a period.
+    message: readableError(compaction.error.replace(/^Summarization failed: /, "")).trim(),
   };
 }
 

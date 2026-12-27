@@ -500,6 +500,21 @@ describe("session state", () => {
       message: "No credits remaining (402)",
     });
 
+    // Not JSON, with a line break at the end: the note would put a second period after it.
+    state = show(
+      state,
+      viewOf([], {
+        "pi.live": {
+          compactionFailure: {
+            taskId: 10,
+            trigger: "manual",
+            error: "Summarization failed: No credits remaining.\n",
+          },
+        },
+      }),
+    );
+    expect(state.snapshots[1]?.failure?.message).toBe("No credits remaining.");
+
     state = show(state, viewOf([], { "pi.live": { run: { taskId: 11, inputs: [12], turns: 0 } } }));
     expect(state.snapshots[1]?.failure).toBeUndefined();
   });
