@@ -44,10 +44,14 @@ import {
   changeName,
   changeDetails,
   changesAlone,
+  changeTexts,
   failedText,
   readChangeEntry,
+  reminderSubject,
+  shownSubject,
   tallyChanges,
-  toldAsUncertain,
+  subjectNames,
+  warningLine,
 } from "../src/lib/change-line.ts";
 import { formatReminder, RUN_CHANGES_KIND } from "../src/protocol.ts";
 import { botsOnModel, PROFILES } from "./mipi.ts";
@@ -73,8 +77,8 @@ const MAYBE = "A change in Plane may not have gone through. Check it there.";
 const alone = (name: string) => `Your reminder "${name}" made 1 change in Plane.`;
 const MAYBE_ALONE =
   'Your reminder "Tidy": a change in Plane may not have gone through. Check it there.';
-const failedNotice = (name: string) =>
-  `Something your reminder "${name}" tried didn't work. The chat has the details.`;
+const failedNotice = (name: string, why: string) =>
+  `Your reminder "${name}": a request to Plane failed${why}`;
 /** What the owner must never read in a message: a tool's name or its action. */
 const TOOL_WORDS = /workitem|plug_call|create|update/;
 /** An argument that must never be told. */
@@ -188,27 +192,67 @@ describe("the change line", () => {
     );
   });
 
-  it("says that something failed without a tool's name", () => {
-    expect(failedText('The reminder "Tidy"')).toBe(
-      `Something your reminder "Tidy" tried didn't work.`,
+  it("says what failed, and whose work it was", () => {
+    const failures = ["A request to Plane failed.", "Web fetch didn't work: HTTP 503."];
+    expect(failedText('The reminder "Tidy"', failures)).toBe(
+      `Your reminder "Tidy": a request to Plane failed.\nWeb fetch didn't work: HTTP 503.`,
     );
-    expect(failedText("The sign-in to Cloud")).toBe(
-      "Something the sign-in to Cloud tried didn't work.",
+    expect(failedText("The sign-in to Cloud", failures.slice(0, 1))).toBe(
+      "The sign-in to Cloud: a request to Plane failed.",
     );
   });
 
-  it("lists the tools only in the details", () => {
+  it("says under an answer only what may not have gone through (MIPI-241)", () => {
+    expect(warningLine(tallies(["Plane", 3]))).toBe("");
+    expect(warningLine(tallies(["Plane", 3], ["GitHub", 1, UNSURE]))).toBe(
+      "A change in GitHub may not have gone through. Check it there.",
+    );
+  });
+
+  it('gives the web chat each text by itself, and says "this" only of a run\'s one change', () => {
+    expect(changeTexts(tallies(["Plane", 1]))).toEqual({ made: "1 change made in Plane" });
+    expect(changeTexts(tallies(["Plane", 1, UNSURE]))).toEqual({
+      maybe: "This change may not have gone through. Check it in Plane.",
+    });
+    expect(changeTexts(tallies(["unnamed", 1, UNSURE]))).toEqual({
+      maybe: "This change may not have gone through.",
+    });
+    expect(changeTexts(tallies(["Plane", 1], ["Plane", 1, UNSURE]))).toEqual({
+      made: "1 change made in Plane",
+      maybe: "A change in Plane may not have gone through. Check it there.",
+    });
+    expect(changeTexts(tallies(["Plane", 2, UNSURE])).maybe).toBe(
+      "2 changes in Plane may not have gone through. Check them there.",
+    );
+  });
+
+  it("lists each kind of change in the details", () => {
     expect(
       changeDetails([
-        { ...change, outcome: "changed", times: 2 },
-        { service: "Mail", tool: "send", outcome: "uncertain", times: 1 },
+        { ...change, action: "update", outcome: "changed", times: 3 },
+        { service: "GitHub", tool: "issue_write", action: "create", outcome: "changed", times: 1 },
+        { ...change, action: "close", outcome: "uncertain", times: 1 },
         { service: "unnamed", tool: "go", outcome: "changed", times: 1 },
       ]),
     ).toEqual([
-      "Plane · workitem: create ×2 · done",
-      "Mail · send · may not have gone through",
+      "Plane · workitem: update ×3 · done",
+      "GitHub · issue_write: create · done",
+      "Plane · workitem: close · may not have gone through",
       "go · done",
     ]);
+  });
+
+  it("cuts a long reminder's name between characters", () => {
+    const name = shownSubject(reminderSubject("🚀".repeat(70)));
+    expect(name).toBe(`Your reminder "${"🚀".repeat(59)}…"`);
+  });
+
+  it("takes the names out of a stored subject", () => {
+    expect(subjectNames('The reminder "Say "hi""')).toBe('Say "hi"');
+    expect(subjectNames('The reminder "A", The reminder "B"')).toBe("A, B");
+    expect(subjectNames("The sign-in to Cloud")).toBe("The sign-in to Cloud");
+    expect(subjectNames('The reminder "A", The sign-in to Cloud')).toBe("A, The sign-in to Cloud");
+    expect(subjectNames('The sign-in to Cloud, The reminder "A"')).toBe("The sign-in to Cloud, A");
   });
 
   it("counts the same change once, and keeps certain and uncertain ones apart", () => {
@@ -218,18 +262,6 @@ describe("the change line", () => {
       { ...made, times: 2 },
       { ...maybe, times: 1 },
     ]);
-  });
-
-  it("takes a failure for an uncertain change only when nothing else can have failed", () => {
-    const maybe = { ...change, outcome: "uncertain" as const, times: 1 };
-    const made = { ...change, outcome: "changed" as const, times: 1 };
-    expect(toldAsUncertain(1, [maybe])).toBe(true);
-    expect(toldAsUncertain(2, [maybe])).toBe(false);
-    expect(toldAsUncertain(1, [])).toBe(false);
-    expect(toldAsUncertain(1, [made])).toBe(false);
-    // The uncertain one may have been put right by the other: the failure is of something else.
-    expect(toldAsUncertain(1, [maybe, made])).toBe(false);
-    expect(toldAsUncertain(1, [maybe, { ...made, service: "Mail" }])).toBe(true);
   });
 
   it("takes an action only when it is a single word", () => {
@@ -272,10 +304,11 @@ describe("the change line", () => {
     }
   });
 
-  it("tells the model to say what it did without copying MiPi's note, on the reminder's own message", () => {
+  it("tells the model to say what it did, and promises no note of MiPi's, on the reminder's own message", () => {
     expect(formatReminder({ id: "r", instruction: "Tidy" }, "now")).toContain(
       "Never answer NO_SEND after a change.",
     );
+    expect(formatReminder({ id: "r", instruction: "Tidy" }, "now")).not.toContain("MiPi adds");
   });
 });
 
@@ -650,7 +683,8 @@ describe("a reminder that changed something", () => {
       "<think>done</think>",
       `Your reminder "Tidy" ran but produced no answer.\n\n${LINE}`,
     ],
-    ["a wrong all-clear", "Nothing was changed.", `Nothing was changed.\n\n${LINE}`],
+    // The bot answered, so what it says of the change is its own (MIPI-241).
+    ["an answer", "I added it.", "I added it."],
   ])("tells the owner on Telegram and in the web chat after %s", (_name, answer, message) =>
     inObject(async (storage) => {
       const plane = service(worked);
@@ -690,7 +724,9 @@ describe("a reminder that changed something", () => {
         await agent.advance(60_000);
         expect(plane.calls).toHaveLength(2);
         // The failed tool is told, as before; that something changed is not.
-        expect(sentTexts(agent)).toEqual([failedNotice("Try")]);
+        expect(sentTexts(agent)).toEqual([
+          failedNotice("Try", ": the server refused MiPi's sign-in (403)."),
+        ]);
         expect(await lines(agent.harness)).toEqual([]);
         expect(await noted(agent.harness)).toEqual([]);
       } finally {
@@ -1137,9 +1173,9 @@ describe("a call that fails without being marked (MIPI-239)", () => {
     }
     return result;
   };
-  const notice = failedNotice("Tidy");
+  const notice = failedNotice("Tidy", `. Plane said: "action 'create' requires: workitem_id".`);
 
-  it("tells only the change that was made after one refused, with no failed-tool notice", async () => {
+  it("says nothing under the answer of a change refused and then done right, with no failed-tool notice", async () => {
     expect(
       await run(
         () => [
@@ -1150,7 +1186,7 @@ describe("a call that fails without being marked (MIPI-239)", () => {
         refused,
         worked,
       ),
-    ).toEqual({ sent: [`Added it.\n\n${LINE}`], lines: [LINE], alerts: 1, failed: 1 });
+    ).toEqual({ sent: ["Added it."], lines: [LINE], alerts: 1, failed: 1 });
   });
 
   it("reports a refused change that was never put right as a failure, with no line", async () => {
@@ -1169,6 +1205,59 @@ describe("a call that fails without being marked (MIPI-239)", () => {
     );
     expect(result.sent).toEqual([`${notice}\n\n${LINE}`]);
   });
+
+  it("tells an answer's reader only of the change that may not have gone through", async () => {
+    const both = () => [
+      calls({ action: "create", id: "A" }),
+      calls({ action: "create", id: "B" }),
+      ...said("I tried both."),
+    ];
+    // Once, though another call of the same tool and action worked.
+    expect((await run(both, worked, status(500))).sent).toEqual([`I tried both.\n\n${MAYBE}`]);
+    // One refused beside it is a failure of its own.
+    const three = () => [
+      calls({ action: "create", id: "A" }),
+      calls({ action: "create", id: "B" }),
+      calls({ action: "create", id: "C" }),
+      ...said("NO_SEND"),
+    ];
+    expect((await run(three, worked, status(500), refused)).sent).toEqual([
+      `${notice}\n\n${LINE}\n${MAYBE}`,
+    ]);
+    // Put right by a later call, it still may have gone through twice; the one refused is told too.
+    const fixed = () => [
+      calls({ action: "create", id: "A" }),
+      calls({ action: "create", id: "A" }),
+      calls({ action: "create", id: "B" }),
+      ...said("NO_SEND"),
+    ];
+    expect((await run(fixed, status(500), worked, refused)).sent).toEqual([
+      `${notice}\n\n${LINE}\n${MAYBE}`,
+    ]);
+  });
+
+  it.each([PLUG.id, "plane"])(
+    "tells it once, by its name, when the bot called the plug %s",
+    async (plug) => {
+      const call = () => [
+        fauxAssistantMessage(
+          [
+            fauxToolCall("plug_call", {
+              plug,
+              tool: "workitem_comment",
+              arguments: { action: "create" },
+            }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        ...said("NO_SEND"),
+      ];
+      expect((await run(call, status(500))).sent).toEqual([MAYBE_ALONE]);
+      expect((await run(call, status(403))).sent).toEqual([
+        failedNotice("Tidy", ": the server refused MiPi's sign-in (403)."),
+      ]);
+    },
+  );
 
   it("goes before the bot's own answer, and isn't said for a change that may not have gone through", async () => {
     const tried = () => [calls({ action: "create" }), ...said("I tried.")];

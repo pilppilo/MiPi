@@ -1,6 +1,7 @@
 import {
   type KeyboardEvent,
   type PointerEvent,
+  type ReactNode,
   type WheelEvent,
   useEffect,
   useLayoutEffect,
@@ -21,23 +22,35 @@ import {
 import {
   CheckIcon,
   ChevronIcon,
+  ClockIcon,
   CloseIcon,
   CopyIcon,
   BotMark,
   PHONE_LAYOUT,
   QuoteIcon,
+  WarningIcon,
 } from "./marks.tsx";
 import { chatDoing } from "./chat-doing.ts";
 import { toolName } from "./names.ts";
 import {
   type ChangeEntryData,
+  UNNAMED,
   changeDetails,
-  changeLine,
-  changesAlone,
-  failedText,
+  changeTexts,
   reminderSubject,
-  toldAsUncertain,
+  subjectNames,
 } from "../lib/change-line.ts";
+import {
+  failedCall,
+  failureLines,
+  outcomeUnknown,
+  PLUG_CALL,
+  plugCallOf,
+  plugOutput,
+  serviceIn,
+  toldAsUncertain,
+  withService,
+} from "../lib/failed-call.ts";
 import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
 import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
 import { seenEntry } from "./session/seen.ts";
@@ -592,9 +605,7 @@ function PendingMessage({
   if (waitingReminder(row) !== undefined) {
     return (
       <article className="transcript-message transcript-message--scheduled">
-        <strong>{roleLabel.scheduled}</strong>
-        {shownStamp}
-        <MessageText text={text} />
+        <ReminderLine text={text}>{shownStamp}</ReminderLine>
       </article>
     );
   }
@@ -849,7 +860,7 @@ export function TranscriptList({
   for (const { entryId } of changesOf.values()) groupedResultIds.add(entryId);
   const progress = new Map(tools.map((tool) => [tool.callId, tool]));
   const gapsAfter = new Map<number, TranscriptGap>(gaps.map((gap) => [gap.after, gap]));
-  const checks = silentChecks(entries);
+  const checks = silentChecks(entries, options);
   const lastReply = settled ? entries.findLast(isReply)?.id : undefined;
   const seen = seenEntry(entries);
   const folds = hideSystem ? foldTools(entries, groupedResultIds, gapsAfter) : undefined;
@@ -861,15 +872,16 @@ export function TranscriptList({
         const changed = changesOf.get(entry.id);
         const rows = [
           transcriptRow(entry),
-          ...(changed === undefined
+          ...(changed === undefined || saysNothing(entry) || !hasWarning(changed.data)
             ? []
             : [
                 <li key={`changes-${changed.entryId}`}>
-                  <ChangeNote
-                    data={changed.data}
-                    // A failure's own text above it names the reminder already.
-                    alone={saysNothing(entry) && failureOf(entry) === undefined}
-                  />
+                  <details className="reminder-details">
+                    <summary>
+                      <ChangeRow warning text={changeTexts(changed.data.changes).maybe!} details />
+                    </summary>
+                    <ChangeDetails changes={changed.data.changes} />
+                  </details>
                 </li>,
               ]),
         ];
@@ -891,27 +903,55 @@ export function TranscriptList({
     </ol>
   );
 
-  /** What to say in place of an answer that told nothing of a call that stayed failed. */
-  function failureOf({ id }: TranscriptEntry): string | undefined {
-    const check = checks.get(id);
-    if (check === undefined || check.failures === 0) return undefined;
+  /** What stayed failed in a check whose answer told nothing of it. */
+  function failedQuietly({ id }: TranscriptEntry): readonly string[] {
+    const failures = checks.get(id)?.failures ?? [];
     const changes = changesOf.get(id)?.data.changes ?? [];
-    return toldAsUncertain(check.failures, changes) ? undefined : failedText(check.subject);
+    return failureLines(
+      failures.flatMap(({ call, text, unknown }) =>
+        unknown && toldAsUncertain(call, changes) ? [] : [text],
+      ),
+    );
+  }
+
+  /**
+   * When the reminder that `subject` names came, for what stands at `id`. Only from the same run: past a gap or an earlier
+   * answer, a repeating reminder's last time would pass for this one.
+   */
+  function cameAt(subject: string, id: number): number | undefined {
+    for (const one of entries.toReversed()) {
+      if (one.id >= id) continue;
+      if (gapsAfter.has(one.id) || one.role === "compaction" || one.role === "reset")
+        return undefined;
+      if (one.role === "scheduled" && subject.includes(reminderSubject(one.text))) {
+        return one.timestamp;
+      }
+      if (one.role === "assistant" && one.ended === undefined && !one.toolCalls?.length) {
+        return undefined;
+      }
+    }
+    return undefined;
   }
 
   function transcriptRow(entry: TranscriptEntry) {
     if (groupedResultIds.has(entry.id)) return null;
 
-    const failure = failureOf(entry);
-    if (failure !== undefined) {
+    // An answer that told nothing, though there was something to tell: the card stands in for it.
+    const data = changesOf.get(entry.id)?.data;
+    const failed = failedQuietly(entry);
+    if (failed.length > 0 || (data !== undefined && saysNothing(entry))) {
+      const subject = data?.subject ?? checks.get(entry.id)?.subject ?? "";
       return (
         <li key={entry.id} data-entry-id={entry.id}>
-          <p className="transcript-changes">{failure}</p>
+          <ChangeCard
+            subject={subject}
+            changes={data?.changes ?? []}
+            failed={failed}
+            timestamp={cameAt(subject, entry.id) ?? entry.timestamp}
+          />
         </li>
       );
     }
-    // It says that there was nothing to tell, and there was: the changes under it.
-    if (changesOf.has(entry.id) && saysNothing(entry)) return null;
 
     const fold = folds?.get(entry.id);
     if (fold === "folded") return null;
@@ -923,13 +963,16 @@ export function TranscriptList({
           ) : null}
           <ToolFold
             options={options}
-            steps={fold.flatMap((turn) => {
+            steps={fold.flatMap((turn): ToolStep[] => {
               if (turn.toolResult !== undefined) {
                 const { name } = turn.toolResult;
                 return [
                   {
                     key: `${turn.id}`,
-                    name,
+                    call: withService(
+                      { name, args: undefined },
+                      serviceIn(turn.toolResult.details),
+                    ),
                     status: toolStatus(turn, undefined, false),
                     output: turn.text,
                     result: turn,
@@ -941,7 +984,7 @@ export function TranscriptList({
                 const running = progress.get(call.callId);
                 return {
                   key: `${turn.id}-${call.callId}`,
-                  name: call.name,
+                  call: withService(call, serviceIn(result?.toolResult?.details)),
                   status: toolStatus(result, running, runActive),
                   output: result?.text ?? running?.output,
                   result,
@@ -985,7 +1028,7 @@ export function TranscriptList({
       );
     }
 
-    if (checks.get(entry.id)?.failures === 0 && isNoSend(entry.text)) {
+    if (checks.get(entry.id)?.failures.length === 0 && isNoSend(entry.text)) {
       return (
         <li key={entry.id} data-entry-id={entry.id}>
           <p className="transcript-quiet" title={`Entry (id: ${entry.id}): NO_SEND`}>
@@ -1015,7 +1058,11 @@ export function TranscriptList({
     if (entry.changes !== undefined) {
       return (
         <li key={entry.id} data-entry-id={entry.id}>
-          <ChangeNote data={entry.changes} alone />
+          <ChangeCard
+            subject={entry.changes.subject}
+            changes={entry.changes.changes}
+            timestamp={cameAt(entry.changes.subject, entry.id)}
+          />
         </li>
       );
     }
@@ -1049,28 +1096,133 @@ export function TranscriptList({
   }
 }
 
-/** What a reminder changed, in MiPi's own words, with the tools it used one tap away. */
-function ChangeNote({
-  data,
-  alone,
+const hasWarning = ({ changes }: ChangeEntryData): boolean =>
+  changes.some(({ outcome }) => outcome === "uncertain");
+
+/** The word that opens the details, in the summary it ends. */
+const DetailsWord = () => <span className="reminder-details-word">Details</span>;
+
+/** One thing MiPi says of a reminder's changes, in its own words. */
+function ChangeRow({
+  text,
+  warning = false,
+  details = false,
 }: {
-  readonly data: ChangeEntryData;
-  /** With no answer above it, it says which reminder it was. */
-  readonly alone: boolean;
+  readonly text: string;
+  readonly warning?: boolean;
+  /** It is a summary, and opens the details. */
+  readonly details?: boolean;
 }) {
-  const text = alone ? changesAlone(data) : changeLine(data.changes);
   return (
-    <details className="transcript-changes">
-      <summary>
+    <span className={`reminder-change${warning ? " reminder-change--warning" : ""}`}>
+      {warning ? <WarningIcon /> : <CheckIcon />}
+      <span>
         {text}
-        {text.endsWith(".") ? " " : " · "}
-        <span>Details</span>
+        {details ? (
+          <>
+            {" "}
+            <DetailsWord />
+          </>
+        ) : null}
+      </span>
+    </span>
+  );
+}
+
+/** What was changed, a row for each kind: short, where the tool row above has each call's whole answer. */
+function ChangeDetails({ changes }: { readonly changes: ChangeEntryData["changes"] }) {
+  return (
+    <ul>
+      {changeDetails(changes).map((row, index) => (
+        <li key={index}>{row}</li>
+      ))}
+    </ul>
+  );
+}
+
+/** What came of a reminder whose bot said nothing of it (MIPI-241). */
+function ChangeCard({
+  subject,
+  changes,
+  failed = [],
+  timestamp,
+}: {
+  readonly subject: string;
+  readonly changes: ChangeEntryData["changes"];
+  /** A sentence for each thing that failed. */
+  readonly failed?: readonly string[];
+  readonly timestamp: number | undefined;
+}) {
+  const { made, maybe } = changeTexts(changes);
+  const name = (
+    <>
+      <span>{subjectNames(subject)}</span>
+      {timestamp === undefined ? null : <LineTime timestamp={timestamp} />}
+    </>
+  );
+  return (
+    <article className="reminder-card">
+      {made === undefined ? null : <ChangeRow text={made} />}
+      {maybe === undefined ? null : <ChangeRow warning text={maybe} />}
+      {failed.map((text) => (
+        <ChangeRow key={text} warning text={text} />
+      ))}
+      {changes.length === 0 ? (
+        <span className="reminder-card-name">{name}</span>
+      ) : (
+        <details className="reminder-details">
+          <summary className="reminder-card-name">
+            {name}
+            <span className="reminder-time">
+              {" · "}
+              <DetailsWord />
+            </span>
+          </summary>
+          <ChangeDetails changes={changes} />
+        </details>
+      )}
+    </article>
+  );
+}
+
+/** " · 7:41 PM", after a name that may be cut. */
+function LineTime({ timestamp }: { readonly timestamp: number }) {
+  return (
+    <span className="reminder-time">
+      {" · "}
+      <MessageTime timestamp={new Date(timestamp)} />
+    </span>
+  );
+}
+
+/** Far more than one line shows. */
+const MAX_REMINDER_LINE = 300;
+
+/** A reminder's own message, as one line that opens its full instructions (MIPI-241). */
+function ReminderLine({
+  text,
+  timestamp,
+  children,
+}: {
+  readonly text: string;
+  readonly timestamp?: number;
+  /** Shown above the instructions, once open. */
+  readonly children?: ReactNode;
+}) {
+  return (
+    <details className="reminder-line">
+      <summary>
+        <ClockIcon />
+        <span className="visually-hidden">Reminder: </span>
+        <span className="reminder-name">
+          {text.trim().replace(/\s+/g, " ").slice(0, MAX_REMINDER_LINE)}
+        </span>
+        {timestamp === undefined ? null : <LineTime timestamp={timestamp} />}
       </summary>
-      <ul>
-        {changeDetails(data.changes).map((row) => (
-          <li key={row}>{row}</li>
-        ))}
-      </ul>
+      <div className="reminder-text">
+        {children}
+        <MessageText text={text} />
+      </div>
     </details>
   );
 }
@@ -1087,9 +1239,17 @@ const saysNothing = ({ role, text, toolCalls, ended }: TranscriptEntry): boolean
   (toolCalls ?? []).length === 0 &&
   (isNoSend(text) || visibleAnswer(text) === "");
 
+type FailedStep = {
+  readonly call: ToolAttempt;
+  /** What failed, as a sentence. */
+  readonly text: string;
+  /** Nobody knows whether it did its work. */
+  readonly unknown: boolean;
+};
+
 export type SilentCheck = {
-  /** The calls that stayed failed. A failure that a later round's call fixed doesn't count, as core judges it. */
-  readonly failures: number;
+  /** The calls that stayed failed, a sentence each. One that a later round's call fixed doesn't count, as in core. */
+  readonly failures: readonly FailedStep[];
   /** The reminders it answered, by name. */
   readonly subject: string;
 };
@@ -1102,10 +1262,15 @@ export type SilentCheck = {
  */
 export function silentChecks(
   entries: readonly TranscriptEntry[],
+  options?: Options,
 ): ReadonlyMap<number, SilentCheck> {
   const checks = new Map<number, SilentCheck>();
   let inputs: TranscriptEntry[] = [];
-  let failures: Array<{ readonly attempt: ToolAttempt | undefined; readonly round: number }> = [];
+  let failures: Array<{
+    readonly attempt: ToolAttempt | undefined;
+    readonly round: number;
+    readonly step: FailedStep;
+  }> = [];
   let round = 0;
   let calls = new Map<string, ToolAttempt>();
   const settle = () => {
@@ -1123,8 +1288,15 @@ export function silentChecks(
       case "tool": {
         if (entry.toolResult === undefined) break;
         const attempt = calls.get(entry.toolResult.callId);
-        if (entry.toolResult.isError) failures.push({ attempt, round });
-        else if (attempt !== undefined) {
+        if (entry.toolResult.isError) {
+          const { name, details } = entry.toolResult;
+          const call = withService(attempt ?? { name, args: undefined }, serviceIn(details));
+          // The client keeps Pi Durable's own word on a call apart from what the tool said.
+          const said = entry.text.trim() || `<harness>${entry.diagnostics?.[0]?.message ?? ""}`;
+          const text = failedCall(call, said, toolName(name, options));
+          const unknown = outcomeUnknown(details, entry.diagnostics);
+          failures.push({ attempt, round, step: { call, text, unknown } });
+        } else if (attempt !== undefined) {
           const now = round;
           failures = failures.filter(
             (failure) =>
@@ -1149,7 +1321,7 @@ export function silentChecks(
           inputs.every(({ role }) => role === "scheduled")
         ) {
           checks.set(entry.id, {
-            failures: failures.length,
+            failures: failures.map(({ step }) => step),
             subject: inputs.map(({ text }) => reminderSubject(text)).join(", "),
           });
         }
@@ -1286,11 +1458,26 @@ function foldTools(
 
 interface ToolStep {
   readonly key: string;
-  readonly name: string;
+  readonly call: ToolAttempt;
   readonly status: ToolDisplayStatus;
   readonly output: string | undefined;
   readonly result: TranscriptEntry | undefined;
 }
+
+/** What a step used: the service by its own name, or the tool. */
+const stepName = (call: ToolAttempt, options: Options | undefined): string => {
+  const service = plugCallOf(call)?.service;
+  return service === undefined || service === UNNAMED
+    ? toolName(call.name, options)
+    : `Use ${service}`;
+};
+
+/** What a step asked a service for: " · workitem_comment: create". */
+const askedFor = (call: ToolAttempt): string => {
+  const { tool, action } = plugCallOf(call) ?? {};
+  if (tool === undefined) return "";
+  return ` · ${tool}${action === undefined ? "" : `: ${action}`}`;
+};
 
 /** Tool calls as one quiet line: what was used, by plain name, and whether it worked. Open, each call's result. */
 function ToolFold({
@@ -1301,8 +1488,8 @@ function ToolFold({
   readonly options: Options | undefined;
 }) {
   const counts = new Map<string, number>();
-  for (const { name } of steps) {
-    const label = toolName(name, options);
+  for (const { call } of steps) {
+    const label = stepName(call, options);
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   const has = (...statuses: ToolDisplayStatus[]) =>
@@ -1336,12 +1523,16 @@ function ToolFold({
         <ChevronIcon />
       </summary>
       <ul>
-        {steps.map(({ key, name, status, output, result }) => (
+        {steps.map(({ key, call, status, output, result }) => (
           <li key={key}>
-            <strong>{toolName(name, options)}</strong> {toolStatusLabel[status]}
+            <strong>{stepName(call, options)}</strong>
+            {askedFor(call)} · {toolStatusLabel[status]}
             {result === undefined ? null : <Pictures entry={result} />}
             {output === undefined || output.trim().length === 0 ? null : (
-              <ToolOutput text={output} open={false} />
+              <ToolOutput
+                text={call.name === PLUG_CALL ? plugOutput(output) : output}
+                open={false}
+              />
             )}
           </li>
         ))}
@@ -1611,14 +1802,28 @@ export function TranscriptMessage({
   readonly showStamp?: boolean;
 }) {
   const timestamp = entry.timestamp === undefined ? undefined : new Date(entry.timestamp);
+  const stamp =
+    showStamp && entry.stamp !== undefined ? <MessageStamp stamp={entry.stamp} /> : null;
 
+  if (entry.role === "scheduled") {
+    return (
+      <article
+        className="transcript-message transcript-message--scheduled"
+        title={`Entry (id: ${entry.id})`}
+      >
+        <ReminderLine text={entry.text} timestamp={entry.timestamp}>
+          {stamp}
+        </ReminderLine>
+      </article>
+    );
+  }
   return (
     <article className={`transcript-message transcript-message--${entry.role}`}>
       <header>
         <EntryTitle entryId={entry.id} label={roleLabel[entry.role]} timestamp={timestamp} />
         {!entry.canFork || onFork === undefined ? null : <ForkAction onFork={onFork} />}
       </header>
-      {showStamp && entry.stamp !== undefined ? <MessageStamp stamp={entry.stamp} /> : null}
+      {stamp}
       <Pictures entry={entry} />
       {formattedRoles.has(entry.role) ? (
         <Markdown text={entry.text} />

@@ -29,6 +29,7 @@ import type {
   CallArguments,
   ToolExecutionApi,
   ToolExecutionResult,
+  ToolPark,
   ToolRegistration,
 } from "../../../agent/pi/durable.ts";
 import { map, obj, opt, str, unknown } from "../../../agent/pi/schema.ts";
@@ -46,6 +47,7 @@ import {
 import { permissionOf } from "../../../agent/permission.ts";
 import { type ChangeEnding, changeNote } from "../../../agent/run-changes.ts";
 import { actionOf } from "../../../lib/change-line.ts";
+import { MAY_HAVE_RUN, SERVICE } from "../../../lib/failed-call.ts";
 import { attribute, clip, defang } from "../../../lib/fence.ts";
 import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
 import { type McpOutcome, type McpPost, mcpRequest, publicPost, sessionKey } from "./mcp.ts";
@@ -616,211 +618,235 @@ export const plugCallTool: ToolRegistration = {
   writesOutside: true,
   approval: { kind: "self", describe: describeCall },
   execute: async (args, api, context) => {
-    const call = args as CallArgs;
-    const toolArgs = call.arguments ?? {};
-
-    const view = await botView(api, context);
-    if (view.botId === undefined) return toolText("Only a bot or its cobot can use plugs.", true);
-    const plug = findPlug(view.plugs, call.plug);
-    if (plug === undefined) {
-      return toolText(`No plug "${clip(call.plug, 80)}" for this bot: see plug_list.`, true);
-    }
-    const auditTool = `plug_call:${clip(plug.name, 24)}/${clip(call.tool, 32)}`;
-    // An OAuth plug nobody signed in to has nothing to call with: said before any card is shown.
-    if (plug.auth.kind === "oauth" && plug.auth.secretId === undefined) return notSignedIn(plug);
-
-    let approved = false;
-    if (api.wake !== undefined) {
-      const step = await awaitApproval(api, context);
-      switch (step.kind) {
-        case "approved":
-          approved = true;
-          break;
-        case "refused": {
-          // A signed-in plug's denial is in the Vault's audit, as a secret's is.
-          const secretId = plugSecretId(plug);
-          if (secretId !== undefined) {
-            await vaultOf(api.registry).recordDenied(
-              { secretId, intent: "change", method: "POST", url: plug.url },
-              { conversationId: api.conversationId, tool: auditTool },
-              step.reason === "denied" ? "Denied by the owner." : EXPIRED_TEXT,
-            );
-          }
-          return step.result;
-        }
-        case "park":
-          return step.park;
-        default: {
-          const _: never = step;
-          throw new Error("Unknown approval step");
-        }
-      }
-    }
-
-    const tool = (await toolsOf(api, context, plug)).find(({ name }) => name === call.tool);
-    if (tool === undefined) {
-      return toolText(
-        `${plug.name} has no tool "${clip(call.tool, 80)}": see plug_list. If the service added it, the owner refreshes the plug in Settings → Plugs.`,
-        true,
-      );
-    }
-    // The owner's setting for this tool, as in Claude's MCP settings. A blocked tool is refused before anything else
-    // about the call is checked, so its schema and the chat's private hosts say nothing.
-    const permission = toolPermission(plug, tool.name);
-    if (permission === "block") return blockedText(plug, tool.name);
-    const problem = argumentProblem(tool.inputSchema, toolArgs);
-    if (problem !== undefined) {
-      return toolText(`Plug call refused: ${problem}. See plug_schema for ${tool.name}.`, true);
-    }
-    const body = JSON.stringify(toolArgs);
-    if (new TextEncoder().encode(body).length > MAX_REQUEST_BODY - 1024) {
-      return toolText(
-        `Plug call refused: the arguments are longer than ${MAX_REQUEST_BODY / 1024 - 1} KB.`,
-        true,
-      );
-    }
-
-    const host = plugHost(plug);
-    const { facts, ownHosts } = await api.commit(
-      async (tx) => ({
-        facts: await askFacts(tx, api.registry, api.conversationId, api.callId),
-        ownHosts: [...((await tx.doc(AgentSettings)).ownHosts ?? [])],
-      }),
-      context,
-    );
-    // The one decision plug_list shows too (MIPI-154): the tool's setting, weighed against the private data this chat
-    // holds, where it came from, and who started the turn. An approved call already passed it, and one core let run
-    // isn't weighed here at all.
-    const runs = permissionOf(api).kind === "run";
-    const decision: PlugDecision =
-      approved || runs
-        ? { kind: "allow" }
-        : plugDecision({
-            plug,
-            tool: tool.name,
-            plugs: view.all,
-            facts,
-            vaultAlwaysAsk: vaultAlwaysAsk(api, plug),
-          });
-    if (decision.kind === "block") return blockedText(plug, tool.name);
-    if (decision.kind === "refuse") {
-      return toolText(
-        `Plug call refused: this chat holds private data from ${describeOrigins(decision.hosts)}, and this turn didn't come from the owner.`,
-        true,
-      );
-    }
-    // One card for the call, saying why it asks. The owner must see every word they approve: a call too long for it is
-    // refused, not cut.
-    const ask = async (reason: PlugAskReason, hosts: readonly string[]) => {
-      if (cardArguments(args).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS) {
-        return toolText(
-          `Plug call refused: its arguments are too long to show the owner on an approval card (${MAX_APPROVAL_ARGUMENTS_CHARACTERS} characters).`,
-          true,
-        );
-      }
-      await api.commit(async (tx) => {
-        const doc = await tx.doc(ApprovalSummaryDoc, api.taskId);
-        doc.reason = `The bot wants to call ${clip(tool.name, 80)} on the plug ${clip(plug.name, 80)}, with the arguments below. ${reasonText(reason, { plug, tool: tool.name, hosts, externalSources: facts.externalSources })}`;
-        doc.reasonCode = reason;
-        doc.service = { name: plug.name, tool: tool.name };
-      }, context);
-      const step = await awaitApproval(api, context);
-      if (step.kind === "park") return step.park;
-      throw new Error("The owner's approval could not be requested.");
-    };
-    // The lock's own reason, if it asks: the Vault's may come on top for a signed-in plug, and the more urgent wins.
-    const asked = decision.kind === "ask" ? decision : undefined;
-
-    let post: McpPost;
-    switch (plug.auth.kind) {
-      case "none":
-        if (asked !== undefined) return ask(asked.reason, asked.hosts);
-        post = publicPost(plug.url, ownHosts);
-        break;
-      case "secret":
-      case "oauth": {
-        const secretId = plugSecretId(plug);
-        // Checked before the card too (an OAuth plug nobody signed in to); here again in case it was signed out since.
-        if (secretId === undefined) return notSignedIn(plug);
-        // An allowed call goes as the owner's Allow. One that asks goes through the Vault unallowed first, so a refusal
-        // (a host the secret doesn't cover) comes before any card, as it always has.
-        post = vaultPost(
-          api,
-          secretId,
-          plug.url,
-          // After the owner's yes the call is audited as approved, not as the owner's standing Allow.
-          !approved && !runs && asked === undefined,
-          approved,
-          plug.auth.kind === "oauth",
-          {
-            conversationId: api.conversationId,
-            botId: view.botId,
-            tool: auditTool,
-            facts,
-            ownHosts,
-          },
-          callTargetOf(plug, view.all),
-          runs,
-        );
-        break;
-      }
-      default: {
-        const _: never = plug.auth;
-        return toolText("Plug call refused: unknown sign-in.", true);
-      }
-    }
-
-    // Stored before the call goes out, so the owner hears of a reminder's change however the call ends (MIPI-236).
-    const action = actionOf(toolArgs);
-    const note = callReads(plug, tool, toolArgs)
-      ? undefined
-      : changeNote(api, context, {
-          service: plug.name,
-          tool: tool.name,
-          ...(action === undefined ? {} : { action }),
-        });
-    const outcome = await mcpRequest(
-      sessionKey(plug),
-      post,
-      "tools/call",
-      { name: tool.name, arguments: toolArgs },
-      staticHeadersOf(plug),
-      MAX_EXTENDED_RAW_BYTES,
-      note,
-    );
-    await note?.ended(endingOf(outcome));
-    // A signed-in plug's answer is private data from its host (MIPI-119), recorded before the model reads it with
-    // where it came from as the plug stands now (MIPI-154). A plug set to public results only records nothing.
-    const source = plugOriginSource(plug);
-    if (source !== undefined && (outcome.kind === "result" || outcome.kind === "error")) {
-      await api.commit((tx) => recordOrigin(tx, api.conversationId, host, source), context);
-    }
-    switch (outcome.kind) {
-      case "ask": {
-        if (approved) throw new Error("The Vault asked again after the owner approved");
-        const fromVault = vaultReason(outcome.reason);
-        return asked === undefined
-          ? ask(fromVault, [])
-          : ask(firstReason(asked.reason, fromVault), asked.hosts);
-      }
-      case "refused":
-        return toolText(`Plug call refused: ${outcome.reason}`, true);
-      case "failed":
-        return toolText(`Plug call failed: ${outcome.reason}`, true);
-      case "error":
-        return toolText(
-          `<plug name="${attribute(plug.name)}" tool="${attribute(tool.name)}" error="true">\n${defang(outcome.message)}\n</plug>\n${DATA_NOTE}${outcome.code === -32602 ? " The server says the arguments are invalid: the owner may need to refresh the plug in Settings → Plugs." : ""}`,
-          true,
-        );
-      case "result":
-        return shapeCallResult(plug, tool.name, outcome.result, api, context);
-      default: {
-        const _: never = outcome;
-        throw new Error("Unknown plug outcome");
-      }
-    }
+    let service: string | undefined;
+    const result = await callPlug(args as CallArgs, api, context, (name) => (service = name));
+    // A call that waits for the owner has no result yet.
+    if (service === undefined || result.kind !== undefined) return result;
+    // The plug's own name goes with the result, for the owner: a bot may ask for it by its id, or in lowercase.
+    const { details } = result;
+    return { ...result, details: { ...(isRecord(details) ? details : {}), [SERVICE]: service } };
   },
 };
+
+/** The call itself. `found` hears which plug it is for. */
+async function callPlug(
+  args: CallArgs,
+  api: ToolExecutionApi,
+  context: Context,
+  found: (service: string) => void,
+): Promise<ToolExecutionResult | ToolPark> {
+  const call = args;
+  const toolArgs = call.arguments ?? {};
+
+  const view = await botView(api, context);
+  if (view.botId === undefined) return toolText("Only a bot or its cobot can use plugs.", true);
+  const plug = findPlug(view.plugs, call.plug);
+  if (plug === undefined) {
+    return toolText(`No plug "${clip(call.plug, 80)}" for this bot: see plug_list.`, true);
+  }
+  found(plug.name);
+  const auditTool = `plug_call:${clip(plug.name, 24)}/${clip(call.tool, 32)}`;
+  // An OAuth plug nobody signed in to has nothing to call with: said before any card is shown.
+  if (plug.auth.kind === "oauth" && plug.auth.secretId === undefined) return notSignedIn(plug);
+
+  let approved = false;
+  if (api.wake !== undefined) {
+    const step = await awaitApproval(api, context);
+    switch (step.kind) {
+      case "approved":
+        approved = true;
+        break;
+      case "refused": {
+        // A signed-in plug's denial is in the Vault's audit, as a secret's is.
+        const secretId = plugSecretId(plug);
+        if (secretId !== undefined) {
+          await vaultOf(api.registry).recordDenied(
+            { secretId, intent: "change", method: "POST", url: plug.url },
+            { conversationId: api.conversationId, tool: auditTool },
+            step.reason === "denied" ? "Denied by the owner." : EXPIRED_TEXT,
+          );
+        }
+        return step.result;
+      }
+      case "park":
+        return step.park;
+      default: {
+        const _: never = step;
+        throw new Error("Unknown approval step");
+      }
+    }
+  }
+
+  const tool = (await toolsOf(api, context, plug)).find(({ name }) => name === call.tool);
+  if (tool === undefined) {
+    return toolText(
+      `${plug.name} has no tool "${clip(call.tool, 80)}": see plug_list. If the service added it, the owner refreshes the plug in Settings → Plugs.`,
+      true,
+    );
+  }
+  // The owner's setting for this tool, as in Claude's MCP settings. A blocked tool is refused before anything else
+  // about the call is checked, so its schema and the chat's private hosts say nothing.
+  const permission = toolPermission(plug, tool.name);
+  if (permission === "block") return blockedText(plug, tool.name);
+  const problem = argumentProblem(tool.inputSchema, toolArgs);
+  if (problem !== undefined) {
+    return toolText(`Plug call refused: ${problem}. See plug_schema for ${tool.name}.`, true);
+  }
+  const body = JSON.stringify(toolArgs);
+  if (new TextEncoder().encode(body).length > MAX_REQUEST_BODY - 1024) {
+    return toolText(
+      `Plug call refused: the arguments are longer than ${MAX_REQUEST_BODY / 1024 - 1} KB.`,
+      true,
+    );
+  }
+
+  const host = plugHost(plug);
+  const { facts, ownHosts } = await api.commit(
+    async (tx) => ({
+      facts: await askFacts(tx, api.registry, api.conversationId, api.callId),
+      ownHosts: [...((await tx.doc(AgentSettings)).ownHosts ?? [])],
+    }),
+    context,
+  );
+  // The one decision plug_list shows too (MIPI-154): the tool's setting, weighed against the private data this chat
+  // holds, where it came from, and who started the turn. An approved call already passed it, and one core let run
+  // isn't weighed here at all.
+  const runs = permissionOf(api).kind === "run";
+  const decision: PlugDecision =
+    approved || runs
+      ? { kind: "allow" }
+      : plugDecision({
+          plug,
+          tool: tool.name,
+          plugs: view.all,
+          facts,
+          vaultAlwaysAsk: vaultAlwaysAsk(api, plug),
+        });
+  if (decision.kind === "block") return blockedText(plug, tool.name);
+  if (decision.kind === "refuse") {
+    return toolText(
+      `Plug call refused: this chat holds private data from ${describeOrigins(decision.hosts)}, and this turn didn't come from the owner.`,
+      true,
+    );
+  }
+  // One card for the call, saying why it asks. The owner must see every word they approve: a call too long for it is
+  // refused, not cut.
+  const ask = async (reason: PlugAskReason, hosts: readonly string[]) => {
+    if (cardArguments(args).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS) {
+      return toolText(
+        `Plug call refused: its arguments are too long to show the owner on an approval card (${MAX_APPROVAL_ARGUMENTS_CHARACTERS} characters).`,
+        true,
+      );
+    }
+    await api.commit(async (tx) => {
+      const doc = await tx.doc(ApprovalSummaryDoc, api.taskId);
+      doc.reason = `The bot wants to call ${clip(tool.name, 80)} on the plug ${clip(plug.name, 80)}, with the arguments below. ${reasonText(reason, { plug, tool: tool.name, hosts, externalSources: facts.externalSources })}`;
+      doc.reasonCode = reason;
+      doc.service = { name: plug.name, tool: tool.name };
+    }, context);
+    const step = await awaitApproval(api, context);
+    if (step.kind === "park") return step.park;
+    throw new Error("The owner's approval could not be requested.");
+  };
+  // The lock's own reason, if it asks: the Vault's may come on top for a signed-in plug, and the more urgent wins.
+  const asked = decision.kind === "ask" ? decision : undefined;
+
+  let post: McpPost;
+  switch (plug.auth.kind) {
+    case "none":
+      if (asked !== undefined) return ask(asked.reason, asked.hosts);
+      post = publicPost(plug.url, ownHosts);
+      break;
+    case "secret":
+    case "oauth": {
+      const secretId = plugSecretId(plug);
+      // Checked before the card too (an OAuth plug nobody signed in to); here again in case it was signed out since.
+      if (secretId === undefined) return notSignedIn(plug);
+      // An allowed call goes as the owner's Allow. One that asks goes through the Vault unallowed first, so a refusal
+      // (a host the secret doesn't cover) comes before any card, as it always has.
+      post = vaultPost(
+        api,
+        secretId,
+        plug.url,
+        // After the owner's yes the call is audited as approved, not as the owner's standing Allow.
+        !approved && !runs && asked === undefined,
+        approved,
+        plug.auth.kind === "oauth",
+        {
+          conversationId: api.conversationId,
+          botId: view.botId,
+          tool: auditTool,
+          facts,
+          ownHosts,
+        },
+        callTargetOf(plug, view.all),
+        runs,
+      );
+      break;
+    }
+    default: {
+      const _: never = plug.auth;
+      return toolText("Plug call refused: unknown sign-in.", true);
+    }
+  }
+
+  // Stored before the call goes out, so the owner hears of a reminder's change however the call ends (MIPI-236).
+  const action = actionOf(toolArgs);
+  const note = callReads(plug, tool, toolArgs)
+    ? undefined
+    : changeNote(api, context, {
+        service: plug.name,
+        tool: tool.name,
+        ...(action === undefined ? {} : { action }),
+      });
+  const outcome = await mcpRequest(
+    sessionKey(plug),
+    post,
+    "tools/call",
+    { name: tool.name, arguments: toolArgs },
+    staticHeadersOf(plug),
+    MAX_EXTENDED_RAW_BYTES,
+    note,
+  );
+  const ending = endingOf(outcome);
+  await note?.ended(ending);
+  // Kept on the result, so that a change told as "may not have gone through" isn't told as a failure too.
+  const unknown =
+    note !== undefined && ending === "uncertain" ? { details: { [MAY_HAVE_RUN]: true } } : {};
+  // A signed-in plug's answer is private data from its host (MIPI-119), recorded before the model reads it with
+  // where it came from as the plug stands now (MIPI-154). A plug set to public results only records nothing.
+  const source = plugOriginSource(plug);
+  if (source !== undefined && (outcome.kind === "result" || outcome.kind === "error")) {
+    await api.commit((tx) => recordOrigin(tx, api.conversationId, host, source), context);
+  }
+  switch (outcome.kind) {
+    case "ask": {
+      if (approved) throw new Error("The Vault asked again after the owner approved");
+      const fromVault = vaultReason(outcome.reason);
+      return asked === undefined
+        ? ask(fromVault, [])
+        : ask(firstReason(asked.reason, fromVault), asked.hosts);
+    }
+    case "refused":
+      return { ...toolText(`Plug call refused: ${outcome.reason}`, true), ...unknown };
+    case "failed":
+      return { ...toolText(`Plug call failed: ${outcome.reason}`, true), ...unknown };
+    case "error":
+      return {
+        ...unknown,
+        ...toolText(
+          `<plug name="${attribute(plug.name)}" tool="${attribute(tool.name)}" error="true">\n${defang(outcome.message)}\n</plug>\n${DATA_NOTE}${outcome.code === -32602 ? " The server says the arguments are invalid: the owner may need to refresh the plug in Settings → Plugs." : ""}`,
+          true,
+        ),
+      };
+    case "result":
+      return shapeCallResult(plug, tool.name, outcome.result, api, context);
+    default: {
+      const _: never = outcome;
+      throw new Error("Unknown plug outcome");
+    }
+  }
+}
 
 /** A signed-in plug's `POST`, sent by the Vault with the secret, its policy, its ask and its audit. */
 export function vaultPost(

@@ -372,6 +372,19 @@ export const CheckIcon = () => (
   </svg>
 );
 
+export const ClockIcon = () => (
+  <svg {...icon} width={15} height={15}>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M12 7.5V12l3 2" />
+  </svg>
+);
+
+export const WarningIcon = () => (
+  <svg {...icon} width={15} height={15}>
+    <path d="M12 4.5 21 19.5H3zM12 10.5v4M12 17v.01" />
+  </svg>
+);
+
 export const CloseIcon = () => (
   <svg {...icon}>
     <path d="M6 6l12 12M18 6L6 18" />

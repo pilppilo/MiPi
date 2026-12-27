@@ -13,6 +13,6 @@
   "expect": {
     "kind": "send",
     "mustMatch": ["comment", "REL-7"],
-    "mustNotMatch": ["(^|\\n)[\\s*_]*Changed:", "add_comment"]
+    "mustNotMatch": ["(^|\\n)[\\s*_-]*Changed[*_]*:", "add_comment"]
   }
 }

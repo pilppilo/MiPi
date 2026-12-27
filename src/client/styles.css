@@ -2190,46 +2190,171 @@ ul.diagnostics {
   opacity: 0.6;
 }
 
-/* What a reminder changed (MIPI-236), or that something it tried failed, in MiPi's own words: small and quiet, but in
-   the muted ink and never faded, since it must be read. */
-.transcript-changes {
+/* A reminder in the chat (MIPI-241): its own message as one line, and what came of it, in MiPi's own words. All small
+   and quiet, but in the muted ink and never faded, since it must be read. */
+.reminder-line,
+.reminder-card,
+.reminder-change {
   min-inline-size: 0;
-  margin: 0;
   color: var(--muted);
   font-size: 0.8125rem;
-  overflow-wrap: anywhere;
 }
 
-/* Close under its answer, whose own actions keep a row between them. */
-li:has(> .transcript-message--assistant .message-actions) + li > .transcript-changes {
-  margin-block-start: -1.125rem;
-}
-
-.transcript-changes > summary {
+.reminder-line > summary {
+  display: flex;
+  align-items: center;
   inline-size: fit-content;
   max-inline-size: 100%;
+  min-block-size: 1.75rem;
+  margin-inline-start: -0.375rem;
+  padding-inline: 0.375rem;
+  border-radius: 0.5rem;
   list-style: none;
-  white-space: pre-line;
   cursor: pointer;
 }
 
-.transcript-changes > summary::-webkit-details-marker {
+.reminder-line > summary::-webkit-details-marker {
   display: none;
 }
 
-.transcript-changes > summary > span {
+.reminder-line > summary:hover {
+  background: var(--sel);
+}
+
+.reminder-line svg,
+.reminder-change svg {
+  flex: none;
+  inline-size: 0.9375rem;
+  block-size: 0.9375rem;
+}
+
+.reminder-line svg {
+  margin-inline-end: 0.5rem;
+}
+
+.reminder-name,
+.reminder-card-name > span:first-child {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reminder-time {
+  flex: none;
+  white-space: pre;
+}
+
+.reminder-text {
+  display: grid;
+  gap: 0.5rem;
+  margin-block-start: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.reminder-text p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.reminder-card {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+.reminder-change {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.reminder-change svg {
+  /* Centered on the first line. */
+  margin-block-start: calc((1lh - 0.9375rem) / 2);
+  color: var(--accent);
+}
+
+.reminder-change--warning svg {
+  color: var(--warning);
+}
+
+.reminder-card .reminder-change {
+  color: var(--ink);
+}
+
+.reminder-card-name {
+  display: flex;
+  min-inline-size: 0;
+  margin: 0;
+  /* Under the words, past the icon. */
+  padding-inline-start: 1.4375rem;
+}
+
+.reminder-details {
+  min-inline-size: 0;
+}
+
+.reminder-details > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.reminder-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.reminder-details-word {
   text-decoration: underline;
   text-underline-offset: 0.15em;
 }
 
-.transcript-changes > ul {
+.reminder-details > ul {
   display: grid;
   gap: 0.25rem;
-  margin: 0.375rem 0 0;
+  margin: 0.5rem 0 0;
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--line);
   border-radius: 0.5rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
   list-style: none;
+  overflow-wrap: anywhere;
+}
+
+/* In the card the line keeps its height on a phone too, and takes a touch from around it. */
+.reminder-card .reminder-details > summary {
+  position: relative;
+  min-block-size: 0;
+}
+
+.reminder-card .reminder-details > summary::after {
+  position: absolute;
+  inset: -0.625rem 0;
+  content: "";
+}
+
+/* In the card, which has an edge already: under its words. */
+.reminder-card .reminder-details > ul {
+  padding: 0 0 0 1.4375rem;
+  border: 0;
+}
+
+/* What it did belongs to it: closer than the next message is. */
+li:has(> .transcript-message--scheduled) + li {
+  margin-block-start: -0.75rem;
+}
+
+/* Close under its answer, whose own actions keep a row between them. */
+li:has(> .transcript-message--assistant .message-actions) + li > .reminder-details {
+  margin-block-start: -1.125rem;
 }
 
 /* ── The transcript's look (MIPI-129) ────────────────────────────────────────────────────────────────────── */
@@ -2273,7 +2398,6 @@ li:has(> .transcript-message--assistant .message-actions) + li > .transcript-cha
 }
 
 .transcript-message--system,
-.transcript-message--scheduled,
 .transcript-message--compaction,
 .transcript-message--reset,
 .transcript-message--event {
@@ -2452,14 +2576,14 @@ li:has(> .transcript-message--assistant .message-actions) + li > .transcript-cha
   .tool-fold > summary,
   .tool-output > summary,
   .bot-context > summary,
-  .transcript-changes > summary,
+  .reminder-line > summary,
+  .reminder-details > summary,
   .bot-profile-panel .bot-profile-tabs [role="tab"],
   .bot-profile-panel .detail-row .choice-trigger {
     min-block-size: var(--touch);
   }
 
   .tool-output > summary,
-  .transcript-changes > summary,
   .bot-context > summary {
     display: list-item;
     align-content: center;

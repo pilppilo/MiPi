@@ -279,7 +279,7 @@ describe("Stop (MIPI-71)", () => {
       expect(agent.sent).toEqual([
         {
           chatId: CHAT,
-          text: expect.stringMatching(/^Something your reminder "Check the soil" tried/),
+          text: expect.stringMatching(/^Your reminder "Check the soil": schedule didn't work: /),
         },
       ]);
     });
