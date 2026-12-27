@@ -2,7 +2,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { activityText, WorkerStatusBar, workersOf } from "../src/client/WorkerStatusBar.tsx";
 import { stoppingConversations } from "../src/client/session/stopping.ts";
-import type { TaskGraph, WorkerActivity, WorkerSummary } from "../src/protocol.ts";
+import type {
+  PlanStepStatus,
+  PlanSummary,
+  TaskGraph,
+  WorkerActivity,
+  WorkerSummary,
+} from "../src/protocol.ts";
 import { cleanup, click, mount } from "./helpers/dom.tsx";
 
 afterEach(cleanup);
@@ -103,6 +109,73 @@ describe("the strip", () => {
     expect(activityText({ kind: "tools", names: ["bash", "powershell"] })).toBe(
       "is running commands on your computer",
     );
+  });
+});
+
+describe("a plan in the box (MIPI-174)", () => {
+  const plan = (...statuses: PlanStepStatus[]): PlanSummary => ({
+    entries: statuses.map((status, at) => ({ id: `s${at}`, content: `Step ${at + 1}`, status })),
+    updatedAt: 1,
+  });
+  const toggle = (container: HTMLElement) =>
+    container.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  const steps = (container: HTMLElement) =>
+    [...container.querySelectorAll(".plan-step")].map((step) => step.textContent);
+
+  it("names the step a bot is on, counts them without the dropped one, and opens to the list", () => {
+    const { container, onOpen } = show([
+      row(
+        6,
+        { kind: "thinking" },
+        { plan: plan("completed", "cancelled", "in_progress", "pending"), more: 1 },
+      ),
+    ]);
+    expect(container.textContent).toContain("Coder · Step 3");
+    expect(container.textContent).toContain("1 of 3 · Fix the test · 1 more");
+    expect(steps(container)).toEqual([]);
+    click(toggle(container));
+    expect(toggle(container).getAttribute("aria-expanded")).toBe("true");
+    expect(steps(container)).toEqual([
+      "Done: Step 1",
+      "Dropped: Step 2",
+      "Now: Step 3",
+      "To do: Step 4",
+    ]);
+    expect(onOpen).not.toHaveBeenCalled();
+    click(toggle(container));
+    expect(steps(container)).toEqual([]);
+  });
+
+  it("says what the bot does where the plan can't: it waits, stops, or has no step left", () => {
+    const text = (activity: WorkerActivity, of: PlanSummary) =>
+      show([row(6, activity, { plan: of })]).container.textContent;
+    const open = plan("in_progress", "pending");
+    expect(text({ kind: "approval" }, open)).toContain("Coder needs your yes");
+    expect(text({ kind: "stopping" }, open)).toContain("Coder is stopping");
+    expect(text({ kind: "queued" }, open)).toContain("Coder is waiting its turn");
+    expect(text({ kind: "thinking" }, plan("completed"))).toContain("Coder is thinking1 of 1");
+    expect(text({ kind: "thinking" }, plan("cancelled"))).toContain(
+      "Coder is thinkingFix the test",
+    );
+  });
+
+  it("shows the open chat's own plan above the bots', with nothing to open or stop", () => {
+    const own = { plan: plan("completed", "in_progress"), working: true };
+    const { container } = show([row(6, { kind: "thinking" })], { own });
+    const [first, second] = [...container.querySelectorAll(".worker-item")];
+    expect(first?.textContent).toBe("Step 21 of 2");
+    expect(first?.querySelectorAll("button")).toHaveLength(1);
+    expect(first?.querySelector(".worker-mark--working")).not.toBeNull();
+    expect(second?.textContent).toContain("Coder is thinking");
+    // Alone too, and still once nothing runs or no step is left.
+    const idle = show([], { own: { ...own, working: false } }).container;
+    expect(idle.textContent).toBe("Step 21 of 2");
+    expect(idle.querySelector(".worker-mark--working")).toBeNull();
+    const done = show([], { own: { plan: plan("completed", "completed"), working: true } });
+    expect(done.container.textContent).toBe("Plan done2 of 2");
+    expect(done.container.querySelector(".worker-mark--working")).toBeNull();
+    const dropped = show([], { own: { plan: plan("cancelled"), working: false } });
+    expect(dropped.container.textContent).toBe("Plan dropped");
   });
 });
 

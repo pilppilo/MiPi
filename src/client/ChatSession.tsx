@@ -301,6 +301,8 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const approvalsElsewhere = approvals.filter(
     ({ conversationId }) => conversationId !== activeConversationId,
   );
+  const ownPlan =
+    activeConversationId === undefined ? undefined : session.plans.get(activeConversationId);
   const activityCount = Object.keys(activityGraph?.tasks ?? {}).length;
   // The Workbench's Browser can open from Chat (MIPI-118 PR 3c) where the agent has both.
   const canOpenBrowser = hasBrowser && spaces.some(({ id }) => id === "workbench");
@@ -969,7 +971,14 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
 
             {space === "chat" ? (
               <WorkerStatusBar
+                // Its own plan opens closed in every chat.
+                key={activeConversationId}
                 workers={workersOf(session.workers, activeConversationId)}
+                own={
+                  ownPlan === undefined
+                    ? undefined
+                    : { plan: ownPlan, working: activeConversation?.live?.active === true }
+                }
                 label={(id) => {
                   const bot = session.conversations.find((summary) => summary.id === id);
                   return bot === undefined ? "Bot" : conversationLabel(bot);
