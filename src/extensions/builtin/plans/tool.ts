@@ -28,33 +28,14 @@ const text = (value: string) => ({ output: [{ type: "text" as const, text: value
  * When to plan, when not to, and how, with examples. The structure, the whole list on every call and the four statuses
  * follow OpenCode's `todowrite` (MIT, see LICENSES/opencode.txt), in MiPi's own words and for its kind of work.
  */
-export const UPDATE_PLAN_DESCRIPTION = `Keep the plan for the work you are on. The owner sees it as your progress.
+export const UPDATE_PLAN_DESCRIPTION = `Create and update the plan for the work you are on. The owner sees it as your working plan.
 
-Call it first, before any other tool, when:
-- the work takes three or more steps, such as looking up several things and comparing them
-- you are asked for several things in one message, or given a list
-- another bot hands you work like that
-Call it on the way, before you go on, when a job turns out to have three or more steps left.
-When in doubt, make the plan.
+Use it proactively, before any other tool, when a task has 3 or more distinct steps, or when you are given several tasks, by the owner or by another bot. Skip it for a single simple task or a purely conversational request. When in doubt, use it.
 
-Don't call it for a chat, a question you can answer, or one or two quick actions, also when the second follows from the first.
-
-Examples:
-- "Compare these three hotels and tell me which to book": plan first: find the three hotels' pages, read their prices and reviews, compare them and pick.
-- "Find a dentist who is open on Mondays, check my notes for the last visit, and draft a message to book": plan first.
-- Another bot: "Check these three suppliers and send back their prices": plan first, the same as for the owner: find the three price pages, read them, send back the prices.
-- "What do I need for a visa?", and the first page sends you to a page for each document: plan then, before you open them.
-- "What time does the pharmacy close?": no plan.
-- "Look up tomorrow's weather and set a reminder for an umbrella": no plan.
-
-How:
-- Make the steps in the order you work, so that one is finished before the next starts. What you look up at the same time is one step: "read the three pages", not a step for each page. Only what you do one after another gets a step of its own.
-- Send the full list every time; it replaces the last one.
-- Keep one step in_progress. When a step is really done, mark it completed and start the next in the same call, beside your next tool call: once the searches are back, for example, the call that opens the pages comes with the search step completed. Don't save the updates for the end.
-- Mark a step you drop cancelled, instead of removing it. Add steps you find on the way.
-- When a job is called off, mark its open steps cancelled before you answer: the owner still sees the plan until you do, whatever you say.
-- When the work is done, mark the last step completed, and write your answer after that call, in full. Never write it beside the call: only your last message reaches whoever asked.
-- Leave entries out to read the plan back when you no longer see it. Send an empty list to clear it.`;
+- Send the full list on every call; it replaces the previous one. Leave entries out to read it back. An empty list clears it.
+- Mark a step in_progress before you begin it, one at a time, and completed immediately when it's actually done. Never batch completions.
+- Mark the steps of a job that is called off cancelled before you answer.
+- When the last step is completed, write your whole answer in your next message, not beside the call.`;
 
 /** What reading the plan back answers when there is none. */
 export const NO_PLAN = "There is no plan for the work you are on.";
@@ -63,15 +44,10 @@ export const NO_PLAN = "There is no plan for the work you are on.";
 export function savedText(sent: readonly SentStep[]): string {
   if (sent.length === 0) return "Plan cleared.";
   const planned = `Plan saved: ${planText(sent)}`;
-  if (sent.some(isPlanStepOpen)) return `${planned}${KEEP_CURRENT}`;
+  if (sent.some(isPlanStepOpen)) return planned;
   if (!isDone(sent)) return planned;
   return `${planned}${ANSWER_NEXT}${isCutShort(sent) ? CALLED_OFF : ""}`;
 }
-
-/** Without it, a plan often stands still while the work is done, and then goes from nothing to all of it. */
-const KEEP_CURRENT =
-  "\n\nThe owner watches this list. Each time results come back, look which steps they finished, in any order, and " +
-  `call ${UPDATE_PLAN_TOOL_NAME} with those completed, together with your next calls.`;
 
 /** Every step closed, and some of them done: a job dropped whole has nothing to report. */
 const isDone = (sent: readonly SentStep[]): boolean =>
