@@ -2551,6 +2551,11 @@ li:has(> .transcript-message--assistant .message-actions) + li > .reminder-detai
   font-size: 0.8125rem;
 }
 
+/* A provider's error can be one long word. */
+.transcript-note {
+  overflow-wrap: anywhere;
+}
+
 /* Touch sizes for the small controls in messages and a bot's details. */
 @media (pointer: coarse), (width < 44rem) {
   /* A slim header with a full-size target: it takes the header's own padding first, so it stays off the code. */

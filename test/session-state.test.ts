@@ -486,18 +486,59 @@ describe("session state", () => {
       state,
       viewOf([], {
         "pi.live": {
-          compactionFailure: { taskId: 10, trigger: "manual", error: "summary failed" },
+          compactionFailure: {
+            taskId: 10,
+            trigger: "manual",
+            error: 'Summarization failed: 402: {"error":{"message":"No credits remaining"}}',
+          },
         },
       }),
     );
     expect(state.snapshots[1]?.failure).toEqual({
       taskId: 10,
       kind: "Compaction",
-      message: "summary failed",
+      message: "No credits remaining (402)",
     });
 
     state = show(state, viewOf([], { "pi.live": { run: { taskId: 11, inputs: [12], turns: 0 } } }));
     expect(state.snapshots[1]?.failure).toBeUndefined();
+  });
+
+  it("drops an old compaction failure once the chat works again (MIPI-243)", () => {
+    const compactionFailure = { taskId: 10, trigger: "threshold", error: "summary failed" };
+    const reply = (byTaskId: number, more: object = {}) => ({
+      id: 20,
+      conversationId: 1,
+      kind: "pi.assistant",
+      byTaskId,
+      model: [{ ...assistant("Hello"), ...more }],
+    });
+    const failure = (live: object, entries: readonly object[] = []) =>
+      show(initialSessionState, viewOf(entries, { "pi.live": { compactionFailure, ...live } }))
+        .snapshots[1]?.failure?.kind;
+    const compacting = (taskId: number) => ({
+      compactions: [{ taskId, trigger: "threshold", blocking: false, attempt: 1 }],
+    });
+
+    // The turn it failed beside, and that turn's answer, are older than it.
+    expect(failure({ run: { taskId: 9, inputs: [3], turns: 0 } })).toBe("Compaction");
+    expect(failure(compacting(9))).toBe("Compaction");
+    expect(failure({}, [reply(9)])).toBe("Compaction");
+
+    expect(failure({ run: { taskId: 11, inputs: [3], turns: 0 } })).toBeUndefined();
+    expect(failure(compacting(11))).toBeUndefined();
+    expect(failure({}, [reply(11)])).toBeUndefined();
+
+    // A later message that isn't a reply says nothing about whether the chat works.
+    expect(failure({}, [reply(11, { stopReason: "error" })])).toBe("Compaction");
+    expect(failure({}, [reply(11, { stopReason: "aborted" })])).toBe("Compaction");
+    expect(failure({}, [{ ...user(20, "Hi"), byTaskId: 11 }])).toBe("Compaction");
+    const pause = { type: "toolCall", id: `${PAUSE_CALL}_19`, name: PAUSE_CALL, arguments: {} };
+    expect(failure({}, [reply(11, { content: [pause] })])).toBe("Compaction");
+
+    // A compaction the reply waited for fails the run too: that is what shows.
+    const runFailure = { taskId: 11, inputs: [3], reason: "model_error", detail: "No credits" };
+    expect(failure({ runFailure })).toBe("Run");
   });
 
   it("counts the mark a Stop leaves as a system entry, hidden from the chat (MIPI-71)", () => {
