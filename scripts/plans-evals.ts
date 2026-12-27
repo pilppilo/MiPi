@@ -21,7 +21,7 @@ import {
 } from "../src/extensions/builtin/plans/plan.ts";
 import { preparePlanArguments } from "../src/extensions/builtin/plans/prepare.ts";
 import { withPlanReminder } from "../src/extensions/builtin/plans/reminder.ts";
-import { UPDATE_PLAN_TOOL_NAME } from "../src/extensions/builtin/plans/tool.ts";
+import { savedText, UPDATE_PLAN_TOOL_NAME } from "../src/extensions/builtin/plans/tool.ts";
 import { SCHEDULE_TOOL_NAME } from "../src/extensions/builtin/reminders/schedule.ts";
 import { WEB_FETCH_TOOL_NAME } from "../src/extensions/builtin/web-fetch/definition.ts";
 import { fencedAnswer } from "../src/extensions/builtin/web-fetch/fenced.ts";
@@ -43,6 +43,9 @@ import {
 
 /** The most model requests one run may take: a plan adds some. */
 export const MAX_ROUNDS = 16;
+
+/** A Tuesday morning, so "on Saturday" means the same in every run. */
+const NOW = Date.UTC(2026, 11, 29, 16);
 
 const MESSAGE_BOT_TOOL = "message_bot";
 
@@ -257,7 +260,7 @@ function answerCall(
         );
       }
       state.plan = withIds(state.plan, sent);
-      return fine(sent.length === 0 ? "Plan cleared." : `Plan saved: ${planText(sent)}`);
+      return fine(savedText(sent));
     }
     case WEB_SEARCH_TOOL_NAME: {
       const query = String(args.query);
@@ -318,7 +321,7 @@ const said = (
   }) satisfies Message;
 
 function openingMessages(test: PlansEval): Message[] {
-  const now = Date.now();
+  const now = NOW;
   const user = (content: string): Message => ({ role: "user", content, timestamp: now });
   const past = test.handedOver;
   if (past !== undefined) {

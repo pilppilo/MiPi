@@ -1,6 +1,6 @@
 /**
  * The `plans` built-in (MIPI-174): `update_plan`, the plan each chat keeps (`plan.ts`), and what of it the owner sees
- * from outside the chat (core's `conversationSummary`). A document, a tool and one reminder
+ * from outside the chat (core's `conversationSummary`). A document, a tool and two reminders
  * (`reminder.ts`), with no task, so nothing is left asleep
  * where it is changed or taken out.
  */
@@ -20,7 +20,7 @@ export const PLANS_SECTION_TEXT =
   "nobody asked for a plan. It is such work when you are asked for several things, or to look up several things and " +
   "bring them together, by the owner or by another bot. When a job turns out bigger than it looked, such as a page that " +
   "sends you to several others, write the plan then, before you go on. Update the plan as each step is done, not all at " +
-  "the end, and mark the last step completed before you write your final answer. Make no plan for a chat, a question " +
+  "the end, and mark the last step completed; then write your full answer in a message of its own. Make no plan for a chat, a question " +
   "you can answer, or one or two quick actions. The owner sees the plan, so don't repeat it in your messages.";
 
 export const plansSection = section("plans", (input) =>

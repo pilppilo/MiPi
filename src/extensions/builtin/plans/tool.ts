@@ -7,7 +7,7 @@ import { activeAssignmentIds } from "../../../agent/bot-messages.ts";
 import { plainResetSince } from "../../../agent/conversation-summaries.ts";
 import type { ToolRegistration } from "../../../agent/pi/durable.ts";
 import { arr, obj, oneOf, opt, str } from "../../../agent/pi/schema.ts";
-import { PLAN_STEP_STATUSES } from "../../../protocol.ts";
+import { isPlanStepOpen, PLAN_STEP_STATUSES } from "../../../protocol.ts";
 import {
   isForCurrentWork,
   MAX_PLAN_STEPS,
@@ -51,8 +51,22 @@ How:
 - Send the full list every time; it replaces the last one.
 - Keep one step in_progress. When a step is really done, mark it completed and start the next in the same call, beside your next tool call. Don't save the updates for the end.
 - Mark a step you drop cancelled, instead of removing it. Add steps you find on the way.
-- Mark the last step completed before your final answer.
+- When the work is done, mark the last step completed, and write your answer after that call, in full. Never write it beside the call: only your last message reaches whoever asked.
 - Leave entries out to read the plan back when you no longer see it. Send an empty list to clear it.`;
+
+/** What a saved list is answered with. Once every step is closed, it says where the answer goes. */
+export const savedText = (sent: readonly SentStep[]): string =>
+  sent.length === 0
+    ? "Plan cleared."
+    : `Plan saved: ${planText(sent)}${sent.some(isPlanStepOpen) ? "" : ANSWER_NEXT}`;
+
+/**
+ * Some models write the answer beside the call that closes the plan, and then end with a line that only points to it. An
+ * answer that leaves the chat (Telegram, another bot) is the run's last message alone, so what they found would be lost.
+ */
+const ANSWER_NEXT =
+  "\n\nNow write your whole answer, with everything you found, also what you already wrote beside a call: only your " +
+  "next message reaches whoever asked.";
 
 export const updatePlanTool: ToolRegistration = {
   name: UPDATE_PLAN_TOOL_NAME,
@@ -105,7 +119,7 @@ export const updatePlanTool: ToolRegistration = {
       plan.entry = newest;
       if (active.length === 0) delete plan.assignmentIds;
       else plan.assignmentIds = active;
-      return text(sent.length === 0 ? "Plan cleared." : `Plan saved: ${planText(sent)}`);
+      return text(savedText(sent));
     }, context);
   },
 };
