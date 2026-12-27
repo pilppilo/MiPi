@@ -67,7 +67,7 @@ import { usePhoneViewport } from "./phone-viewport.ts";
 import { TOUCH_INPUT, useMedia } from "./useMedia.ts";
 import { usePiSession } from "./usePiSession.ts";
 import { Workbench } from "./Workbench.tsx";
-import { workerApprovals, WorkerStatusBar, workersOf } from "./WorkerStatusBar.tsx";
+import { workerApprovals, WorkerBox, workersOf } from "./WorkerStatusBar.tsx";
 import { WorkbenchBrowser } from "./WorkbenchBrowser.tsx";
 import { browserActivity, browserTakeoverRequests } from "./session/browser-activity.ts";
 
@@ -987,8 +987,8 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
             ) : null}
 
             {space === "chat" ? (
-              <WorkerStatusBar
-                // Its own plan opens closed in every chat.
+              <WorkerBox
+                // It opens closed in every chat.
                 key={activeConversationId}
                 workers={workers}
                 own={

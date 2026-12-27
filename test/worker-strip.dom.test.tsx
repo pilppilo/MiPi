@@ -2,7 +2,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   activityText,
+  planInChat,
   workerApprovals,
+  WorkerBox,
   WorkerStatusBar,
   workersOf,
 } from "../src/client/WorkerStatusBar.tsx";
@@ -276,6 +278,85 @@ describe("a plan in the box (MIPI-174)", () => {
     tall = 300;
     expect(opened(...before, "in_progress")).toBe(6 * 300);
     vi.restoreAllMocks();
+  });
+});
+
+describe("the slim row (MIPI-245)", () => {
+  const plan = (...statuses: PlanStepStatus[]): PlanSummary => ({
+    entries: statuses.map((status, at) => ({ id: `s${at}`, content: `Step ${at + 1}`, status })),
+    updatedAt: 1,
+  });
+  const own = { plan: plan("completed", "in_progress"), working: true, approval: false };
+  const box = (overrides: Partial<Parameters<typeof WorkerBox>[0]> = {}) => (
+    <WorkerBox
+      workers={[]}
+      label={(id) => names.get(id) ?? "Bot"}
+      stopping={new Set()}
+      onOpen={() => {}}
+      onStop={() => {}}
+      {...overrides}
+    />
+  );
+  const slim = (host: HTMLElement) => host.querySelector<HTMLButtonElement>(".worker-slim")!;
+  const says = (overrides: Parameters<typeof box>[0]) =>
+    slim(mount(box(overrides)).host).textContent;
+
+  it("is one row for everything at work, and opens to every row and closes again", () => {
+    const { host } = mount(
+      box({
+        own,
+        workers: [
+          row(6, { kind: "thinking" }, { plan: plan("in_progress", "pending") }),
+          row(9, { kind: "queued" }),
+        ],
+      }),
+    );
+    expect(host.textContent).toBe("Coder · Step 1, 0 of 2+2, and 2 more");
+    expect(host.querySelector('button[aria-label="Stop Coder"]')).toBeNull();
+    click(slim(host));
+    expect(slim(host).getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelectorAll(".worker-item")).toHaveLength(3);
+    expect(host.querySelector('button[aria-label="Stop Coder"]')).not.toBeNull();
+    // Several to choose from: no list is open yet.
+    expect(host.querySelector(".plan-steps")).toBeNull();
+    click(slim(host));
+    expect(host.querySelector(".worker-item")).toBeNull();
+  });
+
+  it("names what waits for the owner first, then who works, then the chat's plan, then who only waits", () => {
+    const busy = row(6, { kind: "thinking" });
+    const asks = row(9, { kind: "approval" });
+    const queued = row(6, { kind: "queued" });
+    expect(says({ own, workers: [busy, asks] })).toMatch(/^Reader needs your yes/);
+    expect(says({ own: { ...own, approval: true }, workers: [busy] })).toMatch(/^Step 2/);
+    expect(says({ own, workers: [queued, row(9, { kind: "thinking" })] })).toMatch(/^Reader is/);
+    expect(says({ own, workers: [queued] })).toMatch(/^Step 2/);
+    expect(says({ workers: [queued] })).toMatch(/^Coder is waiting its turn/);
+    // Its Stop was pressed: it no longer waits for a yes.
+    expect(says({ workers: [asks], stopping: new Set([9]) })).toMatch(/^Reader is stopping/);
+  });
+
+  it("opens the list of a single plan with it, and starts closed with the next work", () => {
+    const ui = mount(box({ own }));
+    click(slim(ui.host));
+    expect(ui.host.querySelectorAll(".plan-step")).toHaveLength(2);
+    ui.rerender(box());
+    expect(ui.host.textContent).toBe("");
+    ui.rerender(box({ own }));
+    expect(slim(ui.host).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("leaves out a plan with steps left once nothing works for the chat, never a finished one", () => {
+    const idle = { ...own, working: false };
+    expect(planInChat(own, [])).toBe(own);
+    expect(planInChat(idle, [])).toBeUndefined();
+    expect(mount(box({ own: idle })).host.textContent).toBe("");
+    // The chat waits for a bot it gave the work to, or for the owner.
+    expect(planInChat(idle, [row(6, { kind: "queued" })])).toBe(idle);
+    const asks = { ...idle, approval: true };
+    expect(planInChat(asks, [])).toBe(asks);
+    const done = { ...idle, plan: plan("completed", "cancelled") };
+    expect(planInChat(done, [])).toBe(done);
   });
 });
 

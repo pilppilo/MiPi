@@ -237,7 +237,7 @@
 }
 
 /* What it covers would show around a short panel. */
-:is(.worker-strip, .browser-line, .approval-cards):has(~ .prompt-bar.is-choosing) {
+:is(.worker-box, .browser-line, .approval-cards):has(~ .prompt-bar.is-choosing) {
   visibility: hidden;
 }
 

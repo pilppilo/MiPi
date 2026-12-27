@@ -106,13 +106,19 @@ describe("what holds MiPi, in the chat header (MIPI-82)", () => {
       updatedAt: 1,
     };
     mocked.plans = new Map([[2, plan]]);
-    expect(render()).not.toContain("worker-strip");
+    expect(render()).not.toContain("worker-box");
     mocked.plans = new Map([[1, plan]]);
+    // Left over: nothing works on it (MIPI-245).
+    expect(render()).not.toContain("worker-box");
+    mocked.workers = [
+      { conversationId: 2, parentId: 1, task: "Help", more: 0, activity: { kind: "queued" } },
+    ];
     const html = render();
     mocked.plans = new Map();
+    mocked.workers = [];
     expect(html).toContain("Read them");
     expect(html).toContain("1 of 2");
-    expect(html.indexOf("worker-strip")).toBeLessThan(html.indexOf("prompt-bar"));
+    expect(html.indexOf("worker-box")).toBeLessThan(html.indexOf("prompt-bar"));
   });
 
   it("shows the card of a bot at work for this chat after its own, below the box (MIPI-174)", () => {
@@ -142,7 +148,7 @@ describe("what holds MiPi, in the chat header (MIPI-82)", () => {
     mocked.approvals = [];
     expect(cards(both).match(/class="approval-card"/g)).toHaveLength(2);
     expect(cards(both).indexOf("MiPi saves")).toBeLessThan(cards(both).indexOf("Rex files"));
-    expect(both.indexOf("worker-strip")).toBeLessThan(both.indexOf("approval-cards--chat"));
+    expect(both.indexOf("worker-box")).toBeLessThan(both.indexOf("approval-cards--chat"));
     // Rex asks for something else while this chat's work waits: that stays in Rex's chat.
     expect(cards(queued)).toContain("MiPi saves");
     expect(cards(queued)).not.toContain("Rex files");
