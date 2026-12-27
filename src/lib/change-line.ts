@@ -185,10 +185,11 @@ export const subjectNames = (subject: string): string =>
         .replaceAll('", The reminder "', ", ")
     : subject;
 
-/** Tells that something the bot tried stayed failed, with no tool's name and nothing a service said. */
-export function failedText(subject: string): string {
-  const who = shownSubject(subject);
-  return `Something ${who.replace(/^(?:Your|The) /, (word) => word.toLowerCase())} tried didn't work.`;
+/** What failed, with whose work it was: `Your reminder "Tidy": a request to Plane failed.` */
+export function failedText(subject: string, failures: readonly string[]): string {
+  const [first = "", ...rest] = failures;
+  const line = `${shownSubject(subject)}: ${first.slice(0, 1).toLowerCase()}${first.slice(1)}`;
+  return [line, ...rest].join("\n");
 }
 
 /**

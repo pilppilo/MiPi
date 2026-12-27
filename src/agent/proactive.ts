@@ -60,6 +60,7 @@ import {
   toldAsUncertain,
   warningLine,
 } from "../lib/change-line.ts";
+import { failedCall, failureLines } from "../lib/failed-call.ts";
 import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
 import { changesOf, RunChanges } from "./run-changes.ts";
 import { isPause, isPauseResult } from "./pauses.ts";
@@ -92,6 +93,8 @@ export const BOT_RUN_ROUND_LIMIT = 20;
 export const RECENT_SENDS_KEPT = 10;
 /** Runs, stops and tool errors kept for reconciliation; far more than are ever waiting at once. */
 const RECORDS_KEPT = 100;
+/** How much of a failed tool's own words is kept, with room for the fence around a service's. */
+const MAX_KEPT_REASON = 320;
 
 export const CAP_NOTICE =
   "Daily round cap reached: bot work stops until tomorrow, unless you raise it in Settings → Usage.";
@@ -473,7 +476,7 @@ export const RoundBudget = defineTask<
           .trim();
         failed.push({
           tool: message.toolName,
-          reason: text.slice(0, 160) || "failed",
+          reason: text.slice(0, MAX_KEPT_REASON) || "failed",
           ...(assistant === undefined ? {} : { entry: assistant, call: message.toolCallId }),
         });
       }
@@ -568,6 +571,29 @@ async function fixedBy(
     if (attempt !== undefined && worked.some((later) => fixes(later, attempt))) fixed.add(at);
   }
   return fixed;
+}
+
+/** What failed, a sentence each, by the calls themselves where they are known. */
+async function failuresOf(
+  tx: Tx,
+  errors: ProactiveState["toolErrors"],
+): Promise<readonly string[]> {
+  const failures: string[] = [];
+  for (const { tool, reason, entry, call } of errors) {
+    const attempt =
+      entry === undefined || call === undefined
+        ? undefined
+        : attemptOf(await tx.entry(entry as EntryId), call);
+    const words = tool.replace(/[_.-]+/g, " ").trim();
+    failures.push(
+      failedCall(
+        attempt ?? { name: tool, args: undefined },
+        reason === "failed" ? "" : reason,
+        `${words.slice(0, 1).toUpperCase()}${words.slice(1)}`,
+      ),
+    );
+  }
+  return failureLines(failures);
 }
 
 /** Tool rounds a run may take, by whether it has bot work in it. */
@@ -1272,7 +1298,7 @@ export async function reconcileAnswers(
       // A change that may not have gone through says so in its own line, and isn't told as a failed tool too.
       if (errors.length > 0 && !toldAsUncertain(errors.length, own?.changes ?? [])) {
         const subject = isBot(input) ? "The bot follow-up" : subjectOf(input);
-        const notice = `${failedText(subject)} The chat has the details.`;
+        const notice = failedText(subject, await failuresOf(tx, errors));
         await send(destination, {
           id: `tool-error:${input.submissionId}`,
           text: withLine(own, destination, quiet ? notice : `${notice}\n\n${text}`, !quiet),

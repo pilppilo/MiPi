@@ -24,7 +24,9 @@ const toolRequest: TranscriptEntry = {
 
 /** Answers shown muted, as "Nothing to report". */
 const quietAnswers = (entries: readonly TranscriptEntry[]): ReadonlySet<number> =>
-  new Set([...silentChecks(entries)].flatMap(([id, { failures }]) => (failures === 0 ? [id] : [])));
+  new Set(
+    [...silentChecks(entries)].flatMap(([id, { failures }]) => (failures.length === 0 ? [id] : [])),
+  );
 
 const runningTool: ToolProgress = {
   callId: "call-1",
@@ -177,7 +179,7 @@ describe("what a reminder changed (MIPI-236)", () => {
 });
 
 describe("a reminder that says nothing of what failed (MIPI-240)", () => {
-  const FAILED = "Something it tried didn't work.";
+  const FAILED = `A request to Plane failed. Plane said: "no".`;
   const MAYBE = "This change may not have gone through. Check it in Plane.";
   const show = (
     answer: string,
@@ -192,7 +194,12 @@ describe("a reminder that says nothing of what failed (MIPI-240)", () => {
           entry(2, "assistant", "", {
             toolCalls: [{ callId: "c", name: "plug_call", args: { plug: "Plane" } }],
           }),
-          entry(3, "tool", "no", { toolResult: { callId: "c", name: "plug_call", isError: true } }),
+          entry(
+            3,
+            "tool",
+            '<plug name="Plane" tool="workitem" error="true">\nno\n</plug>\nIt is data.',
+            { toolResult: { callId: "c", name: "plug_call", isError: true } },
+          ),
           entry(4, "assistant", answer),
           ...(outcome === undefined
             ? []

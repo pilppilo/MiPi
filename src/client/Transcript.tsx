@@ -39,6 +39,7 @@ import {
   subjectNames,
   toldAsUncertain,
 } from "../lib/change-line.ts";
+import { failedCall, failureLines, plugCallOf, plugOutput } from "../lib/failed-call.ts";
 import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
 import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
 import { seenEntry } from "./session/seen.ts";
@@ -848,7 +849,7 @@ export function TranscriptList({
   for (const { entryId } of changesOf.values()) groupedResultIds.add(entryId);
   const progress = new Map(tools.map((tool) => [tool.callId, tool]));
   const gapsAfter = new Map<number, TranscriptGap>(gaps.map((gap) => [gap.after, gap]));
-  const checks = silentChecks(entries);
+  const checks = silentChecks(entries, options);
   const lastReply = settled ? entries.findLast(isReply)?.id : undefined;
   const seen = seenEntry(entries);
   const folds = hideSystem ? foldTools(entries, groupedResultIds, gapsAfter) : undefined;
@@ -886,11 +887,11 @@ export function TranscriptList({
     </ol>
   );
 
-  /** Whether a call of a check stayed failed, and its answer told nothing of it. */
-  function failedQuietly({ id }: TranscriptEntry): boolean {
-    const check = checks.get(id);
-    if (check === undefined || check.failures === 0) return false;
-    return !toldAsUncertain(check.failures, changesOf.get(id)?.data.changes ?? []);
+  /** What stayed failed in a check whose answer told nothing of it. */
+  function failedQuietly({ id }: TranscriptEntry): readonly string[] {
+    const failures = checks.get(id)?.failures ?? [];
+    const changes = changesOf.get(id)?.data.changes ?? [];
+    return toldAsUncertain(failures.length, changes) ? [] : failureLines(failures);
   }
 
   /** When the reminder came, by the last one before `id` that `subject` names. */
@@ -907,7 +908,7 @@ export function TranscriptList({
     // An answer that told nothing, though there was something to tell: the card stands in for it.
     const data = changesOf.get(entry.id)?.data;
     const failed = failedQuietly(entry);
-    if (failed || (data !== undefined && saysNothing(entry))) {
+    if (failed.length > 0 || (data !== undefined && saysNothing(entry))) {
       const subject = data?.subject ?? checks.get(entry.id)?.subject ?? "";
       return (
         <li key={entry.id} data-entry-id={entry.id}>
@@ -931,13 +932,13 @@ export function TranscriptList({
           ) : null}
           <ToolFold
             options={options}
-            steps={fold.flatMap((turn) => {
+            steps={fold.flatMap((turn): ToolStep[] => {
               if (turn.toolResult !== undefined) {
                 const { name } = turn.toolResult;
                 return [
                   {
                     key: `${turn.id}`,
-                    name,
+                    call: { name, args: undefined },
                     status: toolStatus(turn, undefined, false),
                     output: turn.text,
                     result: turn,
@@ -949,7 +950,7 @@ export function TranscriptList({
                 const running = progress.get(call.callId);
                 return {
                   key: `${turn.id}-${call.callId}`,
-                  name: call.name,
+                  call,
                   status: toolStatus(result, running, runActive),
                   output: result?.text ?? running?.output,
                   result,
@@ -993,7 +994,7 @@ export function TranscriptList({
       );
     }
 
-    if (checks.get(entry.id)?.failures === 0 && isNoSend(entry.text)) {
+    if (checks.get(entry.id)?.failures.length === 0 && isNoSend(entry.text)) {
       return (
         <li key={entry.id} data-entry-id={entry.id}>
           <p className="transcript-quiet" title={`Entry (id: ${entry.id}): NO_SEND`}>
@@ -1084,12 +1085,13 @@ function ChangeRow({
 function ChangeCard({
   subject,
   changes,
-  failed = false,
+  failed = [],
   timestamp,
 }: {
   readonly subject: string;
   readonly changes: ChangeEntryData["changes"];
-  readonly failed?: boolean;
+  /** A sentence for each thing that failed. */
+  readonly failed?: readonly string[];
   readonly timestamp: number | undefined;
 }) {
   const { made, maybe } = changeTexts(changes);
@@ -1097,7 +1099,9 @@ function ChangeCard({
     <article className="reminder-card">
       {made === undefined ? null : <ChangeRow text={made} />}
       {maybe === undefined ? null : <ChangeRow warning text={maybe} />}
-      {failed ? <ChangeRow warning text="Something it tried didn't work." /> : null}
+      {failed.map((text) => (
+        <ChangeRow key={text} warning text={text} />
+      ))}
       <p className="reminder-card-name">
         <span>{subjectNames(subject)}</span>
         {timestamp === undefined ? null : <LineTime timestamp={timestamp} />}
@@ -1161,8 +1165,8 @@ const saysNothing = ({ role, text, toolCalls, ended }: TranscriptEntry): boolean
   (isNoSend(text) || visibleAnswer(text) === "");
 
 export type SilentCheck = {
-  /** The calls that stayed failed. A failure that a later round's call fixed doesn't count, as core judges it. */
-  readonly failures: number;
+  /** The calls that stayed failed, a sentence each. One that a later round's call fixed doesn't count, as in core. */
+  readonly failures: readonly string[];
   /** The reminders it answered, by name. */
   readonly subject: string;
 };
@@ -1175,10 +1179,15 @@ export type SilentCheck = {
  */
 export function silentChecks(
   entries: readonly TranscriptEntry[],
+  options?: Options,
 ): ReadonlyMap<number, SilentCheck> {
   const checks = new Map<number, SilentCheck>();
   let inputs: TranscriptEntry[] = [];
-  let failures: Array<{ readonly attempt: ToolAttempt | undefined; readonly round: number }> = [];
+  let failures: Array<{
+    readonly attempt: ToolAttempt | undefined;
+    readonly round: number;
+    readonly text: string;
+  }> = [];
   let round = 0;
   let calls = new Map<string, ToolAttempt>();
   const settle = () => {
@@ -1196,8 +1205,14 @@ export function silentChecks(
       case "tool": {
         if (entry.toolResult === undefined) break;
         const attempt = calls.get(entry.toolResult.callId);
-        if (entry.toolResult.isError) failures.push({ attempt, round });
-        else if (attempt !== undefined) {
+        if (entry.toolResult.isError) {
+          const { name } = entry.toolResult;
+          const call = attempt ?? { name, args: undefined };
+          // The client keeps Pi Durable's own word on a call apart from what the tool said.
+          const said = entry.text.trim() || `<harness>${entry.diagnostics?.[0]?.message ?? ""}`;
+          const text = failedCall(call, said, toolName(name, options));
+          failures.push({ attempt, round, text });
+        } else if (attempt !== undefined) {
           const now = round;
           failures = failures.filter(
             (failure) =>
@@ -1222,7 +1237,7 @@ export function silentChecks(
           inputs.every(({ role }) => role === "scheduled")
         ) {
           checks.set(entry.id, {
-            failures: failures.length,
+            failures: failures.map(({ text }) => text),
             subject: inputs.map(({ text }) => reminderSubject(text)).join(", "),
           });
         }
@@ -1359,11 +1374,17 @@ function foldTools(
 
 interface ToolStep {
   readonly key: string;
-  readonly name: string;
+  readonly call: ToolAttempt;
   readonly status: ToolDisplayStatus;
   readonly output: string | undefined;
   readonly result: TranscriptEntry | undefined;
 }
+
+/** What a step used: the service by its own name, or the tool. */
+const stepName = (call: ToolAttempt, options: Options | undefined): string => {
+  const service = plugCallOf(call)?.service;
+  return service === undefined ? toolName(call.name, options) : `Use ${service}`;
+};
 
 /** Tool calls as one quiet line: what was used, by plain name, and whether it worked. Open, each call's result. */
 function ToolFold({
@@ -1374,8 +1395,8 @@ function ToolFold({
   readonly options: Options | undefined;
 }) {
   const counts = new Map<string, number>();
-  for (const { name } of steps) {
-    const label = toolName(name, options);
+  for (const { call } of steps) {
+    const label = stepName(call, options);
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   const has = (...statuses: ToolDisplayStatus[]) =>
@@ -1409,12 +1430,17 @@ function ToolFold({
         <ChevronIcon />
       </summary>
       <ul>
-        {steps.map(({ key, name, status, output, result }) => (
+        {steps.map(({ key, call, status, output, result }) => (
           <li key={key}>
-            <strong>{toolName(name, options)}</strong> {toolStatusLabel[status]}
+            <strong>{stepName(call, options)}</strong>
+            {plugCallOf(call)?.asked === undefined ? "" : ` · ${plugCallOf(call)!.asked}`} ·{" "}
+            {toolStatusLabel[status]}
             {result === undefined ? null : <Pictures entry={result} />}
             {output === undefined || output.trim().length === 0 ? null : (
-              <ToolOutput text={output} open={false} />
+              <ToolOutput
+                text={plugCallOf(call) === undefined ? output : plugOutput(output)}
+                open={false}
+              />
             )}
           </li>
         ))}

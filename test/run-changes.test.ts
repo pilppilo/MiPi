@@ -75,8 +75,8 @@ const MAYBE = "A change in Plane may not have gone through. Check it there.";
 const alone = (name: string) => `Your reminder "${name}" made 1 change in Plane.`;
 const MAYBE_ALONE =
   'Your reminder "Tidy": a change in Plane may not have gone through. Check it there.';
-const failedNotice = (name: string) =>
-  `Something your reminder "${name}" tried didn't work. The chat has the details.`;
+const failedNotice = (name: string, why: string) =>
+  `Your reminder "${name}": a request to Plane failed${why}`;
 /** What the owner must never read in a message: a tool's name or its action. */
 const TOOL_WORDS = /workitem|plug_call|create|update/;
 /** An argument that must never be told. */
@@ -190,12 +190,13 @@ describe("the change line", () => {
     );
   });
 
-  it("says that something failed without a tool's name", () => {
-    expect(failedText('The reminder "Tidy"')).toBe(
-      `Something your reminder "Tidy" tried didn't work.`,
+  it("says what failed, and whose work it was", () => {
+    const failures = ["A request to Plane failed.", "Web fetch didn't work: HTTP 503."];
+    expect(failedText('The reminder "Tidy"', failures)).toBe(
+      `Your reminder "Tidy": a request to Plane failed.\nWeb fetch didn't work: HTTP 503.`,
     );
-    expect(failedText("The sign-in to Cloud")).toBe(
-      "Something the sign-in to Cloud tried didn't work.",
+    expect(failedText("The sign-in to Cloud", failures.slice(0, 1))).toBe(
+      "The sign-in to Cloud: a request to Plane failed.",
     );
   });
 
@@ -709,7 +710,9 @@ describe("a reminder that changed something", () => {
         await agent.advance(60_000);
         expect(plane.calls).toHaveLength(2);
         // The failed tool is told, as before; that something changed is not.
-        expect(sentTexts(agent)).toEqual([failedNotice("Try")]);
+        expect(sentTexts(agent)).toEqual([
+          failedNotice("Try", ": the server refused MiPi's sign-in (403)."),
+        ]);
         expect(await lines(agent.harness)).toEqual([]);
         expect(await noted(agent.harness)).toEqual([]);
       } finally {
@@ -1156,7 +1159,7 @@ describe("a call that fails without being marked (MIPI-239)", () => {
     }
     return result;
   };
-  const notice = failedNotice("Tidy");
+  const notice = failedNotice("Tidy", `. Plane said: "action 'create' requires: workitem_id".`);
 
   it("says nothing under the answer of a change refused and then done right, with no failed-tool notice", async () => {
     expect(

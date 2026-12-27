@@ -257,7 +257,7 @@ describe("proactive runs", () => {
         await remind(agent.harness, "reminder:t", "Check the feed", telegram);
         await agent.advance(60_000);
         expect(sentTexts(agent)).toEqual([
-          `Something your reminder "Check the feed" tried didn't work. The chat has the details.`,
+          `Your reminder "Check the feed": no such tool didn't work: it is not available.`,
         ]);
         expect((await proactive(agent.harness))?.lastRun?.outcome).toBe("failed");
         // The diagnostic log names the tool, never its output or the reminder's instruction.
@@ -284,7 +284,7 @@ describe("proactive runs", () => {
         await remind(agent.harness, "reminder:t", "Check the feed", telegram);
         await agent.advance(60_000);
         expect(sentTexts(agent)).toEqual([
-          `Something your reminder "Check the feed" tried didn't work. The chat has the details.\n\nThe feed is down.`,
+          `Your reminder "Check the feed": no such tool didn't work: it is not available.\n\nThe feed is down.`,
         ]);
       } finally {
         await agent.close();
