@@ -192,9 +192,9 @@ export function formatReminder(
       : [`It repeats ${repeats}, on its own: don't schedule it again.`]),
     // M6: a check with nothing to report stays quiet; a reminder never does.
     "If this is a check and it finds nothing the owner needs to hear, answer exactly NO_SEND. A plain reminder always gets a message.",
-    // MIPI-236: a job that worked is news too. MiPi adds a note of its own whatever the answer says, so a copy of it
-    // from the bot only confuses (MIPI-240).
-    'If you changed anything outside this chat, say briefly what you did in plain words. Never write a "Changed:" line or a tool\'s name: MiPi adds its own note. Never answer NO_SEND after a change.',
+    // MIPI-236: a job that worked is news too. MiPi says nothing under an answer whose changes worked (MIPI-241), so the
+    // bot must. A "Changed:" line of its own copies what MiPi once wrote, and only confuses (MIPI-240).
+    'If you changed anything outside this chat, say briefly what you did in plain words. Never write a "Changed:" line or a tool\'s name. Never answer NO_SEND after a change.',
     // COD-215: an unreadable source is news, not "nothing to report". A page that loads (HTTP 200) but holds no
     // content (a login wall, a JavaScript-only shell) leaves no tool error for `reconcileAnswers` to catch.
     "If you couldn't read or verify a source (fetch error, login wall, or blank/JavaScript-only page), say so instead of NO_SEND.",

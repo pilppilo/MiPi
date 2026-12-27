@@ -7,7 +7,9 @@ import {
   outcomeUnknown,
   plugCallOf,
   plugOutput,
+  serviceIn,
   toldAsUncertain,
+  withService,
 } from "../src/lib/failed-call.ts";
 
 const plug = (args: Record<string, unknown> = { action: "create" }) => ({
@@ -132,6 +134,49 @@ describe("what failed, for the owner (MIPI-241)", () => {
     expect(toldAsUncertain(plug(), [{ ...tally, outcome: "changed" }])).toBe(false);
     expect(toldAsUncertain(plug({ action: "update" }), [tally])).toBe(false);
     expect(toldAsUncertain({ name: "web_fetch", args: {} }, [tally])).toBe(false);
+  });
+
+  it("puts no link together by taking marks out of one", () => {
+    for (const link of [
+      "https:`//%65vil.example",
+      "https:<>//[2001:db8::1]/x",
+      "ht*tps://e.example",
+    ]) {
+      expect(said(fenced(`see ${link} now`))).toBe(
+        'A request to Plane failed. Plane said: "see (a link) now".',
+      );
+    }
+  });
+
+  it("reads the fence behind the notice about images", () => {
+    expect(said(`${TOOL_IMAGE_NOTICE}\n${fenced("no")}`)).toBe(
+      'A request to Plane failed. Plane said: "no".',
+    );
+  });
+
+  it("calls a service with no name to show what it is, never unnamed", () => {
+    const rocket = { name: "plug_call", args: { plug: "🚀", tool: "go" } };
+    expect(failedCall(rocket, "Plug call failed: the server took too long", "")).toBe(
+      "A request to a connected service failed: the server took too long.",
+    );
+    expect(failedCall(rocket, '<plug name="🚀" tool="go">no</plug>', "")).toBe(
+      'A request to a connected service failed. It said: "no".',
+    );
+  });
+
+  it("names a service as its result does, however the bot asked for it", () => {
+    const byId = { name: "plug_call", args: { plug: "plg_0123", tool: "workitem" } };
+    const named = withService(byId, serviceIn({ service: "Plane" }));
+    expect(plugCallOf(named)).toEqual({ service: "Plane", tool: "workitem" });
+    expect(failedCall(named, "Plug call failed: the server took too long", "")).toBe(
+      "A request to Plane failed: the server took too long.",
+    );
+    expect(withService(byId, serviceIn(undefined))).toBe(byId);
+    const tally = { service: "Plane", tool: "workitem", outcome: "uncertain", times: 1 } as const;
+    expect(toldAsUncertain(named, [tally])).toBe(true);
+    // Cut off by a restart: only what the bot wrote is known.
+    const lower = { name: "plug_call", args: { plug: "plane", tool: "workitem" } };
+    expect(toldAsUncertain(lower, [tally])).toBe(true);
   });
 
   it("says the same failure once, and counts what is past the third", () => {

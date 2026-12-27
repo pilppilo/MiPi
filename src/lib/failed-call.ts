@@ -5,7 +5,7 @@
  * A service's reason is its own text, so it stands in quotes, on one line, cut short, and with nothing in it that a chat
  * app would turn into a link or a command.
  */
-import { actionOf, changeName, type ChangeTally } from "./change-line.ts";
+import { actionOf, changeName, type ChangeTally, UNNAMED } from "./change-line.ts";
 import type { ToolAttempt } from "./fixed-failures.ts";
 
 export const PLUG_CALL = "plug_call";
@@ -32,6 +32,20 @@ export function plugCallOf(
   };
 }
 
+/** The detail on a plug call's result that holds the service's own name: a bot may ask for it by its id, or in lowercase. */
+export const SERVICE = "service";
+
+export const serviceIn = (details: unknown): string | undefined => {
+  const service = isRecord(details) ? details[SERVICE] : undefined;
+  return typeof service === "string" ? service : undefined;
+};
+
+/** The call with the service named as its result has it, for telling the owner. Never for comparing what was sent. */
+export const withService = (call: ToolAttempt, service: string | undefined): ToolAttempt =>
+  service === undefined
+    ? call
+    : { name: call.name, args: { ...(isRecord(call.args) ? call.args : {}), plug: service } };
+
 /** The detail on a tool's result that says that nobody knows whether the call did its work. */
 export const MAY_HAVE_RUN = "mayHaveRun";
 /** Core's and Pi Durable's codes for a call that a Stop or a restart cut off while it ran. */
@@ -51,7 +65,8 @@ export function toldAsUncertain(call: ToolAttempt, changes: readonly ChangeTally
   return changes.some(
     ({ outcome, service, tool, action }) =>
       outcome === "uncertain" &&
-      service === plug?.service &&
+      // A call that a restart cut off has no result of its own, so only what the bot wrote.
+      service.toLowerCase() === plug?.service.toLowerCase() &&
       tool === plug.tool &&
       action === plug.action,
   );
@@ -66,9 +81,10 @@ function reasonOf(text: string): string {
     .replace(/\s+/g, " ")
     // Characters nobody sees, which can hide a link or turn the text around.
     .replace(/[\p{Cc}\p{Cf}]+/gu, "")
+    // Before the links, or taking these out would put one together.
+    .replace(/[`*~|<>]+/g, "")
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "(a link)")
     .replace(/["“”„«»]/g, "'")
-    .replace(/[`*~|<>]+/g, "")
     .replaceAll("[", "(")
     .replaceAll("]", ")")
     .replace(/(?<![\p{L}\p{N}])[/@]+(?=[\p{L}\p{N}])/gu, "")
@@ -94,20 +110,21 @@ function ownWords(text: string): string {
 }
 
 /** What a remote service answered, out of the fence `plug_call` puts around it. Its end may have been cut off. */
-const FENCED = /^\s*<plug [^>]*>([\s\S]*?)(?:<\/plug>[\s\S]*)?$/;
+const FENCED = /^[^<]*<plug [^>]*>([\s\S]*?)(?:<\/plug>[\s\S]*)?$/;
 /** MiPi's own word that the call didn't get an answer. */
 const OWN = /^\s*Plug call (?:failed|refused):\s*/;
 /** Which of its tools the model should look at next, in MiPi's own refusals: nothing for the owner. */
 const MODEL_HINT = /[:.]?\s*\bsee plug_\w+(?: for [^\s.]+)?\.?/gi;
 /** A closing tag that was cut off partway, as core keeps only the start of a long text. */
 const CUT_TAG = /<\/(?:p(?:l(?:ug?)?)?)?$/;
-const FENCE_NAME = /^\s*<plug name="([^"]*)"/;
+const FENCE_NAME = /^[^<]*<plug name="([^"]*)"/;
 
-/** A failed plug call's service. Without the call itself (a gap in the chat), the fence around the answer names it. */
+/** A failed plug call's service, by the fence around its answer or else by the call. Empty when it has no name to show. */
 const serviceOf = (call: ToolAttempt, text: string): string | undefined => {
   if (call.name !== PLUG_CALL) return undefined;
   const fenced = FENCE_NAME.exec(text)?.[1];
-  return plugCallOf(call)?.service ?? (fenced === undefined ? "" : changeName(fenced));
+  const service = fenced === undefined ? plugCallOf(call)?.service : changeName(fenced);
+  return service === undefined || service === UNNAMED ? "" : service;
 };
 
 /** What a plug call's result says, without the fence and the notes around it that are there for the model. */

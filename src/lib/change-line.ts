@@ -21,7 +21,7 @@ export type ChangeTally = {
 /** The most services one line names; the rest are counted. */
 const MAX_SERVICES_NAMED = 3;
 /** What `changeName` makes of a name with nothing left to show. */
-const UNNAMED = "unnamed";
+export const UNNAMED = "unnamed";
 const MAX_REMINDER_LABEL = 60;
 const MAX_NAME = 60;
 const MAX_ACTION = 40;
@@ -178,8 +178,14 @@ export function changeDetails(changes: readonly ChangeTally[]): string[] {
 }
 
 /** What a reminder is called in what is stored. */
-export const reminderSubject = (instruction: string): string =>
-  `The reminder "${instruction.length > MAX_REMINDER_LABEL ? `${instruction.slice(0, MAX_REMINDER_LABEL - 1)}…` : instruction}"`;
+export function reminderSubject(instruction: string): string {
+  const characters = [...instruction];
+  const label =
+    characters.length > MAX_REMINDER_LABEL
+      ? `${characters.slice(0, MAX_REMINDER_LABEL - 1).join("")}…`
+      : instruction;
+  return `The reminder "${label}"`;
+}
 
 /** A stored subject as the owner reads it: a reminder is theirs. Any other name ("The sign-in to Cloud") stays. */
 export const shownSubject = (subject: string): string =>

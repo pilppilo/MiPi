@@ -34,6 +34,7 @@ import { chatDoing } from "./chat-doing.ts";
 import { toolName } from "./names.ts";
 import {
   type ChangeEntryData,
+  UNNAMED,
   changeDetails,
   changeTexts,
   reminderSubject,
@@ -46,7 +47,9 @@ import {
   PLUG_CALL,
   plugCallOf,
   plugOutput,
+  serviceIn,
   toldAsUncertain,
+  withService,
 } from "../lib/failed-call.ts";
 import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
 import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
@@ -966,7 +969,10 @@ export function TranscriptList({
                 return [
                   {
                     key: `${turn.id}`,
-                    call: { name, args: undefined },
+                    call: withService(
+                      { name, args: undefined },
+                      serviceIn(turn.toolResult.details),
+                    ),
                     status: toolStatus(turn, undefined, false),
                     output: turn.text,
                     result: turn,
@@ -978,7 +984,7 @@ export function TranscriptList({
                 const running = progress.get(call.callId);
                 return {
                   key: `${turn.id}-${call.callId}`,
-                  call,
+                  call: withService(call, serviceIn(result?.toolResult?.details)),
                   status: toolStatus(result, running, runActive),
                   output: result?.text ?? running?.output,
                   result,
@@ -1127,8 +1133,8 @@ function ChangeRow({
 function ChangeDetails({ changes }: { readonly changes: ChangeEntryData["changes"] }) {
   return (
     <ul>
-      {changeDetails(changes).map((row) => (
-        <li key={row}>{row}</li>
+      {changeDetails(changes).map((row, index) => (
+        <li key={index}>{row}</li>
       ))}
     </ul>
   );
@@ -1283,12 +1289,12 @@ export function silentChecks(
         if (entry.toolResult === undefined) break;
         const attempt = calls.get(entry.toolResult.callId);
         if (entry.toolResult.isError) {
-          const { name } = entry.toolResult;
-          const call = attempt ?? { name, args: undefined };
+          const { name, details } = entry.toolResult;
+          const call = withService(attempt ?? { name, args: undefined }, serviceIn(details));
           // The client keeps Pi Durable's own word on a call apart from what the tool said.
           const said = entry.text.trim() || `<harness>${entry.diagnostics?.[0]?.message ?? ""}`;
           const text = failedCall(call, said, toolName(name, options));
-          const unknown = outcomeUnknown(entry.toolResult.details, entry.diagnostics);
+          const unknown = outcomeUnknown(details, entry.diagnostics);
           failures.push({ attempt, round, step: { call, text, unknown } });
         } else if (attempt !== undefined) {
           const now = round;
@@ -1461,7 +1467,9 @@ interface ToolStep {
 /** What a step used: the service by its own name, or the tool. */
 const stepName = (call: ToolAttempt, options: Options | undefined): string => {
   const service = plugCallOf(call)?.service;
-  return service === undefined ? toolName(call.name, options) : `Use ${service}`;
+  return service === undefined || service === UNNAMED
+    ? toolName(call.name, options)
+    : `Use ${service}`;
 };
 
 /** What a step asked a service for: " · workitem_comment: create". */

@@ -47,6 +47,8 @@ import {
   changeTexts,
   failedText,
   readChangeEntry,
+  reminderSubject,
+  shownSubject,
   tallyChanges,
   subjectNames,
   warningLine,
@@ -240,6 +242,11 @@ describe("the change line", () => {
     ]);
   });
 
+  it("cuts a long reminder's name between characters", () => {
+    const name = shownSubject(reminderSubject("🚀".repeat(70)));
+    expect(name).toBe(`Your reminder "${"🚀".repeat(59)}…"`);
+  });
+
   it("takes the names out of a stored subject", () => {
     expect(subjectNames('The reminder "Say "hi""')).toBe('Say "hi"');
     expect(subjectNames('The reminder "A", The reminder "B"')).toBe("A, B");
@@ -297,10 +304,11 @@ describe("the change line", () => {
     }
   });
 
-  it("tells the model to say what it did without copying MiPi's note, on the reminder's own message", () => {
+  it("tells the model to say what it did, and promises no note of MiPi's, on the reminder's own message", () => {
     expect(formatReminder({ id: "r", instruction: "Tidy" }, "now")).toContain(
       "Never answer NO_SEND after a change.",
     );
+    expect(formatReminder({ id: "r", instruction: "Tidy" }, "now")).not.toContain("MiPi adds");
   });
 });
 
@@ -1227,6 +1235,29 @@ describe("a call that fails without being marked (MIPI-239)", () => {
       `${notice}\n\n${LINE}\n${MAYBE}`,
     ]);
   });
+
+  it.each([PLUG.id, "plane"])(
+    "tells it once, by its name, when the bot called the plug %s",
+    async (plug) => {
+      const call = () => [
+        fauxAssistantMessage(
+          [
+            fauxToolCall("plug_call", {
+              plug,
+              tool: "workitem_comment",
+              arguments: { action: "create" },
+            }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        ...said("NO_SEND"),
+      ];
+      expect((await run(call, status(500))).sent).toEqual([MAYBE_ALONE]);
+      expect((await run(call, status(403))).sent).toEqual([
+        failedNotice("Tidy", ": the server refused MiPi's sign-in (403)."),
+      ]);
+    },
+  );
 
   it("goes before the bot's own answer, and isn't said for a change that may not have gone through", async () => {
     const tried = () => [calls({ action: "create" }), ...said("I tried.")];

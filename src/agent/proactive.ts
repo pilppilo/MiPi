@@ -59,7 +59,14 @@ import {
   shownSubject,
   warningLine,
 } from "../lib/change-line.ts";
-import { failedCall, failureLines, outcomeUnknown, toldAsUncertain } from "../lib/failed-call.ts";
+import {
+  failedCall,
+  failureLines,
+  outcomeUnknown,
+  serviceIn,
+  toldAsUncertain,
+  withService,
+} from "../lib/failed-call.ts";
 import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
 import { changesOf, RunChanges } from "./run-changes.ts";
 import { ToolResultEntry } from "./pi/shared.ts";
@@ -164,6 +171,8 @@ export type ProactiveState = {
     call?: string;
     /** Nobody knows whether it did its work. An older build neither writes nor reads it. */
     unknown?: true;
+    /** The service a plug call went to, by its own name. An older build neither writes nor reads it. */
+    service?: string;
   }>;
   /** The last confirmed proactive messages, oldest first. `chatId` is the door's numeric address (`onDelivered`). */
   recentSends: Array<{ sentAt: number; chatId: number; reminderId: string; snippet: string }>;
@@ -477,6 +486,7 @@ export const RoundBudget = defineTask<
           .join(" ")
           .replace(/\s+/g, " ")
           .trim();
+        const service = serviceIn(message.details);
         failed.push({
           tool: message.toolName,
           reason: text.slice(0, MAX_KEPT_REASON) || "failed",
@@ -487,6 +497,7 @@ export const RoundBudget = defineTask<
           )
             ? { unknown: true as const }
             : {}),
+          ...(service === undefined ? {} : { service }),
         });
       }
       // What this round decided, for the diagnostic log after the commit (never the tools' output).
@@ -590,17 +601,18 @@ async function failuresOf(
 ): Promise<readonly string[]> {
   const failures: string[] = [];
   const entries = new Map<number, EntryRecord | undefined>();
-  for (const { tool, reason, entry, call, unknown } of errors) {
+  for (const { tool, reason, entry, call, unknown, service } of errors) {
     if (entry !== undefined && !entries.has(entry)) {
       entries.set(entry, await tx.entry(entry as EntryId));
     }
     const attempt =
       entry === undefined || call === undefined ? undefined : attemptOf(entries.get(entry), call);
-    if (unknown === true && attempt !== undefined && toldAsUncertain(attempt, changes)) continue;
+    const asked = withService(attempt ?? { name: tool, args: undefined }, service);
+    if (unknown === true && toldAsUncertain(asked, changes)) continue;
     const words = tool.replace(/[_.-]+/g, " ").trim();
     failures.push(
       failedCall(
-        attempt ?? { name: tool, args: undefined },
+        asked,
         reason === "failed" ? "" : reason,
         `${words.slice(0, 1).toUpperCase()}${words.slice(1)}`,
       ),
