@@ -89,7 +89,13 @@ import { connectorsOf } from "./connectors.ts";
 import { type Origins, ownersOwn, ownersRun } from "./origin.ts";
 import { contextTouched, runTouched, untrustedToolNames } from "./untrusted.ts";
 import { type PrivateOriginEntry, readOriginEntries } from "./egress-lock.ts";
-import { clampRawBytes, FETCH_TIMEOUT_MS, MAX_REDIRECTS, readCapped } from "./outbound.ts";
+import {
+  clampRawBytes,
+  FETCH_TIMEOUT_MS,
+  MAX_REDIRECTS,
+  readCapped,
+  type SendWatch,
+} from "./outbound.ts";
 import { normalHost } from "./settings.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
 import {
@@ -1793,12 +1799,13 @@ export class Vault implements AgentVault, EphemeralRows {
    * the ask: a call that must ask returns `ask` unless `approved` (the owner said yes; the tool calls again, and every
    * check runs again). Then the value is decrypted, put in the policy's header, and sent with redirects followed by
    * hand, each hop checked again; a hop to another host refuses and the secret goes nowhere else. The response, its
-   * headers and any error are scrubbed. Every outcome but `ask` writes an audit row.
+   * headers and any error are scrubbed. Every outcome but `ask` writes an audit row. `watch` hears when the request
+   * itself goes out, after all of that.
    */
   fetchWithSecret(
     call: SecretCall,
     caller: SecretCaller,
-    options: { readonly approved?: boolean } = {},
+    options: { readonly approved?: boolean; readonly watch?: SendWatch } = {},
   ): Promise<SecretFetchResult> {
     return this.#fetchWithSecret(call, { kind: "bot", ...caller }, options);
   }
@@ -2413,7 +2420,7 @@ export class Vault implements AgentVault, EphemeralRows {
           readonly tool: string;
           readonly ownHosts: readonly string[];
         },
-    options: { readonly approved?: boolean },
+    options: { readonly approved?: boolean; readonly watch?: SendWatch },
   ): Promise<SecretFetchResult> {
     const method = call.method.toUpperCase();
     const { host, path } = where(call.url);
@@ -2466,6 +2473,7 @@ export class Vault implements AgentVault, EphemeralRows {
         stored,
         refuse,
         (result) => this.#settle(result, allowed, audit),
+        options.watch,
       );
     }
     const resolved = await this.#resolveValue(passed, decrypted, refuse);
@@ -2510,6 +2518,7 @@ export class Vault implements AgentVault, EphemeralRows {
         (text) => scrub(text, pattern, info.id),
         undefined,
         readScope,
+        options.watch,
       );
       // Only a login's session can be signed out; a header secret never gets here.
       return settle(
@@ -2614,6 +2623,7 @@ export class Vault implements AgentVault, EphemeralRows {
           statusMeansSignedOut: kept !== undefined,
         },
         readScope,
+        options.watch,
       );
       if (result.kind !== "signed-out") return settle(result, login);
       this.#sessions.drop(info.id);
@@ -2645,6 +2655,7 @@ export class Vault implements AgentVault, EphemeralRows {
     settle: (
       result: Extract<SecretFetchResult, { kind: "response" | "failed" }>,
     ) => Promise<SecretFetchResult>,
+    watch?: SendWatch,
   ): Promise<SecretFetchResult> {
     let tokens = readOAuthTokens(stored);
     if (tokens === undefined) return refuse(`${info.name}'s stored sign-in is unreadable`);
@@ -2676,7 +2687,18 @@ export class Vault implements AgentVault, EphemeralRows {
       inject: { header: "Authorization", template: "Bearer {}" },
     };
     const send = async (token: string) => {
-      const result = await this.#send(call, method, url, bearer, ownHosts, token, clean);
+      const result = await this.#send(
+        call,
+        method,
+        url,
+        bearer,
+        ownHosts,
+        token,
+        clean,
+        undefined,
+        undefined,
+        watch,
+      );
       // Only a login's session can be signed out; a bearer token never gets here.
       return result.kind === "signed-out"
         ? { kind: "failed" as const, reason: "signed out" }
@@ -2686,6 +2708,7 @@ export class Vault implements AgentVault, EphemeralRows {
     // A 401 may mean the token ended early or was revoked: renew once and send again. A request the server refused
     // for its sign-in was never carried out, so sending it again does nothing twice.
     if (result.kind === "response" && result.status === 401 && tokens.refreshToken !== undefined) {
+      await watch?.turnedAway();
       const renewed = await renew(true);
       if (renewed.kind === "refused") return refuse(clean(`${info.name}: ${renewed.reason}`));
       result = await send(renewed.tokens.accessToken);
@@ -3487,9 +3510,12 @@ export class Vault implements AgentVault, EphemeralRows {
     },
     /** A login card's read paths, when they are why this read goes unasked (MIPI-119): every hop stays inside them. */
     readScope?: readonly string[],
+    watch?: SendWatch,
   ): Promise<
     Extract<SecretFetchResult, { kind: "response" | "failed" }> | { readonly kind: "signed-out" }
   > {
+    // Before the deadline starts: what it stores is no part of the site's time to answer.
+    await watch?.sending();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error("timeout")), this.#timeoutMs);
     const failed = (reason: string) => ({ kind: "failed" as const, reason: clean(reason) });
@@ -3525,6 +3551,8 @@ export class Vault implements AgentVault, EphemeralRows {
           const out = signedOut(response, url, session.login, method);
           if (out === "redirect" || (out === "status" && session.statusMeansSignedOut)) {
             await response.body?.cancel().catch(() => undefined);
+            // A 401 ran nothing. A redirect to the login page may come after the work was done.
+            if (out === "status") await watch?.turnedAway();
             return { kind: "signed-out" };
           }
         }

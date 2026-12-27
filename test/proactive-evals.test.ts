@@ -37,7 +37,7 @@ describe("proactive evals", () => {
       expect(file).toMatch(new RegExp(`/${test.id}\\.json$`));
       return test;
     });
-    expect(cases).toHaveLength(13);
+    expect(cases).toHaveLength(14);
     expect(
       cases
         .filter(({ botSender }) => botSender !== undefined)

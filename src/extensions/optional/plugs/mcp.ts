@@ -13,6 +13,7 @@ import {
   clampRawBytes,
   readCapped,
   refusedUrl,
+  type SendWatch,
 } from "../../../agent/outbound.ts";
 import { fetchNoRedirect, RedirectRefused } from "../../../lib/fetch-no-redirect.ts";
 import { MIPI_VERSION } from "../../../version.ts";
@@ -33,23 +34,33 @@ export type McpHttpReply =
     }
   /** The Vault wants the owner's yes first: the caller parks, then sends again approved. Why, when it said. */
   | { readonly kind: "ask"; readonly reason?: VaultAskReason }
-  | { readonly kind: "refused"; readonly reason: string }
+  /** `sent`: the request had gone out, and the server's answer was refused (a redirect). */
+  | { readonly kind: "refused"; readonly reason: string; readonly sent?: true }
   | { readonly kind: "failed"; readonly reason: string };
 
 export type McpPost = (
   body: string,
   headers: Readonly<Record<string, string>>,
   maxRawBytes?: number,
+  watch?: SendWatch,
 ) => Promise<McpHttpReply>;
 
-/** What came of one MCP request. */
+/**
+ * What came of one MCP request. `mayHaveRun`: it went out, and nothing says that the server turned it away before running
+ * it (MIPI-236).
+ */
 export type McpOutcome =
   | { readonly kind: "result"; readonly result: unknown; readonly protocolVersion: string }
   /** The server answered with a JSON-RPC error: its code and its own message (untrusted text). */
   | { readonly kind: "error"; readonly code: number; readonly message: string }
   | { readonly kind: "ask"; readonly reason?: VaultAskReason }
-  | { readonly kind: "refused"; readonly reason: string }
-  | { readonly kind: "failed"; readonly reason: string };
+  | { readonly kind: "refused"; readonly reason: string; readonly mayHaveRun?: true }
+  | { readonly kind: "failed"; readonly reason: string; readonly mayHaveRun?: true };
+
+/** HTTP answers that turn a request away before anything runs. Any other failure may come after the work was done. */
+const TURNED_AWAY: ReadonlySet<number> = new Set([400, 401, 403, 404, 405, 429]);
+
+const REDIRECTED = "the server answered with a redirect, which MiPi doesn't follow";
 
 type Session = { readonly id: string | undefined; readonly protocolVersion: string };
 
@@ -147,7 +158,11 @@ function statusFailure(status: number, initializing: boolean): McpOutcome {
   if (status === 401 || status === 403) {
     return { kind: "refused", reason: `the server refused MiPi's sign-in (${status})` };
   }
-  return { kind: "failed", reason: `the server answered ${status}` };
+  return {
+    kind: "failed",
+    reason: `the server answered ${status}`,
+    ...(TURNED_AWAY.has(status) ? {} : { mayHaveRun: true }),
+  };
 }
 
 async function exchange(
@@ -157,6 +172,7 @@ async function exchange(
   session: Session | undefined,
   extra: Readonly<Record<string, string>>,
   maxRawBytes?: number,
+  watch?: SendWatch,
 ): Promise<
   | McpOutcome
   | { readonly kind: "stale" }
@@ -171,19 +187,38 @@ async function exchange(
     JSON.stringify({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) }),
     headersFor(session, extra),
     maxRawBytes,
+    watch,
   );
-  if (reply.kind !== "response") return reply;
+  switch (reply.kind) {
+    case "ask":
+      return reply;
+    case "refused": {
+      const { sent, reason } = reply;
+      return { kind: "refused", reason, ...(sent === true ? { mayHaveRun: true } : {}) };
+    }
+    case "failed":
+      return { ...reply, mayHaveRun: true };
+    case "response":
+      break;
+    default: {
+      const _: never = reply;
+      return { kind: "failed", reason: "unknown reply", mayHaveRun: true };
+    }
+  }
   // A session the server forgot: start again (the caller retries once).
   if (reply.status === 404 && session?.id !== undefined) return { kind: "stale" };
   if (reply.status >= 400) return statusFailure(reply.status, method === "initialize");
+  // The Vault hands a change's redirect back as it is. Whatever its body says, it isn't this request's answer.
+  if (reply.status >= 300) return { kind: "refused", reason: REDIRECTED, mayHaveRun: true };
   if (reply.cut && maxRawBytes !== undefined)
-    return { kind: "failed", reason: "the server's answer was too large" };
+    return { kind: "failed", reason: "the server's answer was too large", mayHaveRun: true };
   const found = findAnswer(reply.body, header(reply, "content-type"), id);
   switch (found.kind) {
     case "legacy":
       return {
         kind: "refused",
         reason: "the server uses the older HTTP+SSE transport, which MiPi doesn't support",
+        mayHaveRun: true,
       };
     case "none":
       return {
@@ -191,6 +226,7 @@ async function exchange(
         reason: reply.cut
           ? "the server's answer was too large"
           : "the server sent no answer MiPi could read",
+        mayHaveRun: true,
       };
     case "message":
       return { kind: "answer", message: found.message, sessionId: header(reply, "mcp-session-id") };
@@ -283,7 +319,27 @@ async function openSession(
   }
 }
 
-/** One MCP request on a plug's session: initializes when there is none, and once more when the server forgot it. */
+/** How opening a session failed, as the outcome of the request it was for: that one never went out. */
+function notSent(outcome: McpOutcome): McpOutcome {
+  switch (outcome.kind) {
+    case "refused":
+    case "failed":
+      return { kind: outcome.kind, reason: outcome.reason };
+    case "result":
+    case "error":
+    case "ask":
+      return outcome;
+    default: {
+      const _: never = outcome;
+      return outcome;
+    }
+  }
+}
+
+/**
+ * One MCP request on a plug's session: initializes when there is none, and once more when the server forgot it.
+ * `watch` hears of the request itself, never of a handshake.
+ */
 export async function mcpRequest(
   key: string,
   post: McpPost,
@@ -291,10 +347,11 @@ export async function mcpRequest(
   params: Record<string, unknown> | undefined,
   extra: Readonly<Record<string, string>> = {},
   maxRawBytes?: number,
+  watch?: SendWatch,
 ): Promise<McpOutcome> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const opened = await openSession(key, post, extra);
-    if (opened.kind !== "session") return opened;
+    if (opened.kind !== "session") return notSent(opened);
     const session = opened.session;
     const answer = await exchange(
       post,
@@ -303,8 +360,10 @@ export async function mcpRequest(
       session,
       extra,
       method === "tools/call" ? maxRawBytes : undefined,
+      watch,
     );
     if (answer.kind === "stale") {
+      await watch?.turnedAway();
       sessions.delete(key);
       continue;
     }
@@ -371,13 +430,14 @@ export function publicPost(
   ownHosts: readonly string[],
   fetcher: typeof fetch = fetch,
 ): McpPost {
-  return async (body, headers, maxRawBytes) => {
+  return async (body, headers, maxRawBytes, watch) => {
     const parsed = URL.parse(url);
     if (parsed === null || parsed.protocol !== "https:") {
       return { kind: "refused", reason: "a plug's address must be https" };
     }
     const refused = refusedUrl(parsed, ownHosts);
     if (refused !== undefined) return { kind: "refused", reason: refused };
+    await watch?.sending();
     try {
       const response = await fetchNoRedirect(
         parsed,
@@ -396,7 +456,8 @@ export function publicPost(
       if (error instanceof RedirectRefused) {
         return {
           kind: "refused",
-          reason: "the server answered with a redirect, which MiPi doesn't follow",
+          reason: REDIRECTED,
+          sent: true,
         };
       }
       return {

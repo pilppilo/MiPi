@@ -44,9 +44,11 @@ import {
   vaultOf,
 } from "../../../agent/vault.ts";
 import { permissionOf } from "../../../agent/permission.ts";
+import { type ChangeEnding, changeNote } from "../../../agent/run-changes.ts";
+import { actionOf } from "../../../lib/change-line.ts";
 import { attribute, clip, defang } from "../../../lib/fence.ts";
 import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
-import { type McpPost, mcpRequest, publicPost, sessionKey } from "./mcp.ts";
+import { type McpOutcome, type McpPost, mcpRequest, publicPost, sessionKey } from "./mcp.ts";
 import { callReads, toolReads } from "./reads.ts";
 import {
   argumentProblem,
@@ -545,6 +547,31 @@ async function callAction(
   return { kind: "read", mentions: toolArgs, schema: tool.inputSchema };
 }
 
+/** JSON-RPC's own refusals of a request it couldn't read, didn't know or found invalid: the tool never ran. */
+const INVALID_REQUEST: ReadonlySet<number> = new Set([-32600, -32601, -32602]);
+
+/** Whether a call that may change something did, by what came of it (MIPI-236). In doubt, it may have. */
+export function endingOf(outcome: McpOutcome): ChangeEnding {
+  switch (outcome.kind) {
+    case "result":
+      // The tool ran and says it failed: it may have done part of its work first.
+      return isRecord(outcome.result) && outcome.result["isError"] === true
+        ? "uncertain"
+        : "changed";
+    case "error":
+      return INVALID_REQUEST.has(outcome.code) ? "none" : "uncertain";
+    case "ask":
+      return "none";
+    case "refused":
+    case "failed":
+      return outcome.mayHaveRun === true ? "uncertain" : "none";
+    default: {
+      const _: never = outcome;
+      return "uncertain";
+    }
+  }
+}
+
 export const plugCallTool: ToolRegistration = {
   name: PLUG_CALL_TOOL,
   description:
@@ -715,6 +742,15 @@ export const plugCallTool: ToolRegistration = {
       }
     }
 
+    // Stored before the call goes out, so the owner hears of a reminder's change however the call ends (MIPI-236).
+    const action = actionOf(toolArgs);
+    const note = callReads(plug, tool, toolArgs)
+      ? undefined
+      : changeNote(api, context, {
+          service: plug.name,
+          tool: tool.name,
+          ...(action === undefined ? {} : { action }),
+        });
     const outcome = await mcpRequest(
       sessionKey(plug),
       post,
@@ -722,7 +758,9 @@ export const plugCallTool: ToolRegistration = {
       { name: tool.name, arguments: toolArgs },
       staticHeadersOf(plug),
       MAX_EXTENDED_RAW_BYTES,
+      note,
     );
+    await note?.ended(endingOf(outcome));
     // A signed-in plug's answer is private data from its host (MIPI-119), recorded before the model reads it with
     // where it came from as the plug stands now (MIPI-154). A plug set to public results only records nothing.
     const source = plugOriginSource(plug);
@@ -771,7 +809,7 @@ export function vaultPost(
   reads = false,
 ): McpPost {
   const vault = vaultOf(api.registry);
-  return async (body, headers, maxRawBytes) => {
+  return async (body, headers, maxRawBytes, watch) => {
     const result = await vault.fetchWithSecret(
       {
         secretId,
@@ -788,7 +826,7 @@ export function vaultPost(
         ...(target.sharePolicy === undefined ? {} : { sharePolicy: target.sharePolicy }),
       },
       caller,
-      { approved },
+      { approved, ...(watch === undefined ? {} : { watch }) },
     );
     switch (result.kind) {
       case "ask":

@@ -422,6 +422,40 @@ describe("the Vault's OAuth sign-ins", () => {
       expect(server.seen.filter(({ url }) => url === MCP)).toHaveLength(2);
     }));
 
+  it("says that a request goes out only once the token is renewed, and takes it back on a 401 (MIPI-236)", () => {
+    const now = 1_000_000;
+    return withVault(
+      "watch",
+      async (vault, server) => {
+        const told: string[] = [];
+        const watch = {
+          sending: async () => void told.push("sending"),
+          turnedAway: async () => void told.push("turned away"),
+        };
+        const id = await connect(vault, {
+          accessToken: ACCESS,
+          refreshToken: REFRESH,
+          expiresAt: now + 30_000,
+        });
+        let release!: () => void;
+        server.holdTokens(new Promise<void>((resolve) => (release = resolve)));
+        const due = vault.fetchWithSecret(call(id), caller(7), { watch });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        // Cut off here, nothing had gone to the service.
+        expect(told).toEqual([]);
+        release();
+        expect(await due).toMatchObject({ kind: "response", status: 200 });
+        expect(told.splice(0)).toEqual(["sending"]);
+        server.revoke();
+        expect(await vault.fetchWithSecret(call(id), caller(7), { watch })).toMatchObject({
+          status: 200,
+        });
+        expect(told).toEqual(["sending", "turned away", "sending"]);
+      },
+      { now: () => now },
+    );
+  });
+
   it("renews once for calls that find the token gone together", () =>
     withVault("serial", async (vault, server) => {
       const id = await connect(vault);

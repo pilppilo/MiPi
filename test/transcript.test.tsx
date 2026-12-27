@@ -87,6 +87,68 @@ describe("NO_SEND answers", () => {
   });
 });
 
+describe("what a reminder changed (MIPI-236)", () => {
+  const changes = (answer?: number) => ({
+    subject: 'The reminder "Tidy"',
+    changes: [
+      {
+        service: "Plane",
+        tool: "workitem_comment",
+        action: "create",
+        outcome: "changed" as const,
+        times: 1,
+      },
+    ],
+    ...(answer === undefined ? {} : { answer }),
+  });
+  const LINE = "Changed: Plane (workitem_comment: create)";
+  const STANDALONE = `The reminder "Tidy":\n${LINE}`;
+  const render = (entries: readonly TranscriptEntry[], hideSystem = true) =>
+    renderToStaticMarkup(
+      createElement(TranscriptList, { entries, tools: [], runActive: false, hideSystem }),
+    )
+      .replaceAll("&quot;", '"')
+      .replaceAll("&#x27;", "'");
+  const count = (html: string, part: string) => html.split(part).length - 1;
+
+  it.each([true, false])("shows it once, in place of a quiet answer (quiet chat: %s)", (quiet) => {
+    const html = render(
+      [
+        entry(1, "scheduled", "Tidy"),
+        entry(2, "assistant", "NO_SEND"),
+        entry(3, "event", STANDALONE, { changes: changes(2) }),
+      ],
+      quiet,
+    );
+    expect(count(html, LINE)).toBe(1);
+    expect(html).not.toContain("Nothing to report");
+    expect(html).not.toContain("NO_SEND");
+  });
+
+  it("goes under its own answer, also when the next run began before it was written", () => {
+    const html = render([
+      entry(1, "scheduled", "Tidy"),
+      entry(2, "assistant", "All tidy."),
+      entry(3, "user", "Hi there"),
+      entry(4, "event", STANDALONE, { changes: changes(2) }),
+      entry(5, "assistant", "Hello to you."),
+    ]);
+    expect(count(html, LINE)).toBe(1);
+    expect(html.indexOf("All tidy.")).toBeLessThan(html.indexOf(LINE));
+    expect(html.indexOf(LINE)).toBeLessThan(html.indexOf("Hi there"));
+  });
+
+  it("stands by itself, naming the reminder, for a stopped run or an answer not loaded", () => {
+    for (const answer of [undefined, 2]) {
+      const html = render([
+        entry(4, "event", STANDALONE, { changes: changes(answer) }),
+        entry(5, "assistant", "Hello to you."),
+      ]);
+      expect(count(html, STANDALONE)).toBe(1);
+    }
+  });
+});
+
 describe("transcript rendering", () => {
   it("hides system entries when asked, and shows them otherwise", () => {
     const system: TranscriptEntry = {

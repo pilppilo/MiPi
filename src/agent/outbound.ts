@@ -15,6 +15,17 @@ export const FETCH_TIMEOUT_MS = 10_000;
 export const MAX_RAW_BYTES = 1024 * 1024;
 export const MAX_EXTENDED_RAW_BYTES = 4 * MAX_RAW_BYTES;
 
+/**
+ * Told about one request as it goes out, by whoever really sends it (MIPI-236). Everything before that, such as the
+ * Vault's policy, its ask, a token's renewal or a password manager's answer, is not yet a request.
+ */
+export interface SendWatch {
+  /** Awaited right before the request goes out, each time it does. */
+  sending(): Promise<void>;
+  /** The server turned it away before running it, and it may be sent once more. */
+  turnedAway(): Promise<void>;
+}
+
 export function clampRawBytes(limit = MAX_RAW_BYTES): number {
   if (!Number.isFinite(limit) || limit <= 0) return MAX_RAW_BYTES;
   return Math.min(Math.max(1, Math.floor(limit)), MAX_EXTENDED_RAW_BYTES);
