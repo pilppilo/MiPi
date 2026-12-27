@@ -18,9 +18,10 @@ export const PLANS_SECTION_TEXT =
   `Work that takes three or more steps starts with a plan: call ${UPDATE_PLAN_TOOL_NAME} before any other tool, also when ` +
   "nobody asked for a plan. It is such work when you are asked for several things, or to look up several things and " +
   "bring them together, by the owner or by another bot. When a job turns out bigger than it looked, such as a page that " +
-  "sends you to several others, write the plan then, before you go on. Update the plan as each step is done, not all at " +
-  "the end, and mark the last step completed; then write your full answer in a message of its own. Make no plan for a chat, a question " +
-  "you can answer, or one or two quick actions. The owner sees the plan, so don't repeat it in your messages.";
+  "sends you to several others, write the plan then, before you go on. Put the steps in the order you work, with what " +
+  "you look up at the same time as one step, and mark each completed as you go on to the next, not all at the end; once " +
+  "the last one is, write your full answer in a message of its own. Make no plan for a chat, a question you can answer, " +
+  "or one or two quick actions. The owner sees the plan, so don't repeat it in your messages.";
 
 export const plansSection = section("plans", (input) =>
   input.agent.tools.some((tool) => tool.name === UPDATE_PLAN_TOOL_NAME)

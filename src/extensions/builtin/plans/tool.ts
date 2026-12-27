@@ -40,16 +40,17 @@ When in doubt, make the plan.
 Don't call it for a chat, a question you can answer, or one or two quick actions, also when the second follows from the first.
 
 Examples:
-- "Compare these three hotels and tell me which to book": plan first, a step for each hotel and one to compare them.
+- "Compare these three hotels and tell me which to book": plan first: find the three hotels' pages, read their prices and reviews, compare them and pick.
 - "Find a dentist who is open on Mondays, check my notes for the last visit, and draft a message to book": plan first.
-- Another bot: "Check these three suppliers and send back their prices": plan first, the same as for the owner.
+- Another bot: "Check these three suppliers and send back their prices": plan first, the same as for the owner: find the three price pages, read them, send back the prices.
 - "What do I need for a visa?", and the first page sends you to a page for each document: plan then, before you open them.
 - "What time does the pharmacy close?": no plan.
 - "Look up tomorrow's weather and set a reminder for an umbrella": no plan.
 
 How:
+- Make the steps in the order you work, so that one is finished before the next starts. What you look up at the same time is one step: "read the three pages", not a step for each page. Only what you do one after another gets a step of its own.
 - Send the full list every time; it replaces the last one.
-- Keep one step in_progress. When a step is really done, mark it completed and start the next in the same call, beside your next tool call. Don't save the updates for the end.
+- Keep one step in_progress. When a step is really done, mark it completed and start the next in the same call, beside your next tool call: once the searches are back, for example, the call that opens the pages comes with the search step completed. Don't save the updates for the end.
 - Mark a step you drop cancelled, instead of removing it. Add steps you find on the way.
 - When a job is called off, mark its open steps cancelled before you answer: the owner still sees the plan until you do, whatever you say.
 - When the work is done, mark the last step completed, and write your answer after that call, in full. Never write it beside the call: only your last message reaches whoever asked.
