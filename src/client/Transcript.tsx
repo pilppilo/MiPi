@@ -30,6 +30,7 @@ import {
 import { chatDoing } from "./chat-doing.ts";
 import { toolName } from "./names.ts";
 import { changeLine } from "../lib/change-line.ts";
+import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
 import { isNoSend } from "../lib/proactive-text.ts";
 import { seenEntry } from "./session/seen.ts";
 import { type PendingRow, pendingRows } from "./session/sending.ts";
@@ -1025,39 +1026,62 @@ function Seen() {
 
 /**
  * Answers a scheduled check gave as `NO_SEND` (M6): shown muted, as the Telegram door sends nothing for them. Only
- * when every input since the last answer was scheduled and no tool failed; otherwise the raw answer stays visible.
+ * when every input since the last answer was scheduled and no tool failed for good; otherwise the raw answer stays
+ * visible. A failure that a later round's call fixed doesn't count, as core judges it (`RoundBudget`, MIPI-239).
  */
 export function quietAnswers(entries: readonly TranscriptEntry[]): ReadonlySet<number> {
   const quiet = new Set<number>();
   let inputs: Array<TranscriptEntry["role"]> = [];
-  let failed = false;
+  let failures: Array<{ readonly attempt: ToolAttempt | undefined; readonly round: number }> = [];
+  let round = 0;
+  let calls = new Map<string, ToolAttempt>();
+  const settle = () => {
+    inputs = [];
+    failures = [];
+  };
   for (const entry of entries) {
     switch (entry.role) {
       case "user":
       case "scheduled":
         inputs.push(entry.role);
         break;
-      case "tool":
-        if (entry.toolResult?.isError === true) failed = true;
+      case "tool": {
+        if (entry.toolResult === undefined) break;
+        const attempt = calls.get(entry.toolResult.callId);
+        if (entry.toolResult.isError) failures.push({ attempt, round });
+        else if (attempt !== undefined) {
+          const now = round;
+          failures = failures.filter(
+            (failure) =>
+              failure.round === now ||
+              failure.attempt === undefined ||
+              !fixes(attempt, failure.attempt),
+          );
+        }
         break;
+      }
       case "assistant":
-        if (entry.toolCalls !== undefined && entry.toolCalls.length > 0) break;
+        if (entry.toolCalls !== undefined && entry.toolCalls.length > 0) {
+          round += 1;
+          calls = new Map(
+            entry.toolCalls.map(({ callId, name, args }) => [callId, { name, args }]),
+          );
+          break;
+        }
         if (
           isNoSend(entry.text) &&
-          !failed &&
+          failures.length === 0 &&
           inputs.length > 0 &&
           inputs.every((role) => role === "scheduled")
         ) {
           quiet.add(entry.id);
         }
-        inputs = [];
-        failed = false;
+        settle();
         break;
       case "compaction":
       case "reset":
         // What came before is summarised or gone; judge only what follows.
-        inputs = [];
-        failed = false;
+        settle();
         break;
       case "system":
       case "event":

@@ -396,6 +396,34 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/**
+ * Whether a tool a service ran failed (MIPI-239): the one answer the bot, the chat and the change line all go by. The
+ * service says so with `isError`, but some return a refusal as ordinary text, for the model to correct itself, and
+ * leave `isError` out or false. So a result that is nothing but text starting with "Error:" failed too. Not one with
+ * structured data of its own, which is a real answer; a copy of the text under `result`, as FastMCP adds, isn't that.
+ */
+export function toolFailed(result: unknown): boolean {
+  if (!isRecord(result)) return false;
+  if (result["isError"] === true) return true;
+  const { content, structuredContent } = result;
+  if (!Array.isArray(content)) return false;
+  const texts: string[] = [];
+  for (const block of content as unknown[]) {
+    if (!isRecord(block) || block["type"] !== "text" || typeof block["text"] !== "string")
+      return false;
+    texts.push(block["text"]);
+  }
+  const first = texts.find((text) => text.trim() !== "");
+  if (first === undefined || !/^\s*Error:\s+\S/.test(first)) return false;
+  if (structuredContent === undefined || structuredContent === null) return true;
+  return (
+    isRecord(structuredContent) &&
+    Object.keys(structuredContent).length === 1 &&
+    typeof structuredContent["result"] === "string" &&
+    structuredContent["result"].trim() === first.trim()
+  );
+}
+
 /** Text bytes kept beside images, leaving room for the fence and notice inside Pi's text output limit. */
 const MAX_IMAGE_TEXT_BYTES = 48_000;
 /** Base64 long enough to be image data (32+ characters), the shortest a raw string is scrubbed from text. */
@@ -412,10 +440,10 @@ export function shapeResult(
   result: unknown,
   prepared?: PreparedImages,
 ): ToolExecutionResult {
-  const { content, structuredContent, isError } = (result ?? {}) as {
+  const failed = toolFailed(result);
+  const { content, structuredContent } = (result ?? {}) as {
     content?: unknown;
     structuredContent?: unknown;
-    isError?: unknown;
   };
   const texts: string[] = [];
   const raw = new Set<string>();
@@ -469,8 +497,8 @@ export function shapeResult(
     ...(prepared?.kind === "omitted" ? [prepared.note] : []),
   ];
   const shaped = toolText(
-    `<plug name="${attribute(plug.name)}" tool="${attribute(tool)}"${isError === true ? ' error="true"' : ""}>\n${safeText}\n</plug>\n${DATA_NOTE}${notes.length === 0 ? "" : ` ${notes.join(" ")}`}`,
-    isError === true,
+    `<plug name="${attribute(plug.name)}" tool="${attribute(tool)}"${failed ? ' error="true"' : ""}>\n${safeText}\n</plug>\n${DATA_NOTE}${notes.length === 0 ? "" : ` ${notes.join(" ")}`}`,
+    failed,
   );
   if (prepared?.kind !== "ok") return shaped;
   return {
@@ -499,7 +527,7 @@ async function shapeCallResult(
   // refuses any image that wasn't admitted.
   if (
     !images.length ||
-    (isRecord(result) && result.isError === true) ||
+    toolFailed(result) ||
     connectorsOf(api.registry).readEnv("MIPI_ENV") !== "staging"
   )
     return shapeResult(plug, tool, result);
@@ -555,9 +583,7 @@ export function endingOf(outcome: McpOutcome): ChangeEnding {
   switch (outcome.kind) {
     case "result":
       // The tool ran and says it failed: it may have done part of its work first.
-      return isRecord(outcome.result) && outcome.result["isError"] === true
-        ? "uncertain"
-        : "changed";
+      return toolFailed(outcome.result) ? "uncertain" : "changed";
     case "error":
       return INVALID_REQUEST.has(outcome.code) ? "none" : "uncertain";
     case "ask":

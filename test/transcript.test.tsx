@@ -149,6 +149,50 @@ describe("what a reminder changed (MIPI-236)", () => {
   });
 });
 
+describe("a scheduled check whose tool failed (MIPI-239)", () => {
+  type Call = { readonly args: Record<string, unknown>; readonly ok: boolean };
+  /** A check that made these rounds of calls and then answered `NO_SEND`: whether the chat shows it as quiet. */
+  const quietAfter = (...rounds: readonly Call[][]): boolean => {
+    const entries = [entry(1, "scheduled", "Check")];
+    const next = () => entries.length + 1;
+    for (const calls of rounds) {
+      const ids = calls.map((_, index) => `call-${next()}-${index}`);
+      entries.push(
+        entry(next(), "assistant", "", {
+          toolCalls: calls.map(({ args }, index) => ({ callId: ids[index]!, name: "read", args })),
+        }),
+      );
+      calls.forEach(({ ok }, index) =>
+        entries.push(
+          entry(next(), "tool", "", {
+            toolResult: { callId: ids[index]!, name: "read", isError: !ok },
+          }),
+        ),
+      );
+    }
+    const answer = next();
+    entries.push(entry(answer, "assistant", "NO_SEND"));
+    return quietAnswers(entries).has(answer);
+  };
+  const bad = (args: Call["args"]) => ({ args, ok: false });
+  const good = (args: Call["args"]) => ({ args, ok: true });
+
+  it("is quiet once a later round did the call right", () => {
+    expect(quietAfter([bad({})], [good({ id: "A" })])).toBe(true);
+    expect(quietAfter([bad({ id: "A" })], [bad({ id: "A" })], [good({ id: "A" })])).toBe(true);
+    expect(quietAfter([bad({ id: "A" }), bad({ id: "B" })], [good({ id: "A" })])).toBe(false);
+  });
+
+  it("isn't quiet when the failure stands", () => {
+    expect(quietAfter([bad({ id: "A" })])).toBe(false);
+    expect(quietAfter([bad({ id: "A" })], [good({ id: "B" })])).toBe(false);
+    // One beside it, in either order, or one before it.
+    expect(quietAfter([bad({}), good({ id: "A" })])).toBe(false);
+    expect(quietAfter([good({ id: "A" }), bad({})])).toBe(false);
+    expect(quietAfter([good({ id: "A" })], [bad({ id: "A" })])).toBe(false);
+  });
+});
+
 describe("transcript rendering", () => {
   it("hides system entries when asked, and shows them otherwise", () => {
     const system: TranscriptEntry = {
