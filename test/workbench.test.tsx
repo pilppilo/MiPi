@@ -184,6 +184,29 @@ describe("Workbench", () => {
       expect(section(render(4, { workers: [worker(9, 4)] }), "workers")).not.toContain("Stop");
     });
 
+    it("shows the card of a purpose bot that needs a yes for this bot's work, and each card once", () => {
+      const asks = (conversationId: number) => ({
+        id: String(conversationId),
+        conversationId,
+        tool: "plug_call",
+        summary: `Asks ${conversationId}`,
+        reason: "r",
+        arguments: "{}",
+      });
+      const cards = (bot: number, workers: readonly WorkerSummary[]) =>
+        section(render(bot, { workers, approvals: [asks(7), asks(9)] }), "approvals");
+      const asking = cards(4, [worker(9, 4, { activity: { kind: "approval" } })]);
+      expect(asking).toContain("Reader wants to");
+      expect(asking).toContain("Asks 9");
+      expect(asking).not.toContain("for a cobot");
+      expect(asking).not.toContain("Asks 7");
+      // It asks for something else while MiPi's work waits there: none of MiPi's.
+      expect(cards(4, [worker(9, 4, { activity: { kind: "queued" } })])).toBe("");
+      // A cobot's card was here already.
+      const cobot = cards(6, [worker(7, 6, { activity: { kind: "approval" } })]);
+      expect(cobot.match(/class="approval-card"/g)).toHaveLength(1);
+    });
+
     it("shows a cobot at work once, and keeps its reminder under Waiting", () => {
       const html = render(6, { workers: [worker(7, 6)] });
       expect(section(html, "workers")).toContain("<strong>Trips</strong> is thinking");

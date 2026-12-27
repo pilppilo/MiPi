@@ -288,7 +288,7 @@ Every row, pill and switch shows a visible `:focus-visible` ring (`2px --accent`
 
 #### Approval card (chat and Workbench)
 
-A chat shows its own cards, then those of the bots working for it, while their row says "needs your yes" (`workerApprovals`, MIPI-174). They share one list below the box with the bots.
+A chat shows its own cards, then those of the bots working for it, while their row says "needs your yes" (`workerApprovals`, MIPI-174). They share one list below the box with the bots. The Workbench shows the same cards under "Waiting on you".
 
 A `--group` card, radius `16px`. Top: the waiting dot, "<Bot> wants to <action>" (`15px` `600`) and the expiry on the right. Then the content quoted (`16px`) and the reason (`13px` `--muted`). Under a divider: a "Details" row › (the arguments; the value names the tool and the chat), and a borderless note row ("Add a note for <Bot> (optional)"). Then **Deny** and **Approve** pills on the right (`32px`; on a phone, full-width halves at `44px`).
 
