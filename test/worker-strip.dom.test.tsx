@@ -153,30 +153,91 @@ describe("a plan in the box (MIPI-174)", () => {
     expect(text({ kind: "approval" }, open)).toContain("Coder needs your yes");
     expect(text({ kind: "stopping" }, open)).toContain("Coder is stopping");
     expect(text({ kind: "queued" }, open)).toContain("Coder is waiting its turn");
-    expect(text({ kind: "thinking" }, plan("completed"))).toContain("Coder is thinking1 of 1");
+    expect(text({ kind: "thinking" }, plan("completed"))).toContain("Coder is thinking, 1 of 1");
     expect(text({ kind: "thinking" }, plan("cancelled"))).toContain(
-      "Coder is thinkingFix the test",
+      "Coder is thinking, Fix the test",
     );
   });
 
   it("shows the open chat's own plan above the bots', with nothing to open or stop", () => {
-    const own = { plan: plan("completed", "in_progress"), working: true };
+    const own = { plan: plan("completed", "in_progress"), working: true, approval: false };
     const { container } = show([row(6, { kind: "thinking" })], { own });
     const [first, second] = [...container.querySelectorAll(".worker-item")];
-    expect(first?.textContent).toBe("Step 21 of 2");
+    expect(first?.textContent).toBe("Step 2, 1 of 2");
     expect(first?.querySelectorAll("button")).toHaveLength(1);
     expect(first?.querySelector(".worker-mark--working")).not.toBeNull();
     expect(second?.textContent).toContain("Coder is thinking");
     // Alone too, and still once nothing runs or no step is left.
     const idle = show([], { own: { ...own, working: false } }).container;
-    expect(idle.textContent).toBe("Step 21 of 2");
+    expect(idle.textContent).toBe("Step 2, 1 of 2");
     expect(idle.querySelector(".worker-mark--working")).toBeNull();
-    const done = show([], { own: { plan: plan("completed", "completed"), working: true } });
-    expect(done.container.textContent).toBe("Plan done2 of 2");
+    const done = show([], { own: { ...own, plan: plan("completed", "completed") } });
+    expect(done.container.textContent).toBe("Plan done, 2 of 2");
     expect(done.container.querySelector(".worker-mark--working")).toBeNull();
     expect(done.container.querySelector(".worker-mark--done")).not.toBeNull();
-    const dropped = show([], { own: { plan: plan("cancelled"), working: false } });
+    const dropped = show([], { own: { ...own, plan: plan("cancelled"), working: false } });
     expect(dropped.container.textContent).toBe("Plan dropped");
+    // Its approval card is in this chat: the run waits, so nothing turns.
+    const asks = show([], { own: { ...own, approval: true } }).container;
+    expect(asks.querySelector(".worker-mark--approval")).not.toBeNull();
+    expect(asks.querySelector(".worker-mark--working")).toBeNull();
+  });
+
+  it("opens the chat's own list too, and says what the box holds", () => {
+    const own = { plan: plan("completed", "pending"), working: true, approval: false };
+    const label = (container: HTMLElement) =>
+      container.querySelector(".worker-strip")?.getAttribute("aria-label");
+    const alone = show([], { own }).container;
+    click(toggle(alone));
+    expect(steps(alone)).toEqual(["Done: Step 1", "To do: Step 2"]);
+    click(toggle(alone));
+    expect(steps(alone)).toEqual([]);
+    expect(label(alone)).toBe("Plan");
+    const bots = [row(6, { kind: "thinking" })];
+    expect(label(show(bots, { own }).container)).toBe("Plan, and bots working for this chat");
+    expect(label(show(bots).container)).toBe("Bots working for this chat");
+  });
+
+  it("starts the next plan of a bot closed", () => {
+    const bar = (of?: PlanSummary) => (
+      <WorkerStatusBar
+        workers={[row(6, { kind: "thinking" }, of === undefined ? {} : { plan: of })]}
+        label={() => "Coder"}
+        stopping={new Set()}
+        onOpen={() => {}}
+      />
+    );
+    const ui = mount(bar(plan("in_progress")));
+    click(toggle(ui.host));
+    expect(steps(ui.host)).toHaveLength(1);
+    ui.rerender(bar());
+    ui.rerender(bar(plan("in_progress", "pending")));
+    expect(steps(ui.host)).toEqual([]);
+  });
+
+  it("opens a long list with the step it is on in the middle, under its row, and a finished one at its row", () => {
+    // A box of 256 at 500, a row of 52 at its top, and steps of 40 below it.
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const at = [...document.querySelectorAll(".plan-step")].indexOf(this as HTMLElement);
+      if (at !== -1) return new DOMRect(0, 552 + at * 40, 300, 40);
+      return new DOMRect(0, 500, 300, this.classList.contains("worker-strip") ? 256 : 52);
+    });
+    const opened = (...statuses: PlanStepStatus[]) => {
+      const { container } = show([row(6, { kind: "thinking" }, { plan: plan(...statuses) })]);
+      click(toggle(container));
+      const top = container.querySelector(".worker-strip")!.scrollTop;
+      cleanup();
+      return top;
+    };
+    const before = Array.from({ length: 6 }, (): PlanStepStatus => "completed");
+    // The seventh step's middle, 812, goes to the middle of what is left: 500 + 52 + 102.
+    expect(opened(...before, "in_progress", "pending")).toBe(158);
+    // None in progress: the next one is the current one.
+    expect(opened(...before, "pending", "pending")).toBe(158);
+    expect(opened(...before, "completed")).toBe(0);
+    vi.restoreAllMocks();
   });
 });
 

@@ -977,7 +977,11 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                 own={
                   ownPlan === undefined
                     ? undefined
-                    : { plan: ownPlan, working: activeConversation?.live?.active === true }
+                    : {
+                        plan: ownPlan,
+                        working: activeConversation?.live?.active === true,
+                        approval: approvalsHere.length > 0,
+                      }
                 }
                 label={(id) => {
                   const bot = session.conversations.find((summary) => summary.id === id);

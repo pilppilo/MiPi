@@ -3894,6 +3894,21 @@ kbd {
   text-align: start;
 }
 
+/* With no buttons after it, it keeps the box's own margin. */
+.worker-row > .worker-row-plan:last-child {
+  padding-inline-end: 12px;
+}
+
+/* As wide as the box: shrinking it moves every word. */
+.worker-row > .worker-row-plan:active:not(:disabled) {
+  transform: none;
+}
+
+/* The box scrolls, so a ring outside its rows would be cut off. */
+.worker-row > button:focus-visible {
+  outline-offset: -2px;
+}
+
 /* A long list scrolls under its own row, which closes it. */
 .worker-item:has(> .plan-steps) > .worker-row {
   position: sticky;

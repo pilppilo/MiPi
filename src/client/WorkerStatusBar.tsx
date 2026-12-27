@@ -24,8 +24,10 @@ import { Chevron } from "./settings-ui.tsx";
 export interface WorkerStatusBarProps {
   /** The open chat's bots only (`workersOf`). */
   readonly workers: readonly WorkerSummary[];
-  /** The open chat's own plan, and whether a run is on. */
-  readonly own?: { readonly plan: PlanSummary; readonly working: boolean } | undefined;
+  /** The open chat's own plan, whether a run is on, and whether it waits for the owner's yes. */
+  readonly own?:
+    | { readonly plan: PlanSummary; readonly working: boolean; readonly approval: boolean }
+    | undefined;
   readonly label: (conversationId: number) => string;
   /** The conversations being stopped (`stoppingConversations`). */
   readonly stopping: ReadonlySet<number>;
@@ -139,14 +141,25 @@ function Row({
 }) {
   const [open, setOpen] = useState(false);
   const steps = useId();
-  const list = useRef<HTMLUListElement>(null);
-  // The box is small: a list opens with the step it is on in the middle, as far as there is something to scroll.
+  const row = useRef<HTMLLIElement>(null);
+  // The next plan of this bot starts closed.
+  if (plan === undefined && open) setOpen(false);
+  const current = plan === undefined ? undefined : planProgress(plan.entries).current?.id;
+  const at = useRef<HTMLLIElement>(null);
+  // The box is small: a list opens with the step it is on in the middle of what its own row, which stays on top, leaves
+  // free. One with no step left opens at its row. Only on opening, so a step that is done never moves what is read.
   useEffect(() => {
-    const box = list.current?.closest<HTMLElement>(".worker-strip");
-    const at = list.current?.querySelector(".plan-step--in_progress") ?? list.current;
-    if (!open || box == null || at == null) return;
-    const [step, frame] = [at.getBoundingClientRect(), box.getBoundingClientRect()];
-    box.scrollTop += step.top + step.height / 2 - (frame.top + frame.height / 2);
+    const item = row.current;
+    const box = item?.closest<HTMLElement>(".worker-strip");
+    if (!open || item == null || box == null) return;
+    const frame = box.getBoundingClientRect();
+    if (at.current === null) {
+      box.scrollTop += item.getBoundingClientRect().top - frame.top;
+      return;
+    }
+    const step = at.current.getBoundingClientRect();
+    const head = item.firstElementChild?.getBoundingClientRect().height ?? 0;
+    box.scrollTop += step.top + step.height / 2 - (frame.top + head + (frame.height - head) / 2);
   }, [open]);
   const more = below.filter((part) => part !== "").join(" · ");
   const text = (
@@ -154,12 +167,18 @@ function Row({
       <StateMark kind={kind} />
       <span className="worker-row-text">
         <span className="worker-row-now">{now}</span>
-        {more === "" ? null : <span className="worker-row-task">{more}</span>}
+        {more === "" ? null : (
+          <>
+            {/* Two lines to see, one name to hear: "Check PR 2" and "1 of 3" would run together. */}
+            <span className="visually-hidden">, </span>
+            <span className="worker-row-task">{more}</span>
+          </>
+        )}
       </span>
     </>
   );
   return (
-    <li className="worker-item">
+    <li className="worker-item" ref={row}>
       <div className="worker-row">
         {plan === undefined ? (
           text
@@ -177,9 +196,13 @@ function Row({
         {children}
       </div>
       {plan === undefined || !open ? null : (
-        <ul className="plan-steps" id={steps} ref={list}>
+        <ul className="plan-steps" id={steps}>
           {plan.entries.map(({ id, content, status }) => (
-            <li key={id} className={`plan-step plan-step--${status}`}>
+            <li
+              key={id}
+              ref={id === current ? at : undefined}
+              className={`plan-step plan-step--${status}`}
+            >
               <StepMark status={status} />
               <span className="visually-hidden">{STEP_SAID[status]}: </span>
               <span>{content}</span>
@@ -192,7 +215,12 @@ function Row({
 }
 
 /** The mark of the open chat's own row. */
-function ownKind({ entries }: PlanSummary, working: boolean): RowKind {
+function ownKind({
+  plan: { entries },
+  working,
+  approval,
+}: NonNullable<WorkerStatusBarProps["own"]>): RowKind {
+  if (approval) return "approval";
   if (entries.some(isPlanStepOpen)) return working ? "thinking" : "idle";
   return entries.some(({ status }) => status === "completed") ? "done" : "idle";
 }
@@ -216,12 +244,18 @@ export function WorkerStatusBar({
   return (
     <ul
       className="worker-strip"
-      aria-label={workers.length === 0 ? "Plan" : "Bots working for this chat"}
+      aria-label={
+        own === undefined
+          ? "Bots working for this chat"
+          : workers.length === 0
+            ? "Plan"
+            : "Plan, and bots working for this chat"
+      }
     >
       {own === undefined ? null : (
         <Row
           key="own"
-          kind={ownKind(own.plan, own.working)}
+          kind={ownKind(own)}
           now={planNow(own.plan)}
           below={[countText(own.plan)]}
           plan={own.plan}
