@@ -410,11 +410,14 @@ export function WorkerStatusBar({
     <ul
       className={onPage ? "worker-strip worker-strip--page" : "worker-strip"}
       aria-label={
-        own === undefined
-          ? "Bots working for this chat"
-          : workers.length === 0
-            ? "Plan"
-            : "Plan, and bots working for this chat"
+        // On the page its section says what it is.
+        onPage
+          ? undefined
+          : own === undefined
+            ? "Bots working for this chat"
+            : workers.length === 0
+              ? "Plan"
+              : "Plan, and bots working for this chat"
       }
     >
       {own === undefined ? null : (
