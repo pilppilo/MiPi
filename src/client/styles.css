@@ -2190,13 +2190,46 @@ ul.diagnostics {
   opacity: 0.6;
 }
 
-/* What a reminder changed (MIPI-236), in MiPi's own words: it must be read, so it isn't faded. */
+/* What a reminder changed (MIPI-236), or that something it tried failed, in MiPi's own words: small and quiet, but in
+   the muted ink and never faded, since it must be read. */
 .transcript-changes {
+  min-inline-size: 0;
   margin: 0;
-  font-size: 0.9em;
-  font-weight: 600;
-  white-space: pre-line;
+  color: var(--muted);
+  font-size: 0.8125rem;
   overflow-wrap: anywhere;
+}
+
+/* Close under its answer, whose own actions keep a row between them. */
+li:has(> .transcript-message--assistant .message-actions) + li > .transcript-changes {
+  margin-block-start: -1.125rem;
+}
+
+.transcript-changes > summary {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  list-style: none;
+  white-space: pre-line;
+  cursor: pointer;
+}
+
+.transcript-changes > summary::-webkit-details-marker {
+  display: none;
+}
+
+.transcript-changes > summary > span {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.transcript-changes > ul {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.375rem 0 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  list-style: none;
 }
 
 /* ── The transcript's look (MIPI-129) ────────────────────────────────────────────────────────────────────── */
@@ -2419,12 +2452,14 @@ ul.diagnostics {
   .tool-fold > summary,
   .tool-output > summary,
   .bot-context > summary,
+  .transcript-changes > summary,
   .bot-profile-panel .bot-profile-tabs [role="tab"],
   .bot-profile-panel .detail-row .choice-trigger {
     min-block-size: var(--touch);
   }
 
   .tool-output > summary,
+  .transcript-changes > summary,
   .bot-context > summary {
     display: list-item;
     align-content: center;

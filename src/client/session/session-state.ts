@@ -1,4 +1,4 @@
-import { type ChangeEntryData, changeLine, readChangeEntry } from "../../lib/change-line.ts";
+import { type ChangeEntryData, changesAlone, readChangeEntry } from "../../lib/change-line.ts";
 import {
   CompactionEntry,
   mainConversationId,
@@ -487,7 +487,7 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
       : {
           ...base,
           role: "event",
-          text: `${changes.subject}:\n${changeLine(changes.changes)}`,
+          text: changesAlone(changes),
           changes,
         };
   }

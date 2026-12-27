@@ -279,7 +279,7 @@ describe("Stop (MIPI-71)", () => {
       expect(agent.sent).toEqual([
         {
           chatId: CHAT,
-          text: expect.stringMatching(/^The reminder "Check the soil" hit a failed/),
+          text: expect.stringMatching(/^Something your reminder "Check the soil" tried/),
         },
       ]);
     });
@@ -792,7 +792,7 @@ describe("steering (MIPI-71)", () => {
       await agent.settle();
       expect(agent.sent.map(({ text: sent }) => sent).sort()).toEqual([
         `The bot's work stopped after ${BOT_RUN_ROUND_LIMIT} rounds.`,
-        `The reminder "Check the soil" stopped after ${BOT_RUN_ROUND_LIMIT} rounds.`,
+        `Your reminder "Check the soil" stopped after ${BOT_RUN_ROUND_LIMIT} rounds.`,
       ]);
       expect(await rounds(harness)).toBe(3);
     });

@@ -42,9 +42,12 @@ import {
   actionOf,
   changeLine,
   changeName,
-  MAX_CHANGES_NAMED,
+  changeDetails,
+  changesAlone,
+  failedText,
   readChangeEntry,
   tallyChanges,
+  toldAsUncertain,
 } from "../src/lib/change-line.ts";
 import { formatReminder, RUN_CHANGES_KIND } from "../src/protocol.ts";
 import { botsOnModel, PROFILES } from "./mipi.ts";
@@ -64,8 +67,16 @@ import {
 
 const NOON = Date.UTC(2026, 10, 23, 18, 0);
 const PLUG = { id: "plg_0123456789abcdef", url: "https://plane.example.com/mcp" };
-const LINE = "Changed: Plane (workitem_comment: create)";
-const MAYBE = "May have changed: Plane (workitem_comment: create)";
+const LINE = "1 change made in Plane";
+const MAYBE = "A change in Plane may not have gone through. Check it there.";
+/** The same with no answer to go under. */
+const alone = (name: string) => `Your reminder "${name}" made 1 change in Plane.`;
+const MAYBE_ALONE =
+  'Your reminder "Tidy": a change in Plane may not have gone through. Check it there.';
+const failedNotice = (name: string) =>
+  `Something your reminder "${name}" tried didn't work. The chat has the details.`;
+/** What the owner must never read in a message: a tool's name or its action. */
+const TOOL_WORDS = /workitem|plug_call|create|update/;
 /** An argument that must never be told. */
 const SECRET_TEXT = "the words of the comment";
 
@@ -77,32 +88,148 @@ afterEach(() => {
 describe("the change line", () => {
   const change = { service: "Plane", tool: "workitem", action: "create" } as const;
 
-  it("counts the same change once, and keeps certain and uncertain ones apart", () => {
-    expect(
-      changeLine(
-        tallyChanges([
-          { ...change, outcome: "changed" },
-          { ...change, outcome: "changed" },
-          { service: "Mail", tool: "send", outcome: "changed" },
-          { ...change, outcome: "uncertain" },
-        ]),
-      ),
-    ).toBe(
-      "Changed: Plane (workitem: create) ×2, Mail (send)\nMay have changed: Plane (workitem: create)",
-    );
-    expect(changeLine([])).toBe("");
+  type Made = readonly [service: string, times: number, outcome?: "changed" | "uncertain"];
+  const tallies = (...all: Made[]) =>
+    all.map(([service, times, outcome = "changed"], index) => ({
+      service,
+      tool: `t${index}`,
+      outcome,
+      times,
+    }));
+  const UNSURE = "uncertain" as const;
+
+  it.each<[string, Made[], string]>([
+    ["one", [["Plane", 1]], "1 change made in Plane"],
+    [
+      "several, by service",
+      [
+        ["Plane", 1],
+        ["GitHub", 1],
+        ["Plane", 2],
+      ],
+      "3 changes made in Plane, 1 in GitHub",
+    ],
+    [
+      "one uncertain",
+      [["Plane", 1, UNSURE]],
+      "A change in Plane may not have gone through. Check it there.",
+    ],
+    [
+      "several uncertain",
+      [
+        ["Plane", 2, UNSURE],
+        ["GitHub", 1, UNSURE],
+      ],
+      "2 changes in Plane and 1 in GitHub may not have gone through. Check them there.",
+    ],
+    [
+      "some of each, the certain first",
+      [
+        ["Plane", 1, UNSURE],
+        ["GitHub", 1],
+      ],
+      "1 change made in GitHub\nA change in Plane may not have gone through. Check it there.",
+    ],
+    ["no name to show", [["unnamed", 1]], "1 change made"],
+    ["no name to show, uncertain", [["unnamed", 1, UNSURE]], "A change may not have gone through."],
+    [
+      "one with a name and one without",
+      [
+        ["unnamed", 1],
+        ["Plane", 2],
+      ],
+      "2 changes made in Plane, 1 elsewhere",
+    ],
+    [
+      "more than three services",
+      [
+        ["A", 1],
+        ["B", 2],
+        ["C", 1],
+        ["D", 1],
+        ["E", 1],
+      ],
+      "1 change made in A, 2 in B, 1 in C and 2 more services",
+    ],
+    [
+      "four services, uncertain",
+      [
+        ["A", 1, UNSURE],
+        ["B", 1, UNSURE],
+        ["C", 1, UNSURE],
+        ["D", 1, UNSURE],
+      ],
+      "1 change in A, 1 in B, 1 in C and 1 more service may not have gone through. Check them there.",
+    ],
+    ["none", [], ""],
+  ])("under an answer: %s", (_name, all, expected) => {
+    expect(changeLine(tallies(...all))).toBe(expected);
   });
 
-  it("names a bounded number of changes and counts the rest", () => {
-    const many = Array.from({ length: MAX_CHANGES_NAMED + 3 }, (_, index) => ({
-      service: "Plane",
-      tool: `t${index}`,
-      outcome: "changed" as const,
-    }));
-    const line = changeLine(tallyChanges(many));
-    expect(line).toContain("t9)");
-    expect(line).not.toContain("t10");
-    expect(line).toMatch(/, and 3 more$/);
+  it("names whose changes they were when there is no answer to go under", () => {
+    const text = (subject: string, ...all: Made[]) =>
+      changesAlone({ subject, changes: tallies(...all) });
+    const tidy = 'The reminder "Tidy the board"';
+    expect(text(tidy, ["Plane", 1])).toBe('Your reminder "Tidy the board" made 1 change in Plane.');
+    expect(text(tidy, ["Plane", 1, UNSURE])).toBe(
+      'Your reminder "Tidy the board": a change in Plane may not have gone through. Check it there.',
+    );
+    expect(text(tidy, ["Plane", 2, UNSURE])).toBe(
+      'Your reminder "Tidy the board": 2 changes in Plane may not have gone through. Check them there.',
+    );
+    expect(text(tidy, ["Plane", 1], ["GitHub", 1, UNSURE])).toBe(
+      'Your reminder "Tidy the board" made 1 change in Plane.\nA change in GitHub may not have gone through. Check it there.',
+    );
+    expect(text("The sign-in to Cloud", ["Plane", 1])).toBe(
+      "The sign-in to Cloud made 1 change in Plane.",
+    );
+    expect(text('The reminder "A", The reminder "B"', ["Plane", 1])).toBe(
+      'Your reminder "A", your reminder "B" made 1 change in Plane.',
+    );
+  });
+
+  it("says that something failed without a tool's name", () => {
+    expect(failedText('The reminder "Tidy"')).toBe(
+      `Something your reminder "Tidy" tried didn't work.`,
+    );
+    expect(failedText("The sign-in to Cloud")).toBe(
+      "Something the sign-in to Cloud tried didn't work.",
+    );
+  });
+
+  it("lists the tools only in the details", () => {
+    expect(
+      changeDetails([
+        { ...change, outcome: "changed", times: 2 },
+        { service: "Mail", tool: "send", outcome: "uncertain", times: 1 },
+        { service: "unnamed", tool: "go", outcome: "changed", times: 1 },
+      ]),
+    ).toEqual([
+      "Plane · workitem: create ×2 · done",
+      "Mail · send · may not have gone through",
+      "go · done",
+    ]);
+  });
+
+  it("counts the same change once, and keeps certain and uncertain ones apart", () => {
+    const made = { ...change, outcome: "changed" as const };
+    const maybe = { ...change, outcome: "uncertain" as const };
+    expect(tallyChanges([made, made, maybe])).toEqual([
+      { ...made, times: 2 },
+      { ...maybe, times: 1 },
+    ]);
+  });
+
+  it("takes a failure for an uncertain change only when nothing else can have failed", () => {
+    const maybe = { ...change, outcome: "uncertain" as const, times: 1 };
+    const made = { ...change, outcome: "changed" as const, times: 1 };
+    expect(toldAsUncertain(1, [maybe])).toBe(true);
+    expect(toldAsUncertain(2, [maybe])).toBe(false);
+    expect(toldAsUncertain(1, [])).toBe(false);
+    expect(toldAsUncertain(1, [made])).toBe(false);
+    // The uncertain one may have been put right by the other: the failure is of something else.
+    expect(toldAsUncertain(1, [maybe, made])).toBe(false);
+    expect(toldAsUncertain(1, [maybe, { ...made, service: "Mail" }])).toBe(true);
   });
 
   it("takes an action only when it is a single word", () => {
@@ -145,9 +272,9 @@ describe("the change line", () => {
     }
   });
 
-  it("tells the model to say what it changed, on the reminder's own message", () => {
+  it("tells the model to say what it did without copying MiPi's note, on the reminder's own message", () => {
     expect(formatReminder({ id: "r", instruction: "Tidy" }, "now")).toContain(
-      "say what you changed in one line, and never answer NO_SEND",
+      "Never answer NO_SEND after a change.",
     );
   });
 });
@@ -275,7 +402,7 @@ describe("how a plug call ended", () => {
 
   it.each<[string, Answer, "changed" | "uncertain" | "none"]>([
     ["it worked", worked, "changed"],
-    ["the tool says it failed", failedTool, "uncertain"],
+    ["the tool says it failed", failedTool, "none"],
     ["invalid request", rpcError(-32600), "none"],
     ["unknown method", rpcError(-32601), "none"],
     ["invalid arguments", rpcError(-32602), "none"],
@@ -517,11 +644,11 @@ const alerts = async (harness: Harness) =>
 
 describe("a reminder that changed something", () => {
   it.each([
-    ["NO_SEND", "NO_SEND", `The reminder "Tidy":\n${LINE}`],
+    ["NO_SEND", "NO_SEND", alone("Tidy")],
     [
       "nothing but thinking",
       "<think>done</think>",
-      `The reminder "Tidy" ran but produced no answer.\n\n${LINE}`,
+      `Your reminder "Tidy" ran but produced no answer.\n\n${LINE}`,
     ],
     ["a wrong all-clear", "Nothing was changed.", `Nothing was changed.\n\n${LINE}`],
   ])("tells the owner on Telegram and in the web chat after %s", (_name, answer, message) =>
@@ -538,6 +665,7 @@ describe("a reminder that changed something", () => {
           { answer: await lastAnswer(agent.harness), subject: 'The reminder "Tidy"', line: LINE },
         ]);
         expect(JSON.stringify([agent.sent, await lines(agent.harness)])).not.toContain(SECRET_TEXT);
+        expect(sentTexts(agent).join()).not.toMatch(TOOL_WORDS);
         expect((await agent.harness.snapshot(Proactive, ctx))?.lastRun?.outcome).toBe("sent");
         expect(await noted(agent.harness)).toEqual([]);
       } finally {
@@ -562,10 +690,7 @@ describe("a reminder that changed something", () => {
         await agent.advance(60_000);
         expect(plane.calls).toHaveLength(2);
         // The failed tool is told, as before; that something changed is not.
-        expect(sentTexts(agent)).toEqual([
-          expect.stringMatching(/^The reminder "Try" hit a failed tool \(plug_call\): /),
-        ]);
-        expect(sentTexts(agent)[0]).not.toMatch(/changed/i);
+        expect(sentTexts(agent)).toEqual([failedNotice("Try")]);
         expect(await lines(agent.harness)).toEqual([]);
         expect(await noted(agent.harness)).toEqual([]);
       } finally {
@@ -573,18 +698,14 @@ describe("a reminder that changed something", () => {
       }
     }));
 
-  it("says that it may have changed something, after the failed tool's notice", () =>
+  it("says that a change may not have gone through, and not that a tool failed too", () =>
     inObject(async (storage) => {
       vi.stubGlobal("fetch", service(status(500)).handle);
       const agent = await open(storage, { responses: [change(), ...said("NO_SEND")] });
       try {
         await remind(agent.harness, "Tidy", telegram);
         await agent.advance(60_000);
-        expect(sentTexts(agent)).toEqual([
-          expect.stringMatching(
-            /^The reminder "Tidy" hit a failed tool \(plug_call\): [^\n]+\n\nMay have changed: Plane \(workitem_comment: create\)$/,
-          ),
-        ]);
+        expect(sentTexts(agent)).toEqual([MAYBE_ALONE]);
         expect(await lines(agent.harness)).toMatchObject([{ line: MAYBE }]);
       } finally {
         await agent.close();
@@ -603,7 +724,7 @@ describe("a reminder that changed something", () => {
         await cutOff(async () => (await chatOf(agent.harness)).abort(ctx));
         await agent.settle();
         expect(sentTexts(agent)).toEqual([
-          `The reminder "Tidy" couldn't run (aborted).\n\n${MAYBE}`,
+          `Your reminder "Tidy" couldn't run (aborted).\n\n${MAYBE}`,
         ]);
         expect(await lines(agent.harness)).toEqual([
           { answer: undefined, subject: 'The reminder "Tidy"', line: MAYBE },
@@ -628,8 +749,7 @@ describe("a reminder that changed something", () => {
         await agent.settle();
         // Not sent again.
         expect(plane.calls).toHaveLength(1);
-        expect(sentTexts(agent)).toEqual([expect.stringMatching(/^The reminder "Tidy" /)]);
-        expect(sentTexts(agent)[0]!.endsWith(`\n\n${MAYBE}`)).toBe(true);
+        expect(sentTexts(agent)).toEqual([MAYBE_ALONE]);
         expect(await lines(agent.harness)).toMatchObject([{ line: MAYBE }]);
         agent = await agent.restart();
         await agent.settle();
@@ -651,11 +771,11 @@ describe("a reminder that changed something", () => {
         await remind(agent.harness, "Loop", telegram);
         await agent.advance(60_000);
         expect(sentTexts(agent)).toEqual([
-          `The reminder "Loop" stopped after ${RUN_ROUND_LIMIT} rounds.\n\n${LINE} ×${RUN_ROUND_LIMIT}`,
+          `Your reminder "Loop" stopped after ${RUN_ROUND_LIMIT} rounds.\n\n${RUN_ROUND_LIMIT} changes made in Plane`,
         ]);
         await remind(agent.harness, "Break", telegram);
         await agent.advance(60_000);
-        expect(sentTexts(agent)[1]).toMatch(/^The reminder "Break" couldn't run /);
+        expect(sentTexts(agent)[1]).toMatch(/^Your reminder "Break" couldn't run /);
         expect(sentTexts(agent)[1]!.endsWith(`\n\n${LINE}`)).toBe(true);
         // Neither has an answer to go under.
         expect((await lines(agent.harness)).map((entry) => entry.answer)).toEqual([
@@ -701,9 +821,8 @@ describe("a reminder that changed something", () => {
         await thinking.promise;
         await agent.channel.admit(text(3, "And another thing"));
         await agent.settle();
-        const shared = "Changed: Plane (workitem_comment: update)";
-        expect(sentTexts(agent).slice(2)).toEqual([`${MIXED_FALLBACK}\n\n${shared}`]);
-        expect(await lines(agent.harness, chat)).toMatchObject([{ line: shared }]);
+        expect(sentTexts(agent).slice(2)).toEqual([`${MIXED_FALLBACK}\n\n${LINE}`]);
+        expect(await lines(agent.harness, chat)).toMatchObject([{ line: LINE }]);
       } finally {
         await agent.close();
       }
@@ -719,7 +838,7 @@ describe("a reminder that changed something", () => {
         expect(agent.sent).toHaveLength(1);
         agent = await agent.restart([change(), ...said("NO_SEND")]);
         await agent.advance(60 * 60_000);
-        expect(sentTexts(agent)).toEqual([`The reminder "Tidy":\n${LINE}`]);
+        expect(sentTexts(agent)).toEqual([alone("Tidy")]);
         expect(await lines(agent.harness)).toHaveLength(2);
       } finally {
         await agent.close();
@@ -757,7 +876,7 @@ describe("whose change it was", () => {
           );
         }, ctx);
         await agent.settle();
-        expect(sentTexts(agent)).toEqual([`${label}:\n${LINE}`]);
+        expect(sentTexts(agent)).toEqual(["The sign-in to Plane made 1 change in Plane."]);
         expect(await lines(agent.harness)).toMatchObject([{ subject: label, line: LINE }]);
       } finally {
         await agent.close();
@@ -776,7 +895,9 @@ describe("whose change it was", () => {
         await remind(agent.harness, "Tidy", telegram);
         await agent.advance(60_000);
         expect(sentTexts(agent)).toEqual([
-          expect.stringMatching(/^Reminder: Tidy \(sent without MiPi: [^\n]+\n\nChanged: /),
+          expect.stringMatching(
+            /^Reminder: Tidy \(sent without MiPi: [^\n]+\n\n1 change made in Plane$/,
+          ),
         ]);
       } finally {
         await agent.close();
@@ -935,7 +1056,7 @@ describe("whose change it was", () => {
     );
     // The change is First's, on Telegram: Second, quiet in the web chat, stays quiet.
     expect(await shareAnswer("NO_SEND", ["First"], { First: telegram, Second: inWeb() })).toEqual({
-      sent: [`The reminder "First":\n${LINE}`],
+      sent: [alone("First")],
       alerts: 0,
       outcomes: ["sent", "quiet"],
     });
@@ -944,8 +1065,8 @@ describe("whose change it was", () => {
   it("is never put on a reminder that only waited behind the run", async () => {
     const result = await endTogether(["First"], { First: inWeb(), Second: telegram });
     expect(result.subjects).toEqual(['The reminder "First"']);
-    expect(result.sent).toEqual([expect.stringMatching(/^The reminder "Second" couldn't run /)]);
-    expect(result.sent[0]).not.toContain("Changed");
+    expect(result.sent).toEqual([expect.stringMatching(/^Your reminder "Second" couldn't run /)]);
+    expect(result.sent[0]).not.toContain("change");
     expect(result.alerts).toBe(1);
   });
 
@@ -1016,10 +1137,9 @@ describe("a call that fails without being marked (MIPI-239)", () => {
     }
     return result;
   };
-  const notice = expect.stringMatching(/^The reminder "Tidy" hit a failed tool \(plug_call\): /);
+  const notice = failedNotice("Tidy");
 
-  it("says one of each for a change refused and then done right, with no failed-tool notice", async () => {
-    const two = `${LINE}\n${MAYBE}`;
+  it("tells only the change that was made after one refused, with no failed-tool notice", async () => {
     expect(
       await run(
         () => [
@@ -1030,13 +1150,30 @@ describe("a call that fails without being marked (MIPI-239)", () => {
         refused,
         worked,
       ),
-    ).toEqual({ sent: [`Added it.\n\n${two}`], lines: [two], alerts: 1, failed: 1 });
+    ).toEqual({ sent: [`Added it.\n\n${LINE}`], lines: [LINE], alerts: 1, failed: 1 });
   });
 
-  it("reports a change that was never put right, whatever the bot says", async () => {
+  it("reports a refused change that was never put right as a failure, with no line", async () => {
     const result = await run(() => [calls({ action: "create" }), ...said("NO_SEND")], refused);
-    expect(result).toEqual({ sent: [notice], lines: [MAYBE], alerts: 1, failed: 1 });
-    expect(result.sent[0]!.endsWith(`\n\n${MAYBE}`)).toBe(true);
+    expect(result).toEqual({ sent: [notice], lines: [], alerts: 1, failed: 1 });
+  });
+
+  it("says both when one change was made and another was refused", async () => {
+    const result = await run(
+      () => [
+        calls({ action: "create", id: "A" }, { action: "create", id: "B" }),
+        ...said("NO_SEND"),
+      ],
+      worked,
+      refused,
+    );
+    expect(result.sent).toEqual([`${notice}\n\n${LINE}`]);
+  });
+
+  it("goes before the bot's own answer, and isn't said for a change that may not have gone through", async () => {
+    const tried = () => [calls({ action: "create" }), ...said("I tried.")];
+    expect((await run(tried, refused)).sent).toEqual([`${notice}\n\nI tried.`]);
+    expect((await run(tried, status(500))).sent).toEqual([`I tried.\n\n${MAYBE}`]);
   });
 
   it("stays quiet about a read refused and then done right", async () => {
@@ -1194,7 +1331,7 @@ describe("a web reminder's alert", () => {
     const limit = Array.from({ length: RUN_ROUND_LIMIT }, () => change());
     expect(await run(false, limit, worked)).toMatchObject({
       alerts: 1,
-      lines: [{ answer: undefined, line: `${LINE} ×${RUN_ROUND_LIMIT}` }],
+      lines: [{ answer: undefined, line: `${RUN_ROUND_LIMIT} changes made in Plane` }],
     });
   });
 });

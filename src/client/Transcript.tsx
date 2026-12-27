@@ -29,9 +29,17 @@ import {
 } from "./marks.tsx";
 import { chatDoing } from "./chat-doing.ts";
 import { toolName } from "./names.ts";
-import { changeLine } from "../lib/change-line.ts";
+import {
+  type ChangeEntryData,
+  changeDetails,
+  changeLine,
+  changesAlone,
+  failedText,
+  reminderSubject,
+  toldAsUncertain,
+} from "../lib/change-line.ts";
 import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
-import { isNoSend } from "../lib/proactive-text.ts";
+import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
 import { seenEntry } from "./session/seen.ts";
 import { type PendingRow, pendingRows } from "./session/sending.ts";
 import {
@@ -836,12 +844,12 @@ export function TranscriptList({
 }: TranscriptListProps) {
   const entries = hideSystem ? allEntries.filter((entry) => entry.role !== "system") : allEntries;
   const { resultsByRequest, groupedResultIds } = correlateToolResults(entries);
-  const changeLines = changesUnder(entries);
+  const changesOf = changesUnder(entries);
   // Shown under its answer, so it takes no place of its own.
-  for (const { entryId } of changeLines.values()) groupedResultIds.add(entryId);
+  for (const { entryId } of changesOf.values()) groupedResultIds.add(entryId);
   const progress = new Map(tools.map((tool) => [tool.callId, tool]));
   const gapsAfter = new Map<number, TranscriptGap>(gaps.map((gap) => [gap.after, gap]));
-  const quiet = quietAnswers(entries);
+  const checks = silentChecks(entries);
   const lastReply = settled ? entries.findLast(isReply)?.id : undefined;
   const seen = seenEntry(entries);
   const folds = hideSystem ? foldTools(entries, groupedResultIds, gapsAfter) : undefined;
@@ -850,15 +858,18 @@ export function TranscriptList({
     <ol className="transcript-list">
       {entries.flatMap((entry) => {
         const gap = gapsAfter.get(entry.id);
-        const changed = changeLines.get(entry.id);
+        const changed = changesOf.get(entry.id);
         const rows = [
-          // `NO_SEND` says that there was nothing to tell, and there was.
-          changed !== undefined && isNoSend(entry.text) ? null : transcriptRow(entry),
+          transcriptRow(entry),
           ...(changed === undefined
             ? []
             : [
                 <li key={`changes-${changed.entryId}`}>
-                  <p className="transcript-changes">{changed.line}</p>
+                  <ChangeNote
+                    data={changed.data}
+                    // A failure's own text above it names the reminder already.
+                    alone={saysNothing(entry) && failureOf(entry) === undefined}
+                  />
                 </li>,
               ]),
         ];
@@ -880,8 +891,27 @@ export function TranscriptList({
     </ol>
   );
 
+  /** What to say in place of an answer that told nothing of a call that stayed failed. */
+  function failureOf({ id }: TranscriptEntry): string | undefined {
+    const check = checks.get(id);
+    if (check === undefined || check.failures === 0) return undefined;
+    const changes = changesOf.get(id)?.data.changes ?? [];
+    return toldAsUncertain(check.failures, changes) ? undefined : failedText(check.subject);
+  }
+
   function transcriptRow(entry: TranscriptEntry) {
     if (groupedResultIds.has(entry.id)) return null;
+
+    const failure = failureOf(entry);
+    if (failure !== undefined) {
+      return (
+        <li key={entry.id} data-entry-id={entry.id}>
+          <p className="transcript-changes">{failure}</p>
+        </li>
+      );
+    }
+    // It says that there was nothing to tell, and there was: the changes under it.
+    if (changesOf.has(entry.id) && saysNothing(entry)) return null;
 
     const fold = folds?.get(entry.id);
     if (fold === "folded") return null;
@@ -955,7 +985,7 @@ export function TranscriptList({
       );
     }
 
-    if (quiet.has(entry.id)) {
+    if (checks.get(entry.id)?.failures === 0 && isNoSend(entry.text)) {
       return (
         <li key={entry.id} data-entry-id={entry.id}>
           <p className="transcript-quiet" title={`Entry (id: ${entry.id}): NO_SEND`}>
@@ -985,7 +1015,7 @@ export function TranscriptList({
     if (entry.changes !== undefined) {
       return (
         <li key={entry.id} data-entry-id={entry.id}>
-          <p className="transcript-changes">{entry.text}</p>
+          <ChangeNote data={entry.changes} alone />
         </li>
       );
     }
@@ -1019,19 +1049,62 @@ export function TranscriptList({
   }
 }
 
+/** What a reminder changed, in MiPi's own words, with the tools it used one tap away. */
+function ChangeNote({
+  data,
+  alone,
+}: {
+  readonly data: ChangeEntryData;
+  /** With no answer above it, it says which reminder it was. */
+  readonly alone: boolean;
+}) {
+  const text = alone ? changesAlone(data) : changeLine(data.changes);
+  return (
+    <details className="transcript-changes">
+      <summary>
+        {text}
+        {text.endsWith(".") ? " " : " · "}
+        <span>Details</span>
+      </summary>
+      <ul>
+        {changeDetails(data.changes).map((row) => (
+          <li key={row}>{row}</li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 /** Beside the message, never in it: Copy and Quote take the message alone. */
 function Seen() {
   return <p className="message-seen">Seen</p>;
 }
 
+/** An answer with nothing in it for the owner: `NO_SEND`, or no text. One that failed or was stopped says so itself. */
+const saysNothing = ({ role, text, toolCalls, ended }: TranscriptEntry): boolean =>
+  role === "assistant" &&
+  ended === undefined &&
+  (toolCalls ?? []).length === 0 &&
+  (isNoSend(text) || visibleAnswer(text) === "");
+
+export type SilentCheck = {
+  /** The calls that stayed failed. A failure that a later round's call fixed doesn't count, as core judges it. */
+  readonly failures: number;
+  /** The reminders it answered, by name. */
+  readonly subject: string;
+};
+
 /**
- * Answers a scheduled check gave as `NO_SEND` (M6): shown muted, as the Telegram door sends nothing for them. Only
- * when every input since the last answer was scheduled and no tool failed for good; otherwise the raw answer stays
- * visible. A failure that a later round's call fixed doesn't count, as core judges it (`RoundBudget`, MIPI-239).
+ * Scheduled checks whose answer says nothing (`saysNothing`), by that answer. With no failure, a `NO_SEND` is shown
+ * muted (M6), as the Telegram door sends nothing for it. With one, the chat says that something didn't work, as
+ * Telegram does (MIPI-240). Only when every input since the last answer was scheduled; otherwise the raw answer stays
+ * visible. Failures are judged as core does (`RoundBudget`, MIPI-239).
  */
-export function quietAnswers(entries: readonly TranscriptEntry[]): ReadonlySet<number> {
-  const quiet = new Set<number>();
-  let inputs: Array<TranscriptEntry["role"]> = [];
+export function silentChecks(
+  entries: readonly TranscriptEntry[],
+): ReadonlyMap<number, SilentCheck> {
+  const checks = new Map<number, SilentCheck>();
+  let inputs: TranscriptEntry[] = [];
   let failures: Array<{ readonly attempt: ToolAttempt | undefined; readonly round: number }> = [];
   let round = 0;
   let calls = new Map<string, ToolAttempt>();
@@ -1045,7 +1118,7 @@ export function quietAnswers(entries: readonly TranscriptEntry[]): ReadonlySet<n
     switch (entry.role) {
       case "user":
       case "scheduled":
-        inputs.push(entry.role);
+        inputs.push(entry);
         break;
       case "tool": {
         if (entry.toolResult === undefined) break;
@@ -1071,12 +1144,14 @@ export function quietAnswers(entries: readonly TranscriptEntry[]): ReadonlySet<n
           break;
         }
         if (
-          isNoSend(entry.text) &&
-          failures.length === 0 &&
+          saysNothing(entry) &&
           inputs.length > 0 &&
-          inputs.every((role) => role === "scheduled")
+          inputs.every(({ role }) => role === "scheduled")
         ) {
-          quiet.add(entry.id);
+          checks.set(entry.id, {
+            failures: failures.length,
+            subject: inputs.map(({ text }) => reminderSubject(text)).join(", "),
+          });
         }
         settle();
         break;
@@ -1094,7 +1169,7 @@ export function quietAnswers(entries: readonly TranscriptEntry[]): ReadonlySet<n
       }
     }
   }
-  return quiet;
+  return checks;
 }
 
 /**
@@ -1104,12 +1179,12 @@ export function quietAnswers(entries: readonly TranscriptEntry[]): ReadonlySet<n
  */
 export function changesUnder(
   entries: readonly TranscriptEntry[],
-): ReadonlyMap<number, { readonly entryId: number; readonly line: string }> {
+): ReadonlyMap<number, { readonly entryId: number; readonly data: ChangeEntryData }> {
   const answers = new Set(entries.flatMap(({ id, role }) => (role === "assistant" ? [id] : [])));
-  const under = new Map<number, { entryId: number; line: string }>();
+  const under = new Map<number, { entryId: number; data: ChangeEntryData }>();
   for (const { id, changes } of entries) {
     if (changes?.answer === undefined || !answers.has(changes.answer)) continue;
-    under.set(changes.answer, { entryId: id, line: changeLine(changes.changes) });
+    under.set(changes.answer, { entryId: id, data: changes });
   }
   return under;
 }

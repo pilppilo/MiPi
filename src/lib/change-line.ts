@@ -1,9 +1,9 @@
 /**
- * The line that tells the owner what a reminder changed (MIPI-236): "Changed: Plane (workitem_comment: create)". Core
+ * What the owner reads of a reminder's changes (MIPI-236), in plain words (MIPI-240): "1 change made in Plane". Core
  * writes it in a message and the web chat under an answer, from the same tally and in the same words.
  *
- * It names the service, the tool and its action, and nothing else that was sent or came back. A tool's name is its
- * server's own text, so every name is made one plain line first.
+ * It names the services and nothing else. The tool and its action are only in the web chat's Details (`changeDetails`).
+ * A tool's name is its server's own text, so every name is made one plain line first.
  */
 
 /** `uncertain`: it was sent, and nobody knows how it ended. */
@@ -18,8 +18,11 @@ export type ChangeTally = {
   readonly times: number;
 };
 
-/** The most different changes one line names; the rest are counted. */
-export const MAX_CHANGES_NAMED = 10;
+/** The most services one line names; the rest are counted. */
+const MAX_SERVICES_NAMED = 3;
+/** What `changeName` makes of a name with nothing left to show. */
+const UNNAMED = "unnamed";
+const MAX_REMINDER_LABEL = 60;
 const MAX_NAME = 60;
 const MAX_ACTION = 40;
 
@@ -36,7 +39,7 @@ export function changeName(text: string): string {
     .replace(/(?<=\S)\.(?=\S)/g, "·")
     .replace(/\s+/g, " ")
     .trim();
-  if (plain === "") return "unnamed";
+  if (plain === "") return UNNAMED;
   const characters = [...plain];
   return characters.length > MAX_NAME ? `${characters.slice(0, MAX_NAME - 1).join("")}…` : plain;
 }
@@ -65,30 +68,118 @@ export function tallyChanges(changes: readonly Omit<ChangeTally, "times">[]): Ch
   return [...tallies.values()];
 }
 
-function part(label: string, changes: readonly ChangeTally[]): string[] {
-  if (changes.length === 0) return [];
-  const named = changes
-    .slice(0, MAX_CHANGES_NAMED)
-    .map(
-      ({ service, tool, action, times }) =>
-        `${service} (${tool}${action === undefined ? "" : `: ${action}`})${times === 1 ? "" : ` ×${times}`}`,
-    );
-  const more = changes.length - named.length;
-  return [`${label}: ${named.join(", ")}${more === 0 ? "" : `, and ${more} more`}`];
+const timesOf = (changes: readonly ChangeTally[]): number =>
+  changes.reduce((sum, { times }) => sum + times, 0);
+
+const counted = (count: number): string => `${count} change${count === 1 ? "" : "s"}`;
+
+/** "3 changes in Plane, 1 in GitHub", each service with its own count, or only the count when none has a name. */
+function byService(changes: readonly ChangeTally[], verb: string): string[] {
+  const services = new Map<string, number>();
+  for (const { service, times } of changes) {
+    services.set(service, (services.get(service) ?? 0) + times);
+  }
+  const unnamed = services.get(UNNAMED) ?? 0;
+  services.delete(UNNAMED);
+  if (services.size === 0) return [`${counted(unnamed)}${verb}`];
+  const places = [...services].map(([service, times]) => ({ times, place: `in ${service}` }));
+  if (unnamed > 0) places.push({ times: unnamed, place: "elsewhere" });
+  const more = places.length - MAX_SERVICES_NAMED;
+  return [
+    ...places
+      .slice(0, MAX_SERVICES_NAMED)
+      .map(({ times, place }, at) =>
+        at === 0 ? `${counted(times)}${verb} ${place}` : `${times} ${place}`,
+      ),
+    ...(more > 0 ? [`${more} more service${more === 1 ? "" : "s"}`] : []),
+  ];
 }
 
-/** The line, or two where some changes are certain and others aren't. Empty for no changes. */
+const joined = (parts: readonly string[]): string =>
+  parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+
+const madeIn = (changes: readonly ChangeTally[], verb: string): string => {
+  const parts = byService(changes, verb);
+  // Only the count of the services left out is joined by "and".
+  return parts.length > MAX_SERVICES_NAMED ? joined(parts) : parts.join(", ");
+};
+
+/** Changes that were sent, with no word of how they ended. */
+function unsure(changes: readonly ChangeTally[]): string {
+  if (timesOf(changes) > 1) {
+    const named = changes.some(({ service }) => service !== UNNAMED);
+    return `${joined(byService(changes, ""))} may not have gone through.${named ? " Check them there." : ""}`;
+  }
+  const service = changes[0]!.service;
+  return service === UNNAMED
+    ? "A change may not have gone through."
+    : `A change in ${service} may not have gone through. Check it there.`;
+}
+
+const split = (changes: readonly ChangeTally[]) => ({
+  made: changes.filter(({ outcome }) => outcome === "changed"),
+  maybe: changes.filter(({ outcome }) => outcome === "uncertain"),
+});
+
+/** What goes under the bot's answer, or under a notice: one line, or two with the certain one first. */
 export function changeLine(changes: readonly ChangeTally[]): string {
+  const { made, maybe } = split(changes);
   return [
-    ...part(
-      "Changed",
-      changes.filter(({ outcome }) => outcome === "changed"),
-    ),
-    ...part(
-      "May have changed",
-      changes.filter(({ outcome }) => outcome === "uncertain"),
-    ),
+    ...(made.length === 0 ? [] : [madeIn(made, " made")]),
+    ...(maybe.length === 0 ? [] : [unsure(maybe)]),
   ].join("\n");
+}
+
+/** The same with no answer to go under, so it says whose changes they were. */
+export function changesAlone({ subject, changes }: ChangeEntryData): string {
+  const { made, maybe } = split(changes);
+  const who = shownSubject(subject);
+  if (made.length === 0) {
+    const text = unsure(maybe);
+    return `${who}: ${text.startsWith("A ") ? `a ${text.slice(2)}` : text}`;
+  }
+  const line = `${who} made ${madeIn(made, "")}.`;
+  return maybe.length === 0 ? line : `${line}\n${unsure(maybe)}`;
+}
+
+/** One row for each change, for whoever asks: "Plane · workitem_comment: create ×2 · done". */
+export function changeDetails(changes: readonly ChangeTally[]): string[] {
+  return changes.map(({ service, tool, action, outcome, times }) =>
+    [
+      ...(service === UNNAMED ? [] : [service]),
+      `${tool}${action === undefined ? "" : `: ${action}`}${times === 1 ? "" : ` ×${times}`}`,
+      outcome === "changed" ? "done" : "may not have gone through",
+    ].join(" · "),
+  );
+}
+
+/** What a reminder is called in what is stored. */
+export const reminderSubject = (instruction: string): string =>
+  `The reminder "${instruction.length > MAX_REMINDER_LABEL ? `${instruction.slice(0, MAX_REMINDER_LABEL - 1)}…` : instruction}"`;
+
+/** A stored subject as the owner reads it: a reminder is theirs. Any other name ("The sign-in to Cloud") stays. */
+export const shownSubject = (subject: string): string =>
+  subject
+    .replace(/^The reminder "/, 'Your reminder "')
+    .replaceAll(', The reminder "', ', your reminder "');
+
+/** Tells that something the bot tried stayed failed, with no tool's name and nothing a service said. */
+export function failedText(subject: string): string {
+  const who = shownSubject(subject);
+  return `Something ${who.replace(/^(?:Your|The) /, (word) => word.toLowerCase())} tried didn't work.`;
+}
+
+/**
+ * Whether a run's failed calls are all changes that the line already says may not have gone through, so that telling of
+ * a failure too would say it twice. An uncertain change counts only where nothing changed with the same tool: there, a
+ * later call may have put it right, and the failure is another one.
+ */
+export function toldAsUncertain(failures: number, changes: readonly ChangeTally[]): boolean {
+  const { made, maybe } = split(changes);
+  const open = maybe.filter(
+    ({ service, tool }) => !made.some((one) => one.service === service && one.tool === tool),
+  );
+  return failures > 0 && failures <= timesOf(open);
 }
 
 /** What the transcript keeps of a reminder's changes, for the web chat. The model never reads it. */

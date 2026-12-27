@@ -578,12 +578,14 @@ async function callAction(
 /** JSON-RPC's own refusals of a request it couldn't read, didn't know or found invalid: the tool never ran. */
 const INVALID_REQUEST: ReadonlySet<number> = new Set([-32600, -32601, -32602]);
 
-/** Whether a call that may change something did, by what came of it (MIPI-236). In doubt, it may have. */
+/**
+ * Whether a call that may change something did, by what came of it (MIPI-236). In doubt, it may have. One the service
+ * answered as failed didn't (MIPI-240): the chat shows that call as failed, and the failed-tool notice tells of it.
+ */
 export function endingOf(outcome: McpOutcome): ChangeEnding {
   switch (outcome.kind) {
     case "result":
-      // The tool ran and says it failed: it may have done part of its work first.
-      return toolFailed(outcome.result) ? "uncertain" : "changed";
+      return toolFailed(outcome.result) ? "none" : "changed";
     case "error":
       return INVALID_REQUEST.has(outcome.code) ? "none" : "uncertain";
     case "ask":

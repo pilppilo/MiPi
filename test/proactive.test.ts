@@ -257,9 +257,7 @@ describe("proactive runs", () => {
         await remind(agent.harness, "reminder:t", "Check the feed", telegram);
         await agent.advance(60_000);
         expect(sentTexts(agent)).toEqual([
-          expect.stringMatching(
-            /^The reminder "Check the feed" hit a failed tool \(no_such_tool\): /,
-          ),
+          `Something your reminder "Check the feed" tried didn't work. The chat has the details.`,
         ]);
         expect((await proactive(agent.harness))?.lastRun?.outcome).toBe("failed");
         // The diagnostic log names the tool, never its output or the reminder's instruction.
@@ -286,9 +284,7 @@ describe("proactive runs", () => {
         await remind(agent.harness, "reminder:t", "Check the feed", telegram);
         await agent.advance(60_000);
         expect(sentTexts(agent)).toEqual([
-          expect.stringMatching(
-            /^The reminder "Check the feed" hit a failed tool \(no_such_tool\): .+\n\nThe feed is down\.$/s,
-          ),
+          `Something your reminder "Check the feed" tried didn't work. The chat has the details.\n\nThe feed is down.`,
         ]);
       } finally {
         await agent.close();
@@ -302,7 +298,7 @@ describe("proactive runs", () => {
       try {
         await remind(agent.harness, "reminder:e", "Stretch", telegram);
         await agent.advance(60_000);
-        expect(sentTexts(agent)).toEqual(['The reminder "Stretch" ran but produced no answer.']);
+        expect(sentTexts(agent)).toEqual(['Your reminder "Stretch" ran but produced no answer.']);
       } finally {
         await agent.close();
       }
@@ -351,7 +347,7 @@ describe("proactive runs", () => {
         await remind(agent.harness, "reminder:loop", "Keep looking", telegram);
         await agent.advance(60_000);
         expect(sentTexts(agent)).toEqual([
-          `The reminder "Keep looking" stopped after ${RUN_ROUND_LIMIT} rounds.`,
+          `Your reminder "Keep looking" stopped after ${RUN_ROUND_LIMIT} rounds.`,
         ]);
         expect((await proactive(agent.harness))?.cap).toBeUndefined();
         expect((await proactive(agent.harness))?.lastRun?.outcome).toBe("stopped");

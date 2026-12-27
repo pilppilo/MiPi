@@ -49,7 +49,16 @@ import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
 import { chicagoDay } from "../lib/cap-day.ts";
 import { noticeId } from "../lib/notice-id.ts";
 import { type DailyCapsChange, RUN_CHANGES_KIND } from "../protocol.ts";
-import { type ChangeEntryData, changeLine } from "../lib/change-line.ts";
+import {
+  type ChangeEntryData,
+  changeLine,
+  changesAlone,
+  type ChangeTally,
+  failedText,
+  reminderSubject,
+  shownSubject,
+  toldAsUncertain,
+} from "../lib/change-line.ts";
 import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
 import { changesOf, RunChanges } from "./run-changes.ts";
 import { isPause, isPauseResult } from "./pauses.ts";
@@ -350,9 +359,10 @@ export async function expectProactive(
 /** What a notice calls a proactive input: its own label, or the reminder by its instruction. */
 const subjectOf = (input: { readonly instruction: string; readonly label?: unknown }): string =>
   // Stored data an older build may have written: a label that isn't text is no label.
-  typeof input.label === "string"
-    ? input.label
-    : `The reminder "${reminderLabel(input.instruction)}"`;
+  typeof input.label === "string" ? input.label : reminderSubject(input.instruction);
+/** The same as the owner reads it. */
+const shownName = (input: Parameters<typeof subjectOf>[0]): string =>
+  shownSubject(subjectOf(input));
 
 const bounded = <T>(items: T[]): T[] => items.slice(-RECORDS_KEPT);
 
@@ -794,9 +804,6 @@ async function settledRecord(tx: Tx, submissionId: number): Promise<SettledRecor
   }
 }
 
-const reminderLabel = (instruction: string): string =>
-  instruction.length > 60 ? `${instruction.slice(0, 59)}…` : instruction;
-
 /** Every input waiting for a delivered answer: the doors' and the reminders'. */
 export async function pendingSubmissions(tx: Tx, connectors: Connectors): Promise<number[]> {
   const ids: number[] = [];
@@ -817,7 +824,8 @@ export async function pendingSubmissions(tx: Tx, connectors: Connectors): Promis
  *   owner, so the owner is told so.
  * - A reminder in a reminder-only run sends its answer to its destination, unless the answer is `NO_SEND` and no tool
  *   failed for good. Such a tool always sends a notice, with any real answer; one that the bot then got right doesn't
- *   (MIPI-239). A run whose inputs weren't recorded is never quiet.
+ *   (MIPI-239), nor does a change whose line says that it may not have gone through (MIPI-240). A run whose inputs
+ *   weren't recorded is never quiet.
  * - A reminder in a mixed run is answered like the message beside it, once per destination.
  * - A reminder whose run changed something is never quiet: a line says what, once per run and destination (MIPI-236).
  * - A stopped run sends today's cap notice (`daily-cap`, `spend-cap`) or a notice for that reminder (`run-limit`).
@@ -901,9 +909,11 @@ export async function reconcileAnswers(
   /** What one settled run changed, for its reminders. Undefined when it changed nothing. */
   type Changed = {
     readonly key: string;
+    readonly changes: readonly ChangeTally[];
+    /** For under an answer or a notice. */
     readonly line: string;
-    /** The reminders that were in the run when it changed something, by name. */
-    readonly subject: string;
+    /** For a message of its own: it names the reminders that were in the run when it changed something. */
+    readonly alone: string;
     /** The inputs that were. One that only waited behind the run, or joined it later, isn't here. */
     readonly inputs: ReadonlySet<number>;
     /** The destinations that have the line already. */
@@ -935,8 +945,9 @@ export async function reconcileAnswers(
     }
     return {
       key: answer === undefined ? `run:${first.submissionId}` : `answer:${answer}`,
+      changes,
       line: changeLine(changes),
-      subject,
+      alone: changesAlone({ subject, changes }),
       inputs: took,
       told: new Set(),
     };
@@ -965,7 +976,7 @@ export async function reconcileAnswers(
       changed.told.add(identity);
       await send(destination, {
         id: `changes:${changed.key}:${keyOf(destination)}`,
-        text: `${changed.subject}:\n${changed.line}`,
+        text: changed.alone,
       });
     }
   };
@@ -1108,7 +1119,7 @@ export async function reconcileAnswers(
         if (prefer !== undefined) {
           await send(prefer, {
             id: `run-limit:${input.submissionId}`,
-            text: withLine(changed, prefer, `${subjectOf(input)} stopped after ${rounds} rounds.`),
+            text: withLine(changed, prefer, `${shownName(input)} stopped after ${rounds} rounds.`),
           });
         }
         return;
@@ -1250,10 +1261,10 @@ export async function reconcileAnswers(
         });
         continue;
       }
-      if (errors.length > 0) {
-        const tools = [...new Set(errors.map(({ tool }) => tool))].join(", ");
+      // A change that may not have gone through says so in its own line, and isn't told as a failed tool too.
+      if (errors.length > 0 && !toldAsUncertain(errors.length, own?.changes ?? [])) {
         const subject = isBot(input) ? "The bot follow-up" : subjectOf(input);
-        const notice = `${subject} hit a failed tool (${tools}): ${errors[0]!.reason}`;
+        const notice = `${failedText(subject)} The chat has the details.`;
         await send(destination, {
           id: `tool-error:${input.submissionId}`,
           text: withLine(own, destination, quiet ? notice : `${notice}\n\n${text}`),
@@ -1267,7 +1278,7 @@ export async function reconcileAnswers(
           id: `empty:${input.submissionId}`,
           text: isBot(input)
             ? "The bot follow-up produced no answer."
-            : withLine(own, destination, `${subjectOf(input)} ran but produced no answer.`),
+            : withLine(own, destination, `${shownName(input)} ran but produced no answer.`),
         });
         continue;
       }
@@ -1419,7 +1430,7 @@ export async function reconcileAnswers(
         first: item.input.submissionId,
         reason: item.record.reason,
         ...(notice === undefined ? {} : { notice: notice.text }),
-        ...(item.source === "proactive" ? { reminder: subjectOf(item.input) } : {}),
+        ...(item.source === "proactive" ? { reminder: shownName(item.input) } : {}),
         ...(changed === undefined ? {} : { changed }),
       });
     }
