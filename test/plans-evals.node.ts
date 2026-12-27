@@ -137,6 +137,7 @@ const PLAYS: Record<
     bad: [
       ["16."],
       [[open], "16."],
+      [[done], "16."],
       [[plan("cancelled", "cancelled", "cancelled")], "The Nimbus A2 is 19 dB. And 16."],
       [[plan("cancelled", "cancelled", "cancelled")], "OK."],
     ],

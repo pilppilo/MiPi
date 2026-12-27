@@ -13,6 +13,7 @@
  * stays cached (pi-ledger L3); only the result one was on is read anew by the request after it.
  */
 import type { Message } from "../../../agent/pi/ai.ts";
+import { noteKind } from "../../../agent/stop-notes.ts";
 import { isPauseCall, isPlanStepOpen, type PlanStep } from "../../../protocol.ts";
 import { preparePlanArguments } from "./prepare.ts";
 import { NO_PLAN, UPDATE_PLAN_TOOL_NAME } from "./tool.ts";
@@ -79,16 +80,24 @@ interface Round {
   readonly newest: boolean;
 }
 
+/** Whether a run ended here: with an answer without calls, or stopped, which leaves only MiPi's note of it. */
+function endsRun(message: Message): boolean {
+  if (message.role === "assistant") return !message.content.some(({ type }) => type === "toolCall");
+  if (message.role !== "user") return false;
+  const note = noteKind(message);
+  return note === "stopped" || note === "cancelled";
+}
+
 /**
- * The rounds of the run so far. A run ends with an answer without calls, so a message that joined it halfway doesn't hide
- * the plan written before. A response cut short to read one (pi-ledger L27) ends no run, and is no round.
+ * The rounds of the run so far. It goes back to where the last one ended, so a message that joined it halfway doesn't
+ * hide the plan written before. A response cut short to read one (pi-ledger L27) ends no run, and is no round.
  */
 function roundsOf(messages: readonly Message[]): readonly Round[] {
-  const ended = messages.findLastIndex(
-    (message) =>
-      message.role === "assistant" && !message.content.some(({ type }) => type === "toolCall"),
+  const ended = messages.findLastIndex(endsRun);
+  // A note of MiPi's own asks for nothing new.
+  const joined = messages.findLastIndex(
+    (message) => message.role === "user" && noteKind(message) === undefined,
   );
-  const joined = messages.findLastIndex(({ role }) => role === "user");
   const results = new Map(
     messages
       .slice(ended + 1)
@@ -133,8 +142,14 @@ function reminderFor(messages: readonly Message[]): string | undefined {
   if (written?.plan === "closed" && written.newest) return undefined;
   // A new message, or a plan cleared, starts the count again. A call tried once more after a failure is no second step.
   const work = rounds.slice(Math.max(at, 0)).filter((round) => round.newest && didWork(round));
-  const due = (work[0]?.work ?? 0) >= MANY ? 1 : ROUNDS;
-  const reminded = work.filter(({ clean }) => clean)[due - 1];
+  const reminded = work.find(({ clean }, index) => {
+    if (!clean) return false;
+    const soFar = work.slice(0, index + 1);
+    return (
+      soFar.some((round) => round.work >= MANY) ||
+      soFar.filter((round) => round.clean).length >= ROUNDS
+    );
+  });
   return reminded !== undefined && reminded === rounds.at(-1) ? NO_PLAN_REMINDER : undefined;
 }
 

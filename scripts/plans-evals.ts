@@ -471,7 +471,11 @@ export function gradePlans({ expect, reminder }: PlansEval, run: EvalRun): reado
       issues.push(`Planned ${first.sent.length} steps.`);
     }
     if (expect.plan !== "dropped" && plans.length < 2) issues.push("Never updated the plan.");
-    const open = plans.at(-1)!.sent.filter(isPlanStepOpen);
+    const last = plans.at(-1)!.sent;
+    if (expect.plan === "dropped" && last.some(({ status }) => status === "completed")) {
+      issues.push("Marked work it never did as completed.");
+    }
+    const open = last.filter(isPlanStepOpen);
     if (open.length > 0)
       issues.push(`Left open: ${open.map(({ content }) => content).join("; ")}.`);
   }

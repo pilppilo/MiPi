@@ -35,6 +35,7 @@ import { mergeOriginEntries } from "../src/agent/egress-lock.ts";
 import { resolveExtensions } from "../src/agent/extensions.ts";
 import { coreExtensions } from "../src/agent/harness.ts";
 import { stampInput } from "../src/agent/stamp.ts";
+import { cancelledNote, STOPPED_NOTE } from "../src/agent/stop-notes.ts";
 import { contextTouched } from "../src/agent/untrusted.ts";
 import { readWork, workFrame, type WorkState, WorkerWatch } from "../src/agent/worker-status.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
@@ -585,6 +586,27 @@ describe("the reminders to plan", () => {
     expect(said(joined([...run(beside), answer], run(one, one)))).toBe(NO_PLAN_REMINDER);
   });
 
+  it("leave a stopped or cancelled run's plan behind, and take no other note for a new message", () => {
+    const note = (text: string): readonly Message[] => [
+      { role: "user", content: stampInput("system", text, undefined), timestamp: 0 },
+    ];
+    const beside: Calls = [plan("in_progress", "pending"), ["web_search"]];
+    for (const stop of [
+      STOPPED_NOTE,
+      cancelledNote(["Look up kites"], false),
+      cancelledNote([], false),
+    ]) {
+      for (const before of [run(beside), run(beside, one, one)]) {
+        expect(said(joined(before, note(stop), run(one)))).toBeUndefined();
+        expect(said(joined(before, note(stop), run(one, one)))).toBe(NO_PLAN_REMINDER);
+        expect(said(joined(before, note(stop), run(beside, one)))).toBe(OPEN_STEPS_REMINDER);
+      }
+    }
+    const other = note("Bed 1 was archived.");
+    expect(said(joined(run(one), other, run(one).slice(1)))).toBe(NO_PLAN_REMINDER);
+    expect(said(joined(run(one, one), other, run(one).slice(1)))).toBeUndefined();
+  });
+
   it("take a cleared plan for none, also where an older one had steps open", () => {
     const clear: Calls = [["update_plan", { entries: [] }]];
     expect(said(run(clear, one))).toBeUndefined();
@@ -599,6 +621,8 @@ describe("the reminders to plan", () => {
     expect(said(answered(run(one, one, one), { "c0-0": no }))).toBe(NO_PLAN_REMINDER);
     // Several at once show the size of the job, also when one of them failed.
     expect(said(answered(run(many, one), { "c0-0": no }))).toBe(NO_PLAN_REMINDER);
+    expect(said(answered(run(one, many), { "c0-0": no }))).toBe(NO_PLAN_REMINDER);
+    expect(said(answered(run(one, many, one), { "c0-0": no }))).toBeUndefined();
   });
 
   it("leave the messages before them as they were, so the cached prefix holds (pi-ledger L3)", () => {
