@@ -6,6 +6,7 @@ import {
 } from "../protocol.ts";
 import { BROWSER_ENABLE_LOCK_REASON } from "../lib/browser.ts";
 import type { DecisionResult } from "./session/session-client.ts";
+import { clockTime, isSameDay } from "./clock-time.ts";
 import { CallDetails, CardError, CardHead, CardRow, CardWarning } from "./ApprovalCardParts.tsx";
 import { COMPUTER_GRANT, computerReason } from "./computer-reason.ts";
 import { LoginRequestCard } from "./LoginRequestCard.tsx";
@@ -15,12 +16,7 @@ import { Pill, Segmented } from "./settings-ui.tsx";
 
 /** When a request times out, as the owner reads it: a time today, or a date and time. */
 export function expiryText(expiresAt: number, now: number = Date.now()): string {
-  const at = new Date(expiresAt);
-  const sameDay = new Date(now).toDateString() === at.toDateString();
-  const time = at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  return sameDay
-    ? `Expires at ${time}`
-    : `Expires ${at.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
+  return `Expires ${isSameDay(expiresAt, now) ? "at " : ""}${clockTime(expiresAt, now)}`;
 }
 
 /** Why a card asks when nothing is wrong: a setting of the owner's, or a first use. */

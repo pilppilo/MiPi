@@ -3910,7 +3910,7 @@ kbd {
 }
 
 /* A long list scrolls under its own row, which closes it. */
-.worker-item:has(> .plan-steps) > .worker-row {
+.worker-item:has(> .plan-list) > .worker-row {
   position: sticky;
   inset-block-start: 0;
   background: var(--card);
@@ -3925,9 +3925,28 @@ kbd {
 
 .plan-steps {
   margin: 0;
-  padding: 0 14px 10px 39px;
+  padding: 0 14px 0 39px;
   font-size: 13px;
   list-style: none;
+}
+
+.plan-updated {
+  margin: 0;
+  padding: 4px 14px 10px 39px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* On the Workbench's page the rows take the room they need, and the page scrolls. */
+.worker-strip.worker-strip--page {
+  inline-size: 100%;
+  max-block-size: none;
+  margin: 0;
+  overflow: hidden;
+}
+
+.worker-strip--page .worker-item > .worker-row {
+  position: static;
 }
 
 .plan-step {

@@ -1,7 +1,8 @@
 /**
  * Workbench (COD-249, D · Spaces): the deep view of one bot. What it is doing now, step by step; what it waits on;
  * and how the other bots are. Plain names throughout (`names.ts`). Built from what the session already has: the
- * activity graph, pending approvals, the open conversation's live tools, and the bots list.
+ * activity graph, pending approvals, the open conversation's live tools, the bots list, the bot's own plan and the bots
+ * working for it (MIPI-174). Plans of other bots aren't sent, so "Other bots" shows none.
  *
  * Where the agent has a browser (MIPI-118 PR 3c), the Workbench shows Activity or Browser: the browser is where the
  * bot's work happens, and where the owner watches it and takes over (`WorkbenchBrowser.tsx`).
@@ -10,8 +11,11 @@ import { type MouseEvent, type ReactNode, useEffect, useState } from "react";
 import type {
   ApprovalSummary,
   ConversationSummary,
+  Options,
+  PlanSummary,
   TaskGraph,
   TaskGraphNode,
+  WorkerSummary,
 } from "../protocol.ts";
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import { approvalsForBot, type BotActivity, tasksOfBot } from "./session/bots-list.ts";
@@ -23,6 +27,7 @@ import { BotMark, botStatusLabel } from "./marks.tsx";
 import { taskName, toolName } from "./names.ts";
 import { Pill } from "./settings-ui.tsx";
 import type { WorkbenchView } from "./spaces.ts";
+import { workerApprovals, WorkerStatusBar } from "./WorkerStatusBar.tsx";
 
 export interface WorkbenchProps {
   readonly bot: ConversationSummary;
@@ -49,6 +54,14 @@ export interface WorkbenchProps {
   readonly onStop?: (conversationId: number) => void;
   /** The conversations being stopped, wherever Stop was pressed (MIPI-178): their cards say "Stopping…". */
   readonly stopping: ReadonlySet<number>;
+  /** The bot's own plan (MIPI-174), also once nothing runs, and whether a run is on. */
+  readonly plan?: PlanSummary | undefined;
+  readonly working?: boolean;
+  /** The bots working for this one (`workersOf`), with their plans. */
+  readonly workers?: readonly WorkerSummary[];
+  readonly options?: Options | undefined;
+  /** Stops what a bot does for this one, and nothing else it does. Without it there is no Stop. */
+  readonly onStopWorker?: ((conversationId: number) => void) | undefined;
   /**
    * The Browser (MIPI-118 PR 3c), when the agent has one: its panel, which view shows, and how to switch. Without it
    * the Workbench is the activity alone.
@@ -159,11 +172,29 @@ export function Workbench({
   onOpenBot,
   onStop,
   stopping,
+  plan,
+  working = false,
+  workers = [],
+  options,
+  onStopWorker,
   browser,
 }: WorkbenchProps) {
-  const waitingOnOwner = approvalsForBot(conversations, approvals, bot.id);
+  // Its own, its cobots' and helpers', then those of a purpose bot at work for it, as its chat shows them (MIPI-174).
+  const itsOwn = approvalsForBot(conversations, approvals, bot.id);
+  const waitingOnOwner = [
+    ...itsOwn,
+    ...workerApprovals(approvals, workers, stopping).filter((asked) => !itsOwn.includes(asked)),
+  ];
   const tasks = tasksOfBot(conversations, graph, bot.id);
-  const running = tasks.filter((task) => groupOf(task) === "running");
+  // A cobot at work for this bot has a row of its own. One whose work only waits may be running something else.
+  const atWork = new Set(
+    workers
+      .filter(({ activity }) => activity.kind !== "queued")
+      .map(({ conversationId }) => conversationId),
+  );
+  const running = tasks.filter(
+    (task) => groupOf(task) === "running" && !atWork.has(task.conversationId),
+  );
   const waiting = tasks.filter((task) => groupOf(task) === "waiting");
   // The steps are the open conversation's own tool calls: they belong to its answering task, not to a subagent's.
   const stepsFor = (task: TaskGraphNode): readonly ToolProgress[] =>
@@ -179,8 +210,10 @@ export function Workbench({
   const whereText = (conversationId: number) => {
     if (conversationId === bot.id) return undefined;
     const where = conversations.find(({ id }) => id === conversationId);
-    // A helper (subagent) is made by a tool call; a cobot is a worker this bot made (MIPI-136).
-    return where?.owner !== undefined ? "for a helper" : "for a cobot";
+    // A helper (subagent) is made by a tool call; a cobot is a worker this bot made (MIPI-136). Any other bot's card
+    // names it.
+    if (where === undefined || where.owner !== undefined) return "for a helper";
+    return where.kind === "cobot" ? "for a cobot" : undefined;
   };
   const taskWhere = (task: TaskGraphNode) => {
     const note = whereText(task.conversationId);
@@ -193,6 +226,19 @@ export function Workbench({
     }
     event.preventDefault();
     onOpenBot(conversationId);
+  };
+
+  // The box above the message box, on this page (MIPI-174).
+  const rows = {
+    label: (id: number) => {
+      const worker = conversations.find((summary) => summary.id === id);
+      return worker === undefined ? "Bot" : label(worker);
+    },
+    stopping,
+    options,
+    onOpen: onOpenBot,
+    onStop: onStopWorker,
+    onPage: true,
   };
 
   // The Browser tab's dot: a "needs you" card waits on the owner in the browser. The browser is the owner's one
@@ -273,64 +319,96 @@ export function Workbench({
         </section>
       )}
 
-      <section className="workbench-group" aria-labelledby="workbench-running">
-        <h3 id="workbench-running" className="section-label">
-          Running now
-        </h3>
-        {running.length === 0 ? (
-          <p className="workbench-empty">
-            Nothing running. {name} is {botStatusLabel(activity.get(bot.id)).toLowerCase()}.
-          </p>
-        ) : (
-          <ul className="workbench-cards">
-            {running.map((task) => {
-              const steps = stepsFor(task);
-              return (
-                <li key={task.id} className="workbench-card workbench-card--running">
-                  <div className="workbench-card-head">
-                    <p className="workbench-card-title">
-                      <span className="workbench-pulse" aria-hidden="true" />
-                      {taskName(task.kind)}
-                      {taskWhere(task)}
-                      <span className="workbench-card-time">
-                        {durationText(Date.now() - (firstSeen.get(String(task.id)) ?? Date.now()))}
-                      </span>
-                    </p>
-                    {!stoppable(task) ? null : stopping.has(task.conversationId) ||
-                      task.abortRequested ? (
-                      <span className="workbench-stopping" role="status">
-                        Stopping…
-                      </span>
-                    ) : (
-                      <Pill
-                        className="workbench-stop"
-                        aria-label={`Stop ${taskName(task.kind).toLowerCase()}`}
-                        onClick={() => onStop?.(task.conversationId)}
-                      >
-                        Stop
-                      </Pill>
-                    )}
-                  </div>
-                  {steps.length === 0 ? null : (
-                    <ol className="workbench-steps" aria-label="Steps">
-                      {steps.map((step) => (
-                        <li
-                          key={step.callId}
-                          className={`workbench-step workbench-step--${step.status}`}
+      {plan === undefined ? null : (
+        <section className="workbench-group" aria-labelledby="workbench-plan">
+          <h3 id="workbench-plan" className="section-label">
+            Plan
+          </h3>
+          <WorkerStatusBar
+            // Another bot's page starts with its lists open.
+            key={bot.id}
+            {...rows}
+            workers={[]}
+            own={{
+              plan,
+              working,
+              approval: approvals.some(({ conversationId }) => conversationId === bot.id),
+            }}
+          />
+        </section>
+      )}
+
+      {workers.length === 0 ? null : (
+        <section className="workbench-group" aria-labelledby="workbench-workers">
+          <h3 id="workbench-workers" className="section-label">
+            Working for {name}
+          </h3>
+          <WorkerStatusBar key={bot.id} {...rows} workers={workers} />
+        </section>
+      )}
+
+      {running.length === 0 && atWork.size > 0 ? null : (
+        <section className="workbench-group" aria-labelledby="workbench-running">
+          <h3 id="workbench-running" className="section-label">
+            Running now
+          </h3>
+          {running.length === 0 ? (
+            <p className="workbench-empty">
+              Nothing running. {name} is {botStatusLabel(activity.get(bot.id)).toLowerCase()}.
+            </p>
+          ) : (
+            <ul className="workbench-cards">
+              {running.map((task) => {
+                const steps = stepsFor(task);
+                return (
+                  <li key={task.id} className="workbench-card workbench-card--running">
+                    <div className="workbench-card-head">
+                      <p className="workbench-card-title">
+                        <span className="workbench-pulse" aria-hidden="true" />
+                        {taskName(task.kind)}
+                        {taskWhere(task)}
+                        <span className="workbench-card-time">
+                          {durationText(
+                            Date.now() - (firstSeen.get(String(task.id)) ?? Date.now()),
+                          )}
+                        </span>
+                      </p>
+                      {!stoppable(task) ? null : stopping.has(task.conversationId) ||
+                        task.abortRequested ? (
+                        <span className="workbench-stopping" role="status">
+                          Stopping…
+                        </span>
+                      ) : (
+                        <Pill
+                          className="workbench-stop"
+                          aria-label={`Stop ${taskName(task.kind).toLowerCase()}`}
+                          onClick={() => onStop?.(task.conversationId)}
                         >
-                          <span className="workbench-step-mark" aria-hidden="true" />
-                          {toolName(step.name)}
-                          <span className="visually-hidden"> · {stepMark[step.status]}</span>
-                        </li>
-                      ))}
-                    </ol>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
+                          Stop
+                        </Pill>
+                      )}
+                    </div>
+                    {steps.length === 0 ? null : (
+                      <ol className="workbench-steps" aria-label="Activity">
+                        {steps.map((step) => (
+                          <li
+                            key={step.callId}
+                            className={`workbench-step workbench-step--${step.status}`}
+                          >
+                            <span className="workbench-step-mark" aria-hidden="true" />
+                            {toolName(step.name)}
+                            <span className="visually-hidden"> · {stepMark[step.status]}</span>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
 
       {waiting.length === 0 ? null : (
         <section className="workbench-group" aria-labelledby="workbench-waiting">
