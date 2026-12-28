@@ -89,6 +89,8 @@ test("a push to main deploys staging, and nothing on mdist does", () => {
     deploy.jobs.deploy?.if,
     "github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')",
   );
+  // The guard has the same condition, so a run that won't deploy starts no runner.
+  assert.equal(deploy.jobs["main-only"]?.if, deploy.jobs.deploy?.if);
   assert.deepEqual(workflow("check").on, { pull_request: null, push: { branches: ["main"] } });
   assert.deepEqual(workflow("release").on.push, { branches: ["main"], paths: ["package.json"] });
 });

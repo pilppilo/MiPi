@@ -21,10 +21,11 @@ import {
 } from "./boundaries.ts";
 import { extractRepo, formatDiagnostic } from "./ts-extract.ts";
 
-/** Scripts a workflow job runs with Node alone, with no `pnpm install` step (`heartbeat.yml`, `plane-sync.yml`, `check.yml`). */
+/** Scripts a workflow job runs with Node alone, with no `pnpm install` step (`heartbeat.yml`, `plane-sync.yml`, `check.yml`, `pr-target.yml`). */
 const STANDALONE_SCRIPTS = [
   "scripts/heartbeat.ts",
   "scripts/plane-sync.ts",
+  "scripts/pr-target.ts",
   "scripts/sandbox-image-changed.ts",
 ];
 

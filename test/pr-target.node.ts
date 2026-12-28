@@ -68,6 +68,7 @@ test("mdist never goes into main, and only the bootstrap branch is excepted, fro
 
   const bootstrap = pr({ title: "MDIST-30: Example", head: BOOTSTRAP_BRANCH });
   assert.equal(targetProblem(bootstrap, 0), undefined);
+  assert.match(targetProblem(bootstrap, 1) ?? "", /names MDIST-30/);
   assert.match(targetProblem({ ...bootstrap, sameRepository: false }, 0) ?? "", /names MDIST-30/);
   assert.match(targetProblem({ ...bootstrap, head: "mdist-30-more" }, 0) ?? "", /names MDIST-30/);
 });
@@ -132,9 +133,17 @@ function history(t: TestContext) {
 }
 
 test("before mdist exists nothing can cross over", (t) => {
-  const { dir, branch, commit } = history(t);
+  const { dir, git, branch, commit } = history(t);
   branch("topic", "main");
-  assert.equal(crossedCommits(dir, commit("work"), "main"), 0);
+  const head = commit("work");
+  assert.equal(crossedCommits(dir, head, "main"), 0);
+  // Stacked on a branch like mdist-30-isolate-mdist.
+  assert.equal(crossedCommits(dir, head, "mdist"), 0);
+
+  // Without main the history can't be judged, so the check fails instead of passing.
+  git("update-ref", "refs/remotes/origin/mdist", head);
+  git("update-ref", "-d", "refs/remotes/origin/main");
+  assert.throws(() => crossedCommits(dir, head, "main"));
 });
 
 test("commits that come from the other line are found, whatever the branch is called", (t) => {

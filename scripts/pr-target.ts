@@ -40,7 +40,10 @@ export function targetProblem(pr: PullRequest, crossed: number): string | undefi
   const line = lineOf(pr.base);
   switch (line) {
     case "main": {
-      if (pr.sameRepository && pr.base === "main" && pr.head === BOOTSTRAP_BRANCH) return undefined;
+      // Not with commits from mdist: a later branch of the same name must not bring distribution work in.
+      const bootstrap =
+        pr.sameRepository && pr.base === "main" && pr.head === BOOTSTRAP_BRANCH && crossed === 0;
+      if (bootstrap) return undefined;
       if (pr.sameRepository && pr.head === "mdist") return "mdist never goes back into main.";
       const issues = named("MDIST");
       if (issues.length > 0) {
@@ -84,8 +87,9 @@ export function crossedCommits(cwd: string, head: string, line: Line): number {
     execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   const ref = (name: Line) => `refs/remotes/origin/${name}`;
   const other = ref(line === "main" ? "mdist" : "main");
-  // Before mdist is created there is nothing to cross over from.
-  if (git("for-each-ref", "--format=%(refname)", other).trim() === "") return 0;
+  // Before mdist is created there is only one line, so nothing crosses over. A missing main is a broken checkout, and
+  // fails below.
+  if (git("for-each-ref", "--format=%(refname)", ref("mdist")).trim() === "") return 0;
   const missing = (from: string) =>
     git("rev-list", from, `^${ref(line)}`)
       .split("\n")
