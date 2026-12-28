@@ -10,7 +10,7 @@ MIPI-173: a deploy no longer turns Cloudflare's preview URLs back on.
 
 **Changed**
 
-- `wrangler.jsonc` sets `preview_urls: false`, which both staging and production use. Preview URLs (Version URLs in Cloudflare's dashboard) give each deployed version an address of its own, outside the Cloudflare Access sign-in. The ordinary `workers.dev` address is unchanged.
+- `wrangler.jsonc` sets `preview_urls: false`, which both staging and production use. Preview URLs (Cloudflare's docs also call them Version URLs) give each deployed version an address of its own, outside the Cloudflare Access sign-in. The ordinary `workers.dev` address is unchanged.
 
 **Fixed**
 
