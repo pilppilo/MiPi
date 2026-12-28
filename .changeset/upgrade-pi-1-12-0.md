@@ -19,7 +19,7 @@ MIPI-251: upgrade the Pi Durable dependency family, and the pi-env that computer
 **Pi Durable**
 
 - Upgrade `chord`, `pi-ai`, `pi-codemode`, `pi-durable`, `pi-schema`, `pi-telemetry` and the pinned `pi-env` together from 1.11.0 to 1.12.0.
-- Nothing stored changes version: SQLite schema 3, `pi.tool` 5, `pi.generation` 3, `pi.compaction` 1 and the other documents. A compaction cut off on one version finishes on the other, in both directions.
+- Nothing stored changes version: SQLite schema 3, `pi.tool` 5, `pi.generation` 3, `pi.compaction` 1 and the other documents. A compaction cut off on one version finished on the other, in both directions, in a test by hand on Node SQLite with a fake model, not on a Durable Object.
 - Ledger: L4 kept, though Pi Durable no longer caps the summary: its larger reserve now only decides when compaction starts, and the owner decides after staging whether it goes. L25 updated: the exit code on a timeout, output for programs, staged writes (not used) and macOS. It keeps the Windows installer workaround, since pi-env 1.12.0 still doesn't wait there for its old agent to exit. L26, L27 and L28 rechecked, no change.
 
 **Migration**
