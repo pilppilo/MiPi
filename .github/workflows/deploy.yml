@@ -3,6 +3,10 @@ name: deploy
 # Every push to main deploys to staging (`mipi-staging`) after `check` passes. Production (`mipi`) deploys only by
 # hand: Actions → deploy → Run workflow → target: production. Every deploy backs up the target's agent first (when
 # it has one) and keeps the backup as a workflow artifact for 30 days; restore.yml can put it back.
+#
+# The cloud browser's image (staging only, scripts/sandbox-image.ts) is uploaded only when its files change. On Sundays,
+# or by hand with rebuild_browser_image, it is rebuilt with today's packages, which is how Chromium's security updates
+# arrive. That runs here and not in a workflow of its own, so it never runs beside a deploy.
 on:
   workflow_run:
     workflows: [check]
@@ -15,14 +19,22 @@ on:
         type: choice
         options: [staging, production]
         default: staging
+      rebuild_browser_image:
+        description: Rebuild the cloud browser image with today's packages (staging)
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 10 * * 0"
 
 permissions:
   contents: read
+  # The Sunday run looks up the newest commit whose check passed.
+  actions: read
 
 jobs:
   main-only:
     # The deploy job's own condition, so a run that won't deploy starts no runner for the guard either.
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     uses: ./.github/workflows/main-only.yml
 
   deploy:
@@ -31,12 +43,13 @@ jobs:
     concurrency:
       group: deploy-${{ inputs.target || 'staging' }}
       cancel-in-progress: false
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
-    # Room for a slow image upload (below), which took over 13 minutes on 2026-12-26.
-    timeout-minutes: 45
+    # Above the image's, the deploy's and the cleanup's own limits together, so a slow Cloudflare fails the step that
+    # names it.
+    timeout-minutes: 40
     # Each lane's secrets live in its GitHub Environment (repository secrets are the fallback). Auto-deploys from main
-    # have no inputs, hence the default.
+    # and the Sunday run have no inputs, hence the default.
     environment: ${{ inputs.target || 'staging' }}
     env:
       TARGET: ${{ inputs.target || 'staging' }}
@@ -88,9 +101,22 @@ jobs:
       VAPID_PUBLIC_KEY: ${{ vars.VAPID_PUBLIC_KEY }}
       VAPID_SUBJECT: ${{ vars.VAPID_SUBJECT }}
     steps:
+      - name: Find the newest main commit whose check passed
+        id: checked
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?branch=main&event=push&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // empty')"
+          if [ -z "$sha" ]; then
+            echo "::error::No commit on main has passed check: nothing to deploy"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ steps.checked.outputs.sha || github.event.workflow_run.head_sha || github.sha }}
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
@@ -170,7 +196,24 @@ jobs:
         # lane key with "off". The computers' relay (MIPI-153) derives its signing key from MIPI_VAULT_KEY.
         run: node scripts/deploy.ts vault-check --url "$WORKER_URL"
 
+      - name: Build
+        run: |
+          if [ "$TARGET" = staging ]; then export CLOUDFLARE_ENV=staging; fi
+          pnpm build
+
+      - name: Browser image
+        # Deploys the stored copy while the image's files are unchanged; otherwise builds and uploads it once (MIPI-232).
+        env:
+          REBUILD: ${{ github.event_name == 'schedule' || inputs.rebuild_browser_image }}
+        run: |
+          if [ "$REBUILD" = true ]; then
+            node scripts/sandbox-image.ts ensure --rebuild
+          else
+            node scripts/sandbox-image.ts ensure
+          fi
+
       - name: Back up the agent
+        # Right before the deploy: a rebuilt image can take many minutes, and a failed one needs no backup.
         run: node scripts/deploy.ts backup --url "$WORKER_URL" --out "$RUNNER_TEMP/backup.json"
       - uses: actions/upload-artifact@v7
         with:
@@ -178,30 +221,6 @@ jobs:
           path: ${{ runner.temp }}/backup.json
           if-no-files-found: ignore
           retention-days: 30
-
-      - name: Build
-        run: |
-          if [ "$TARGET" = staging ]; then export CLOUDFLARE_ENV=staging; fi
-          pnpm build
-
-      # Stopgap until MIPI-232: `wrangler deploy` would build the cloud browser image and upload a new copy on every
-      # merge, and a slow upload blocks the deploy. While the image's files are the ones the stored copy was built from,
-      # deploy that copy (tag wrangler-my4sgdlu: keep it). Once they change, the image is built and uploaded as before.
-      - name: Reuse the stored browser image
-        if: env.TARGET == 'staging'
-        env:
-          IMAGE_FILES: 31652cbc0c834875a0d07eccff12086a9c2a1dc7
-          IMAGE: mipi-staging-mipisandbox-browser@sha256:6c64597a07321dd066921a434d4d2eb5a584d2a04cba46240c4c9b0c9108289a
-        run: |
-          if [ "$(git rev-parse HEAD:src/extensions/optional/cloudflare-sandbox/image)" != "$IMAGE_FILES" ]; then
-            echo "::notice::The browser image's files changed: this deploy builds and uploads it"
-            exit 0
-          fi
-          config="dist/mipi/wrangler.json"
-          jq --arg image "registry.cloudflare.com/$CLOUDFLARE_ACCOUNT_ID/$IMAGE" \
-            '.containers[0].images.browser = {image: $image}' "$config" > "$RUNNER_TEMP/wrangler.json"
-          mv "$RUNNER_TEMP/wrangler.json" "$config"
-          echo "Deploying the stored browser image: no build, no upload"
 
       - name: Deploy with secrets
         env:
@@ -259,8 +278,15 @@ jobs:
           if [ -n "$SEARXNG_URL" ]; then ops_vars+=(--var "SEARXNG_URL:$SEARXNG_URL"); fi
           if [ -n "$WEB_SEARCH_PROVIDERS" ]; then ops_vars+=(--var "WEB_SEARCH_PROVIDERS:$WEB_SEARCH_PROVIDERS"); fi
           if [ -n "$VAPID_PUBLIC_KEY" ]; then ops_vars+=(--var "VAPID_PUBLIC_KEY:$VAPID_PUBLIC_KEY" --var "VAPID_SUBJECT:$VAPID_SUBJECT"); fi
-          pnpm exec wrangler deploy --secrets-file "$secrets" "${access_vars[@]}" "${telegram_vars[@]}" "${ops_vars[@]}" \
-            --message "$version (${GITHUB_SHA::7})" --tag "$version"
+          # The commit that is checked out: on a Sunday run GITHUB_SHA can be a newer one whose check hasn't passed.
+          status=0
+          timeout --kill-after=15s 10m pnpm exec wrangler deploy --secrets-file "$secrets" \
+            "${access_vars[@]}" "${telegram_vars[@]}" "${ops_vars[@]}" \
+            --message "$version ($(git rev-parse --short=7 HEAD))" --tag "$version" || status=$?
+          if [ "$status" = 124 ] || [ "$status" = 137 ]; then
+            echo "::error::wrangler deploy: stopped after its limit of 10 minutes"
+          fi
+          exit "$status"
 
       - name: Health check
         # The deployed version, read through the admin API (with Access on, the public health check shows no version).
@@ -279,6 +305,11 @@ jobs:
           done
           echo "::error::$WORKER_URL did not report version $expected through the admin API (last: ${deployed:-no answer})"
           exit 1
+
+      - name: Clean up old browser images
+        # Only after a good health check. The deploy stands whatever happens here, so a failure is a warning
+        # (the script prints it), and the next deploy tries again.
+        run: node scripts/sandbox-image.ts prune || true
 
       - name: Register the Telegram webhook
         if: env.TELEGRAM_BOT_TOKEN != ''

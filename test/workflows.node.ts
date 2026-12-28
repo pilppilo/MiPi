@@ -77,17 +77,19 @@ test(
   },
 );
 
-test("a push to main deploys staging, and nothing on mdist does", () => {
+test("a push to main and the Sunday run deploy staging, and nothing on mdist does", () => {
   const deploy = workflow("deploy");
   assert.deepEqual(deploy.on.workflow_run, {
     workflows: ["check"],
     types: ["completed"],
     branches: ["main"],
   });
+  // A schedule always runs from the default branch. This one rebuilds the cloud browser's image (MIPI-232).
+  assert.deepEqual(deploy.on.schedule, [{ cron: "17 10 * * 0" }]);
   // An upstream sync's head can be `main` itself, so its check run passes the branch filter: only a push may deploy.
   assert.equal(
     deploy.jobs.deploy?.if,
-    "github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')",
+    "github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')",
   );
   // The guard has the same condition, so a run that won't deploy starts no runner.
   assert.equal(deploy.jobs["main-only"]?.if, deploy.jobs.deploy?.if);

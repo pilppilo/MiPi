@@ -27,6 +27,8 @@ const STANDALONE_SCRIPTS = [
   "scripts/plane-sync.ts",
   "scripts/pr-target.ts",
   "scripts/sandbox-image-changed.ts",
+  // Copied out of `main` by `rollback.yml` and run in an old release's checkout.
+  "scripts/sandbox-image.ts",
 ];
 
 // One extraction for every check, the same one `pnpm arch:map` draws (`scripts/ts-extract.ts`).

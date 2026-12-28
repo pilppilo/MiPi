@@ -32,7 +32,8 @@ jobs:
       group: deploy-${{ inputs.target }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Above the browser image's and the deploy's own limits together, so a slow Cloudflare fails the step that names it.
+    timeout-minutes: 35
     # The lane's secrets come from its GitHub Environment (repository secrets are the fallback).
     environment: ${{ inputs.target }}
     env:
@@ -81,6 +82,9 @@ jobs:
           node scripts/deploy.ts check-rollback --from "$DEPLOYED" --to "$VERSION" --include-unreleased \
             ${{ inputs.force && '--force' || '' }}
 
+      # Releases before MIPI-232 don't have this script, and would upload a copy of the browser image that nothing deletes.
+      - name: Keep main's browser image script
+        run: cp scripts/sandbox-image.ts "$RUNNER_TEMP/sandbox-image.ts"
       - name: Check out the release
         run: git checkout "refs/tags/$VERSION"
       - run: corepack enable
@@ -89,6 +93,9 @@ jobs:
         run: |
           if [ "$TARGET" = staging ]; then export CLOUDFLARE_ENV=staging; fi
           pnpm build
+      - name: Browser image
+        # The release's own image: its stored copy, or built from its files. Nothing to do for a release without one.
+        run: node "$RUNNER_TEMP/sandbox-image.ts" ensure
       - name: Deploy with secrets
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
@@ -109,6 +116,11 @@ jobs:
             access_vars=(--var "ACCESS_TEAM_DOMAIN:$ACCESS_TEAM_DOMAIN" --var "ACCESS_AUD:$ACCESS_AUD" --var "ACCESS_OWNER_EMAIL:$ACCESS_OWNER_EMAIL" \
               --var "ACCESS_SERVICE_CLIENT_ID:$CF_ACCESS_CLIENT_ID")
           fi
-          pnpm exec wrangler deploy --secrets-file "$secrets" "${access_vars[@]}" \
-            --message "rollback to $VERSION" --tag "$VERSION"
+          status=0
+          timeout --kill-after=15s 10m pnpm exec wrangler deploy --secrets-file "$secrets" "${access_vars[@]}" \
+            --message "rollback to $VERSION" --tag "$VERSION" || status=$?
+          if [ "$status" = 124 ] || [ "$status" = 137 ]; then
+            echo "::error::wrangler deploy: stopped after its limit of 10 minutes"
+          fi
+          if [ "$status" != 0 ]; then exit "$status"; fi
           echo "### Rolled $TARGET back from $DEPLOYED to $VERSION" >> "$GITHUB_STEP_SUMMARY"
