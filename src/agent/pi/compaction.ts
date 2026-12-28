@@ -9,19 +9,17 @@ export { DEFAULT_COMPACTION_POLICY };
 /** What `summaryReserve` reads of a model. */
 export type ReserveModel = Pick<Model<never>, "provider" | "id" | "contextWindow" | "maxTokens">;
 
-/**
- * The most free context kept by default. Pi Durable's summary budget is then 26,214 tokens: room for a long
- * conversation's summary without compacting much earlier than before.
- */
+/** The most free context kept by default: compaction starts this far below the end of a large context window. */
 export const RESERVE_LIMIT = 32_768;
 
 /**
- * The free context kept for a model. Pi Durable writes a summary in at most 80% of it (`maxTokens = 0.8 ×
- * reserveTokens`), and that budget holds the model's thinking as well as the summary. Its default, 16,384, gives
- * 13,107 tokens, and a long conversation's summary grows past that: each one folds in the one before, so a
- * conversation whose summary hits the limit can no longer compact, and every run after fails. MiPi's Telegram
- * conversation is exactly that kind of long-lived conversation. This keeps room for all the output the model can
- * write, up to `RESERVE_LIMIT` and a quarter of its context window, and never less than Pi Durable's default.
+ * The free context kept for a model: room for all the output it can write, up to `RESERVE_LIMIT` and a quarter of its
+ * context window, and never less than Pi Durable's default (16,384).
+ *
+ * It only decides when compaction starts. Up to Pi Durable 1.11.0 it also capped the summary, thinking included, at 80%
+ * of itself: 13,107 tokens by default, which a long-lived conversation's summary grows past, and then every compaction
+ * and every run after it failed. MiPi raised the reserve for that. From 1.12.0 the provider sizes the summary from the
+ * model's limit and the context (pi #13546), so the larger reserve stays only to keep compaction starting where it did.
  */
 // pi-ledger L4: larger reserve than Pi Durable's default.
 export function summaryReserve(model: ReserveModel): number {
@@ -32,7 +30,7 @@ export function summaryReserve(model: ReserveModel): number {
   return Math.max(fallback, Math.min(output, RESERVE_LIMIT, quarter));
 }
 
-/** Harness compaction settings that give every listed model room for its summary, keyed `provider/modelId`. */
+/** Harness compaction settings with every listed model's own reserve, keyed `provider/modelId`. */
 export function compactionSettings(
   models: readonly ReserveModel[],
   overrides?: Partial<CompactionPolicy>,
