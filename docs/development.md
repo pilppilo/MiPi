@@ -105,7 +105,7 @@ pnpm test    # Pi Durable runs for real on Durable Object SQLite; the model is f
 
 On GitHub, `check.yml` runs the same things side by side: `pnpm check` with `pnpm test:node`, the Vitest files split over several runners, and the smoke tests that need Docker, Windows or a real `pi-env`. The sandbox image is always built on `main`, and on a pull request only when it changes one of the image's files (`scripts/sandbox-image-changed.ts`). Staging deploys only when every job passed.
 
-`pnpm dev` runs the app locally; it needs `OPENCODE_API_KEY` in `.dev.vars` (copy `.dev.vars.example`). Deploys run from GitHub Actions with the repository secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `OPENCODE_API_KEY` (from M1).
+`pnpm dev` runs the app locally; it needs `OPENCODE_API_KEY` in `.dev.vars` (copy `.dev.vars.example`). Deploys run from GitHub Actions with the secrets of the `staging` and `production` Environments ([deployment](deployment.md)). Work on MiPi Distribution has its own branch: see [main and mdist](mdist.md).
 
 ## Working with Pi Durable
 

@@ -30,12 +30,16 @@ permissions:
   contents: read
   actions: read
 
-concurrency:
-  group: deploy-${{ inputs.target }}
-  cancel-in-progress: false
-
 jobs:
+  main-only:
+    uses: ./.github/workflows/main-only.yml
+
   restore:
+    needs: main-only
+    # On the job, not the workflow: a manual run that main-only refuses must not replace one waiting in the queue.
+    concurrency:
+      group: deploy-${{ inputs.target }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # The lane's secrets come from its GitHub Environment (repository secrets are the fallback).

@@ -9,7 +9,11 @@ permissions:
   contents: read
 
 jobs:
+  main-only:
+    uses: ./.github/workflows/main-only.yml
+
   heartbeat:
+    needs: main-only
     runs-on: ubuntu-latest
     timeout-minutes: 5
     strategy:
