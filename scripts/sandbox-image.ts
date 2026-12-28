@@ -53,7 +53,8 @@ export function imageHash(folder: string): string {
   if (files.length === 0) throw new Error(`${folder} holds no files`);
   const hash = createHash("sha256");
   for (const { path, name } of files) {
-    // A checkout with CRLF line endings is still the same image. latin1 keeps every byte, a binary file's too.
+    // A checkout with CRLF line endings is still the same image. latin1 maps each byte to one character, so nothing else
+    // is changed before hashing. Only the hash sees this: the image is built from the files as they are.
     const content = readFileSync(path, "latin1").replaceAll("\r\n", "\n");
     hash.update(`${name}\0${content.length}\0`).update(content, "latin1");
   }
