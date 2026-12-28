@@ -15,7 +15,18 @@ Before changing behaviour, read `README.md`, `docs/development.md` and `docs/pi-
 - **Claude** and other coding agents take a Plane issue, implement it on a branch, and open a PR.
 - **The owner (jerome)** decides on merges and production deploys. No agent merges or deploys production unless the owner says so in that conversation.
 
-Coordinate through Plane and GitHub, not chat memory. Set the issue to In Progress when you start, link the PR, and comment with results; another agent may pick the issue up next. Leave the work as one issue per branch, and never take over a branch another agent has open.
+Coordinate through Plane and GitHub, not chat memory. Set the issue to In Progress when you start, link the PR, and comment with results; another agent may pick the issue up next. The Plane sync (`docs/plane-sync.md`) moves a MIPI issue to In Review when its PR into `main` is ready, and only comments when it merges. Merged is not Done: say in the issue what is left to check, put it back to In Progress if parts are still to be built, and set Done only once the owner accepts the result. Leave the work as one issue per branch, and never take over a branch another agent has open.
+
+## main and mdist
+
+`main` is the owner's own MiPi and the only source for staging, production and releases. `mdist` is MiPi Distribution (Plane project MDIST), a lasting branch that takes changes from `main` and never goes back into it. Read `docs/mdist.md` before any MDIST work.
+
+- MIPI issues branch from `main` and go into `main`; MDIST issues branch from `mdist` and go into `mdist`. The `pr-target` check fails a mismatch.
+- On a PR into `mdist`, never put a MIPI key in the title, the branch name or a "Fixes" line. Only an upstream sync, which brings `main` into `mdist`, may.
+- MDIST issues are updated by hand, since the Plane sync ignores `mdist`: In Progress, link the PR, report the tests, In Review. Only the owner sets Done.
+- PRs into `mdist` add no changeset until MDIST-12. Write migrations and one-way changes in the PR.
+- Never deploy, release, restore or roll back from `mdist`.
+- One exception was made: MDIST-30, which set this up, went into `main`.
 
 ## Principles
 
@@ -54,7 +65,7 @@ Agents work in their own Linux VMs with GitHub and Plane connected; the owner ma
 - Node 22 (`.node-version`) and pnpm 11 via Corepack (`corepack enable`). Run `pnpm install` once per checkout.
 - Scripts are Node (`node scripts/*.ts`), not shell, so they run on Windows too. Don't add bash-only steps to `package.json` scripts; use Node.
 - Files use LF line endings (`.gitattributes`). On Windows, keep `core.autocrlf` off or rely on `.gitattributes`; the format check fails on CRLF.
-- Local secrets go in `.dev.vars` (copy `.dev.vars.example`); never commit it. Deployed secrets live in GitHub: per lane in the Environments `staging` and `production` (`OPENCODE_API_KEY`, `MIPI_SPIKE_TOKEN`, `ADMIN_TOKEN`, and `ADMIN_TOKEN_PREVIOUS` only while rotating; optional `RELAY_TOKEN`, with `RELAY_TOKEN_PREVIOUS` only while rotating; `MIPI_VAULT_KEY`, 32 random bytes in base64 and different per lane, with `MIPI_VAULT_KEY_PREVIOUS` only while rotating), with repository secrets as the fallback and for the Cloudflare credentials. Optional Environment variables `BITWARDEN_IDENTITY_URL` and `BITWARDEN_API_URL` select the EU cloud or a self-hosted Bitwarden server. Web search (`docs/web-search.md`) is optional too: Environment secrets `EXA_API_KEY`, `TAVILY_API_KEY`, `TINYFISH_API_KEY` and `SEARXNG_API_KEY`, and variables `SEARXNG_URL` and `WEB_SEARCH_PROVIDERS`; an unset key is deployed as `off`. The owner's computers (MIPI-153, `docs/computers.md`) need no secret of their own: the relay derives its signing key from `MIPI_VAULT_KEY`, and the owner turns them on in Settings → Computers; without `MIPI_VAULT_KEY` the relay under `/v1` doesn't exist. Web Push (MIPI-134) is optional too: Environment secret `VAPID_PRIVATE_KEY` and variables `VAPID_PUBLIC_KEY` and `VAPID_SUBJECT` (a `mailto:` or `https:` contact), all three or none, a separate pair per lane from `pnpm vapid:keys`. For Access-enabled lanes, set `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ACCESS_OWNER_EMAIL`, and `ACCESS_SERVICE_CLIENT_ID` as Environment variables and `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` as Environment secrets. Keep `MIPI_ACCESS_SKIP` local to localhost development. See `docs/deployment.md`, `docs/cloudflare-access.md`, `docs/telegram.md` and `docs/relay.md` for lane setup and acceptance checks.
+- Local secrets go in `.dev.vars` (copy `.dev.vars.example`); never commit it. Deployed secrets live in GitHub: per lane in the Environments `staging` and `production` (`OPENCODE_API_KEY`, `MIPI_SPIKE_TOKEN`, `ADMIN_TOKEN`, and `ADMIN_TOKEN_PREVIOUS` only while rotating; optional `RELAY_TOKEN`, with `RELAY_TOKEN_PREVIOUS` only while rotating; `MIPI_VAULT_KEY`, 32 random bytes in base64 and different per lane, with `MIPI_VAULT_KEY_PREVIOUS` only while rotating), and `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in both. A repository secret of the same name is the fallback, but any branch's workflow can read it, so none of these belong there. Optional Environment variables `BITWARDEN_IDENTITY_URL` and `BITWARDEN_API_URL` select the EU cloud or a self-hosted Bitwarden server. Web search (`docs/web-search.md`) is optional too: Environment secrets `EXA_API_KEY`, `TAVILY_API_KEY`, `TINYFISH_API_KEY` and `SEARXNG_API_KEY`, and variables `SEARXNG_URL` and `WEB_SEARCH_PROVIDERS`; an unset key is deployed as `off`. The owner's computers (MIPI-153, `docs/computers.md`) need no secret of their own: the relay derives its signing key from `MIPI_VAULT_KEY`, and the owner turns them on in Settings → Computers; without `MIPI_VAULT_KEY` the relay under `/v1` doesn't exist. Web Push (MIPI-134) is optional too: Environment secret `VAPID_PRIVATE_KEY` and variables `VAPID_PUBLIC_KEY` and `VAPID_SUBJECT` (a `mailto:` or `https:` contact), all three or none, a separate pair per lane from `pnpm vapid:keys`. For Access-enabled lanes, set `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ACCESS_OWNER_EMAIL`, and `ACCESS_SERVICE_CLIENT_ID` as Environment variables and `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` as Environment secrets. Keep `MIPI_ACCESS_SKIP` local to localhost development. See `docs/deployment.md`, `docs/cloudflare-access.md`, `docs/telegram.md` and `docs/relay.md` for lane setup and acceptance checks.
 
 ## Commands
 
@@ -107,12 +118,12 @@ Agents work in their own Linux VMs with GitHub and Plane connected; the owner ma
 ## Versions and releases
 
 - Versions are SemVer pre-releases only: `0.x.y-alpha.N`, then `-beta.N`. Never use "v1/v2" naming. Don't hand-edit version numbers; `pnpm bump` sets them and re-stamps `src/version.ts`.
-- Every PR adds a changeset with **Added / Changed / Fixed / Pi Durable / Migration** notes. A release that older builds can't roll back past gets a `> [!WARNING]` line with `**One-way:**`.
+- Every PR into `main` adds a changeset with **Added / Changed / Fixed / Pi Durable / Migration** notes. A release that older builds can't roll back past gets a `> [!WARNING]` line with `**One-way:**`.
 - Merging to `main` deploys staging automatically. Production deploys only through the manual deploy workflow, when the owner asks. Every deploy backs up first.
 
 ## Git
 
-- Branch from `main`, named after the Plane issue (`mipi-90-…`). Never push to `main`.
+- Branch from `main`, named after the Plane issue (`mipi-90-…`), or from `mdist` for an MDIST issue (`mdist-6-…`). Never push to `main` or `mdist`.
 - Opening a PR needs `pnpm check` and the full `pnpm test`, both passing. For a small fix after a review, don't wait for the full suite twice: run `pnpm check` and the test files the fix affects (`pnpm exec vitest --run test/foo.test.ts`, or `node --test test/foo.node.ts`), push, and let GitHub run the rest. A fix in shared code (`src/agent/`, `src/protocol.ts`, `vitest.config.ts`, `wrangler.jsonc`) needs a wider run: the tests of what uses it, or the full suite. Say which tests you ran, and call the PR ready only once GitHub is green.
 - Commit messages say what changed and why. Mention the Plane issue (MIPI-91) in the PR title or body.
 - Don't commit `.dev.vars`, `.wrangler/`, `dist/` or anything with a secret in it.

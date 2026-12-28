@@ -90,6 +90,9 @@ importers:
       wrangler:
         specifier: 4.171.0
         version: 4.171.0(@cloudflare/workers-types@5.20261203.1)(@types/node@22.20.7)(vitest@5.1.2(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)))
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
 
 packages:
 

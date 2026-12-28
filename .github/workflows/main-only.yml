@@ -1,0 +1,21 @@
+name: main only
+
+# The first job of every workflow that can be started by hand (MDIST-30). A manual run from any other branch or a tag
+# stops here, before a job that has secrets, an environment or a place in a deploy queue. The environments' own rule
+# (main only) is the real barrier for secrets: a branch can remove this job from its copy of a workflow.
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Refuse a manual run that isn't from main
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::This workflow runs by hand only from main, not from $GITHUB_REF. Choose main under Run workflow."
+            exit 1
+          fi

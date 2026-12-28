@@ -21,12 +21,16 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: deploy-${{ inputs.target }}
-  cancel-in-progress: false
-
 jobs:
+  main-only:
+    uses: ./.github/workflows/main-only.yml
+
   rollback:
+    needs: main-only
+    # On the job, not the workflow: a manual run that main-only refuses must not replace one waiting in the queue.
+    concurrency:
+      group: deploy-${{ inputs.target }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     # Above the browser image's and the deploy's own limits together, so a slow Cloudflare fails the step that names it.
     timeout-minutes: 35

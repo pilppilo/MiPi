@@ -14,12 +14,16 @@ permissions:
   contents: read
   issues: write
 
-concurrency:
-  group: canary
-  cancel-in-progress: false
-
 jobs:
+  main-only:
+    uses: ./.github/workflows/main-only.yml
+
   canary:
+    needs: main-only
+    # On the job, not the workflow: a manual run that main-only refuses must not replace one waiting in the queue.
+    concurrency:
+      group: canary
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

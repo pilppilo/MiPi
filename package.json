@@ -13,7 +13,7 @@
     "dev": "vite",
     "preview": "vite preview",
     "test": "pnpm test:node && vitest --run",
-    "test:node": "node --test test/arch-map-scanner.node.ts test/arch-map.node.ts test/asking-evals.node.ts test/boundaries.node.ts test/choice-menu.node.ts test/plans-evals.node.ts test/provider-requests.node.ts test/sandbox-image-changed.node.ts test/sandbox-image.node.ts test/ts-extract.node.ts test/wrangler-config.node.ts",
+    "test:node": "node --test test/arch-map-scanner.node.ts test/arch-map.node.ts test/asking-evals.node.ts test/boundaries.node.ts test/choice-menu.node.ts test/plans-evals.node.ts test/pr-target.node.ts test/provider-requests.node.ts test/sandbox-image-changed.node.ts test/sandbox-image.node.ts test/ts-extract.node.ts test/workflows.node.ts test/wrangler-config.node.ts",
     "eval:proactive": "node scripts/eval-proactive.ts",
     "eval:asking": "node scripts/eval-asking.ts",
     "eval:plans": "node scripts/eval-plans.ts",
@@ -55,7 +55,8 @@
     "typescript": "7.0.2",
     "vite": "8.4.1",
     "vitest": "5.1.2",
-    "wrangler": "4.171.0"
+    "wrangler": "4.171.0",
+    "yaml": "2.9.1"
   },
   "engines": {
     "node": ">=22.19"

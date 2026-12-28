@@ -1,0 +1,29 @@
+name: pr-target
+
+# Whether a pull request goes into the right branch: MIPI work into main, MDIST work into mdist (MDIST-30, docs/mdist.md).
+# Its own workflow, because a new title, description or target branch has to be checked again, and check.yml doesn't
+# run for those.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-target-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-target:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Every branch with its history: the script looks for commits that came from the other line.
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - run: node scripts/pr-target.ts
