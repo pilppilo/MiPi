@@ -11,12 +11,16 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: release
-  cancel-in-progress: false
-
 jobs:
+  main-only:
+    uses: ./.github/workflows/main-only.yml
+
   release:
+    needs: main-only
+    # On the job, not the workflow: a manual run that main-only refuses must not replace one waiting in the queue.
+    concurrency:
+      group: release
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

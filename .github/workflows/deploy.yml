@@ -19,12 +19,18 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: deploy-${{ inputs.target || 'staging' }}
-  cancel-in-progress: false
-
 jobs:
+  main-only:
+    # The deploy job's own condition, so a run that won't deploy starts no runner for the guard either.
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    uses: ./.github/workflows/main-only.yml
+
   deploy:
+    needs: main-only
+    # On the job, not the workflow: a manual run that main-only refuses must not replace one waiting in the queue.
+    concurrency:
+      group: deploy-${{ inputs.target || 'staging' }}
+      cancel-in-progress: false
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     # Room for a slow image upload (below), which took over 13 minutes on 2026-12-26.
