@@ -15,7 +15,7 @@ Before changing behaviour, read `README.md`, `docs/development.md` and `docs/pi-
 - **Claude** and other coding agents take a Plane issue, implement it on a branch, and open a PR.
 - **The owner (jerome)** decides on merges and production deploys. No agent merges or deploys production unless the owner says so in that conversation.
 
-Coordinate through Plane and GitHub, not chat memory. Set the issue to In Progress when you start, link the PR, and comment with results; another agent may pick the issue up next. Leave the work as one issue per branch, and never take over a branch another agent has open.
+Coordinate through Plane and GitHub, not chat memory. Set the issue to In Progress when you start, link the PR, and comment with results; another agent may pick the issue up next. The Plane sync (`docs/plane-sync.md`) moves a MIPI issue to In Review when its PR into `main` is ready, and only comments when it merges. Merged is not Done: say in the issue what is left to check, put it back to In Progress if parts are still to be built, and set Done only once the owner accepts the result. Leave the work as one issue per branch, and never take over a branch another agent has open.
 
 ## Principles
 

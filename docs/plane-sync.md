@@ -4,4 +4,9 @@ The Plane sync workflow runs scripts/plane-sync.ts from the default branch. Conf
 
 GitHub issues are linked by external ID. Every run creates the Plane item when it is missing and applies the issue's current open or closed state, so a replaced workflow run still catches up. When an issue reopens, its Plane item returns to Todo if it was in a completed or cancelled state. An item already in progress stays there.
 
-Same-repository pull requests identify tickets in their title or branch, or with an explicit closing keyword such as Fixes MIPI-94 in the body. Ready pull requests move those tickets to In Review, leaving items in completed states or already in In Review as they are. Merging moves them to Done, including when a later edit replaces the close.
+Only same-repository pull requests into the default branch (`main`) count. One into `mdist` or another feature branch changes nothing in Plane, whatever it names; when it is retargeted to `main`, it counts from then on. The script checks this itself, because the workflow file of a pull request comes from its target branch while the script always comes from `main`.
+
+A pull request identifies tickets in its title or branch, or with an explicit closing keyword such as Fixes MIPI-94 in the body:
+
+- **Ready for review:** those tickets move to In Review. A ticket in a completed or cancelled state stays as it is. Drafts, and pull requests closed without merging, change nothing.
+- **Merged:** each ticket gets one "Merged in" comment and keeps its state. Merging never sets Done, since a staging check or further parts may be left. Who sets it, and when, is in `AGENTS.md`.

@@ -12,12 +12,14 @@ interface Issue {
 }
 interface Event {
   action: string;
+  repository: { default_branch: string };
   issue?: Issue;
   pull_request?: Issue & {
     merged: boolean;
     state: "open" | "closed";
     draft: boolean;
     head: { ref: string };
+    base: { ref: string };
   };
 }
 interface Item {
@@ -64,6 +66,9 @@ async function request(
 export async function syncPlane(event: Event) {
   const prefix = process.env.PLANE_PROJECT_IDENTIFIER || "MIPI";
   const pr = event.pull_request;
+  // Only a pull request into the default branch moves a ticket. One into mdist or another feature branch doesn't,
+  // whatever it names. Checked here because the workflow file itself comes from the pull request's target branch.
+  if (pr && pr.base.ref !== event.repository.default_branch) return;
   const ids = pr ? references(prefix, pr.title, pr.head.ref, pr.body ?? "") : [];
   // A newer edit can replace a queued open or close. Use the payload's state.
   if (pr && (!ids.length || (!pr.merged && (pr.draft || pr.state !== "open")))) return;
@@ -114,9 +119,10 @@ export async function syncPlane(event: Event) {
   }
   const repo = required("GITHUB_REPOSITORY");
   if (pr) {
-    const next = pr.merged ? await state("Done", "completed") : await state("In Review", "started");
-    if (!next) return;
-    const available = await states();
+    // Merged isn't done: a staging check or further parts may be left. A merge only leaves a comment, and the ticket
+    // keeps its state until somebody sets Done.
+    const next = pr.merged ? undefined : await state("In Review", "started");
+    if (!pr.merged && !next) return;
     for (const id of ids) {
       const item: Item | undefined = await request(
         workspace + "/work-items/" + id + "/",
@@ -126,15 +132,12 @@ export async function syncPlane(event: Event) {
         true,
       );
       if (!item) continue;
-      if (
-        !pr.merged &&
-        (item.state === next ||
-          available.some((s) => s.id === item.state && s.group === "completed"))
-      )
-        continue;
       const path = "/work-items/" + item.id;
-      await request(root + path + "/", headers, "PATCH", { state: next });
-      if (pr.merged) {
+      if (!pr.merged) {
+        const group = (await states()).find((s) => s.id === item.state)?.group;
+        if (item.state !== next && group !== "completed" && group !== "cancelled")
+          await request(root + path + "/", headers, "PATCH", { state: next });
+      } else {
         const external_id = "github-pr-" + pr.number;
         const comments = await items(path + "/comments/");
         if (!comments.some((c) => c.external_source === "github" && c.external_id === external_id))

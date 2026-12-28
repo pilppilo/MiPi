@@ -21,8 +21,10 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
+const repository = { default_branch: "main" };
 const opened = {
   action: "opened",
+  repository,
   issue: {
     number: 42,
     title: "Example",
@@ -55,6 +57,7 @@ const pullRequest = {
   merged: false,
   draft: false,
   head: { ref: "topic" },
+  base: { ref: "main" },
 };
 
 function configure() {
@@ -128,7 +131,7 @@ it.each(["opened", "ready_for_review", "edited"])(
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetch);
 
-    await syncPlane({ action, pull_request: pullRequest });
+    await syncPlane({ action, repository, pull_request: pullRequest });
 
     expect(fetch).toHaveBeenCalledTimes(3);
     expect(fetch).toHaveBeenNthCalledWith(
@@ -147,7 +150,7 @@ it.each(["opened", "ready_for_review", "edited"])(
   },
 );
 
-it.each(["done", "other-completed", "review"])(
+it.each(["done", "other-completed", "review", "cancelled", "duplicate"])(
   "leaves a Plane item in %s when an open pull request is edited",
   async (state) => {
     configure();
@@ -157,7 +160,7 @@ it.each(["done", "other-completed", "review"])(
       .mockResolvedValueOnce(Response.json({ ...item, state }));
     vi.stubGlobal("fetch", fetch);
 
-    await syncPlane({ action: "edited", pull_request: pullRequest });
+    await syncPlane({ action: "edited", repository, pull_request: pullRequest });
 
     expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(["GET", "GET"]);
   },
@@ -172,49 +175,45 @@ it.each([
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
 
-  await syncPlane({ action, pull_request: { ...pullRequest, ...changes, title: "MIPI-98" } });
+  await syncPlane({
+    action,
+    repository,
+    pull_request: { ...pullRequest, ...changes, title: "MIPI-98" },
+  });
 
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it("moves a merged pull request to Done when an edit replaces the close", async () => {
+it.each([
+  { label: "an mdist pull request", base: "mdist", changes: {} },
+  { label: "a pull request into another feature branch", base: "mipi-201-hold-allow", changes: {} },
+  {
+    label: "a merged mdist pull request",
+    base: "mdist",
+    changes: { merged: true, state: "closed" as const },
+  },
+])("ignores every reference in $label", async ({ base, changes }) => {
   configure();
-  const fetch = vi
-    .fn()
-    .mockResolvedValueOnce(Response.json(states))
-    .mockResolvedValueOnce(Response.json(item))
-    .mockResolvedValueOnce(new Response(null, { status: 204 }))
-    .mockResolvedValueOnce(Response.json([]))
-    .mockResolvedValueOnce(
-      Response.json(
-        {
-          external_source: "github",
-          external_id: "github-pr-75",
-          comment_html:
-            '<p>Merged in <a href="https://github.com/pilppilo/MiPi/pull/75">pilppilo/MiPi#75</a>.</p>',
-        },
-        { status: 201 },
-      ),
-    );
+  const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
 
   await syncPlane({
-    action: "edited",
-    pull_request: { ...pullRequest, merged: true, state: "closed" },
+    action: changes.merged ? "closed" : "opened",
+    repository,
+    pull_request: {
+      ...pullRequest,
+      ...changes,
+      title: "MIPI-98: Example",
+      body: "Fixes MIPI-98",
+      head: { ref: "mipi-98-example" },
+      base: { ref: base },
+    },
   });
 
-  expect(fetch).toHaveBeenNthCalledWith(
-    3,
-    itemUrl,
-    expect.objectContaining({
-      method: "PATCH",
-      body: JSON.stringify({ state: "done" }),
-    }),
-  );
-  expect(fetch.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+  expect(fetch).not.toHaveBeenCalled();
 });
 
-it("moves a merged pull request's item to Done and adds its comment once", async () => {
+it("comments once on a merge and never changes the state, also when an edit follows", async () => {
   configure();
   const commentsUrl = itemUrl + "comments/";
   const comment = {
@@ -225,31 +224,29 @@ it("moves a merged pull request's item to Done and adds its comment once", async
   };
   const fetch = vi
     .fn()
-    .mockResolvedValueOnce(Response.json(states))
-    .mockResolvedValueOnce(Response.json(item))
-    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json({ ...item, state: "review" }))
     .mockResolvedValueOnce(Response.json([]))
     .mockResolvedValueOnce(Response.json(comment, { status: 201 }))
-    .mockResolvedValueOnce(Response.json(states))
-    .mockResolvedValueOnce(Response.json(item))
-    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json({ ...item, state: "progress" }))
     .mockResolvedValueOnce(Response.json([comment]));
   vi.stubGlobal("fetch", fetch);
-  const event = {
-    action: "closed",
-    pull_request: { ...pullRequest, merged: true, state: "closed" as const },
-  };
+  const pull_request = { ...pullRequest, merged: true, state: "closed" as const };
 
-  await syncPlane(event);
-  await syncPlane(event);
+  await syncPlane({ action: "closed", repository, pull_request });
+  await syncPlane({ action: "edited", repository, pull_request });
 
-  expect(fetch.mock.calls.filter(([, init]) => init.method === "PATCH")).toMatchObject([
-    [itemUrl, { body: JSON.stringify({ state: "done" }) }],
-    [itemUrl, { body: JSON.stringify({ state: "done" }) }],
+  expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual([
+    "GET",
+    "GET",
+    "POST",
+    "GET",
+    "GET",
   ]);
-  expect(fetch.mock.calls.filter(([, init]) => init.method === "POST")).toMatchObject([
-    [commentsUrl, { body: JSON.stringify(comment) }],
-  ]);
+  expect(fetch).toHaveBeenNthCalledWith(
+    3,
+    commentsUrl,
+    expect.objectContaining({ body: JSON.stringify(comment) }),
+  );
 });
 
 it.each([
@@ -280,6 +277,7 @@ it.each([
 
     await syncPlane({
       action,
+      repository,
       issue: {
         ...opened.issue,
         state: issueState,
@@ -320,6 +318,7 @@ it("creates a Done item when an edit replaces a skipped open and close", async (
 
   await syncPlane({
     action: "edited",
+    repository,
     issue: { ...opened.issue, state: "closed" },
   });
 
@@ -356,7 +355,7 @@ it("moves a Done item back to Todo when an edit replaces a skipped reopen", asyn
     .mockResolvedValueOnce(new Response(null, { status: 204 }));
   vi.stubGlobal("fetch", fetch);
 
-  await syncPlane({ action: "edited", issue: opened.issue });
+  await syncPlane({ action: "edited", repository, issue: opened.issue });
 
   expect(fetch).toHaveBeenLastCalledWith(
     itemUrl,
