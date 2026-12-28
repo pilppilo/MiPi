@@ -41,9 +41,11 @@ const LIMITS = {
 /** First 12 characters of a SHA-256 over the folder's file names and contents: the same on Windows and Linux. */
 export function imageHash(folder: string): string {
   const files = readdirSync(folder, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
+    .filter((entry) => !entry.isDirectory())
     .map((entry) => {
       const path = join(entry.parentPath, entry.name);
+      // A link's target could change without the hash noticing.
+      if (!entry.isFile()) throw new Error(`${path} is not a regular file`);
       return { path, name: relative(folder, path).split(sep).join("/") };
     })
     // By code unit, not by locale, which differs between machines.
@@ -51,9 +53,9 @@ export function imageHash(folder: string): string {
   if (files.length === 0) throw new Error(`${folder} holds no files`);
   const hash = createHash("sha256");
   for (const { path, name } of files) {
-    // The image's files are all text; a checkout with CRLF line endings is still the same image.
-    const text = readFileSync(path, "utf8").replaceAll("\r\n", "\n");
-    hash.update(`${name}\0${Buffer.byteLength(text)}\0${text}`);
+    // A checkout with CRLF line endings is still the same image. latin1 keeps every byte, a binary file's too.
+    const content = readFileSync(path, "latin1").replaceAll("\r\n", "\n");
+    hash.update(`${name}\0${content.length}\0`).update(content, "latin1");
   }
   return hash.digest("hex").slice(0, 12);
 }
@@ -219,6 +221,18 @@ async function listOwn(tools: Tools, repository: string, signal: AbortSignal) {
   return ownTags(tagsOf(json, repository));
 }
 
+/** Never says what it was given: a `JSON.parse` error quotes its input, which holds the password. */
+function registryPassword(json: string): string {
+  let password: unknown;
+  try {
+    ({ password } = JSON.parse(json) as { password?: unknown });
+  } catch {
+    // Reported below.
+  }
+  if (typeof password !== "string") throw new Error("Wrangler printed no registry password");
+  return password;
+}
+
 /** Reads digests as Wrangler's own delete does. `undefined`: the registry has no image under that tag. */
 async function digestReader(
   tools: Tools,
@@ -231,8 +245,7 @@ async function digestReader(
     ["registries", "credentials", REGISTRY, "--pull", "--json"],
     signal,
   );
-  const { password } = JSON.parse(json) as { password?: unknown };
-  if (typeof password !== "string") throw new Error("Cloudflare gave no registry password");
+  const password = registryPassword(json);
   const authorization = `Basic ${Buffer.from(`v1:${password}`).toString("base64")}`;
   return async (tag) => {
     const response = await tools.fetch(
@@ -284,7 +297,8 @@ export async function ensure(
     );
   }
   const { repository } = image;
-  const folder = dirname(resolve(dirname(path), image.dockerfile));
+  const dockerfile = resolve(dirname(path), image.dockerfile);
+  const folder = dirname(dockerfile);
   const hash = imageHash(folder);
   const use = ({ tag, digest }: StoredCopy) => {
     const reference = `${REGISTRY}/${account}/${repository}@${digest}`;
@@ -321,7 +335,10 @@ export async function ensure(
   const flags = ["--load", "--platform", "linux/amd64", "--provenance=false"];
   if (rebuild) flags.push("--no-cache", "--pull");
   await limited(tools, "build", (signal) =>
-    tools.run("docker", ["build", ...flags, "-t", local, folder], { signal, show: true }),
+    tools.run("docker", ["build", ...flags, "-t", local, "-f", dockerfile, folder], {
+      signal,
+      show: true,
+    }),
   );
   if (rebuild) {
     const smoke = join(root, "test/sandbox-image-smoke.mjs");

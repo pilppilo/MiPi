@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 
 const { values } = parseArgs({ options: { image: { type: "string" } } });
 const ready = values.image;
+if (ready === "") throw new Error("--image needs the name of a local image");
 const image = ready ?? "mipi-browser-test:" + randomUUID();
 const containers = [];
 const docker = (args, input) =>

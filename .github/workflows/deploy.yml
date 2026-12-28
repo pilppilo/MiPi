@@ -39,8 +39,9 @@ jobs:
   deploy:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
-    # Above the image's and the deploy's own limits together, so a slow Cloudflare fails the step that names it.
-    timeout-minutes: 35
+    # Above the image's, the deploy's and the cleanup's own limits together, so a slow Cloudflare fails the step that
+    # names it.
+    timeout-minutes: 40
     # Each lane's secrets live in its GitHub Environment (repository secrets are the fallback). Auto-deploys from main
     # and the Sunday run have no inputs, hence the default.
     environment: ${{ inputs.target || 'staging' }}
@@ -189,15 +190,6 @@ jobs:
         # lane key with "off". The computers' relay (MIPI-153) derives its signing key from MIPI_VAULT_KEY.
         run: node scripts/deploy.ts vault-check --url "$WORKER_URL"
 
-      - name: Back up the agent
-        run: node scripts/deploy.ts backup --url "$WORKER_URL" --out "$RUNNER_TEMP/backup.json"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: backup-${{ env.TARGET }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/backup.json
-          if-no-files-found: ignore
-          retention-days: 30
-
       - name: Build
         run: |
           if [ "$TARGET" = staging ]; then export CLOUDFLARE_ENV=staging; fi
@@ -213,6 +205,16 @@ jobs:
           else
             node scripts/sandbox-image.ts ensure
           fi
+
+      - name: Back up the agent
+        # Right before the deploy: a rebuilt image can take many minutes, and a failed one needs no backup.
+        run: node scripts/deploy.ts backup --url "$WORKER_URL" --out "$RUNNER_TEMP/backup.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: backup-${{ env.TARGET }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/backup.json
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Deploy with secrets
         env:

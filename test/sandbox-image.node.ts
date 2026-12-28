@@ -151,6 +151,13 @@ test("the hash follows names and contents, not line endings or the order files w
     assert.notEqual(make(files), base);
   }
   assert.throws(() => make([]), /no files/);
+  // Bytes that aren't valid UTF-8 still count, each one for itself.
+  const binary = (byte: number) => {
+    const dir = folder(t);
+    writeFileSync(join(dir, "logo.png"), Buffer.from([byte]));
+    return imageHash(dir);
+  };
+  assert.notEqual(binary(0xfe), binary(0xff));
 });
 
 test("tags carry the UTC time, sort newest first, and nobody else's are read", () => {
@@ -237,6 +244,8 @@ test("changed files are built and pushed once", async (t) => {
   await ensure(tools, { root, account: ACCOUNT, rebuild: false });
   assert.equal(ran("docker build").length, 1);
   assert.ok(!ran("docker build")[0]!.includes("--no-cache"));
+  // The Dockerfile the config names, whatever it is called.
+  assert.ok(ran("docker build")[0]!.includes(` -f ${join(root, "image/Dockerfile")} `));
   assert.deepEqual(ran("push"), [`push ${REPO}:h-${hash}-20261228090507`]);
   assert.equal(deployed(read()), reference(digest(99)));
 });
@@ -250,6 +259,19 @@ test("a tag whose image is gone is passed over", async (t) => {
   await ensure(tools, { root, account: ACCOUNT, rebuild: false });
   assert.equal(deployed(read()), reference(digest(1)));
   assert.deepEqual(ran("push"), []);
+});
+
+test("a password Wrangler prints in an unknown shape never reaches the error", async (t) => {
+  for (const printed of ["hunter2-secret", '{"token":"hunter2-secret"}', "null"]) {
+    const { root, hash } = checkout(t);
+    const { tools } = world({ [`h-${hash}-${time(1)}`]: digest(1) });
+    const run: Tools["run"] = (command, args, options) =>
+      args.includes("credentials") ? Promise.resolve(printed) : tools.run(command, args, options);
+    await assert.rejects(
+      ensure({ ...tools, run }, { root, account: ACCOUNT, rebuild: false }),
+      /^Error: Browser image lookup: Wrangler printed no registry password$/,
+    );
+  }
 });
 
 test("a rebuild ignores the stored copy, and tests the image it is about to push", async (t) => {
