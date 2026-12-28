@@ -15,7 +15,8 @@
  * What the five tools don't use answers `not_supported`, so a Pi upgrade that starts using more fails closed.
  *
  * pi-ledger L25: protocol 1's `lstat`, `open`, `pread`, `fstat`, `scanLines`, `write`, `close` and `exec` with `window`
- * (pi-env 1.11.0, `packages/env/docs/protocol.md`).
+ * (pi-env 1.12.0, `packages/env/docs/protocol.md`), and the `exitCode` and `exitedAfterMs` of a command's `timeout`. Not
+ * its staged writes (`stagedWrite`): a write here is one frame, so a lost connection already leaves nothing half sent.
  */
 import type { Context } from "../../../agent/pi/context.ts";
 import {
@@ -439,8 +440,14 @@ export class PiEnvExecutionEnv implements ExecutionEnv {
       if (reason === undefined) throw error;
       const code = error instanceof PiEnvError ? error.code : "unknown";
       switch (code) {
+        case "timeout": {
+          const failure = new ExecutionError(code, reason, error as Error);
+          // Pi's tool then says that the command itself had ended, and with which code.
+          const exited = error instanceof PiEnvError ? error.exited : undefined;
+          if (exited !== undefined) failure.exited = { ...exited };
+          return { ok: false, error: failure };
+        }
         case "aborted":
-        case "timeout":
         case "shell_unavailable":
         case "spawn_error":
           return { ok: false, error: new ExecutionError(code, reason, error as Error) };
@@ -556,7 +563,7 @@ function lineScan(json: FrameJson): LineScan {
 }
 
 /**
- * One decoder per stream, so a character split between two chunks survives. `pi-env` 1.11.0 sends whole characters, but
+ * One decoder per stream, so a character split between two chunks survives. `pi-env` 1.12.0 sends whole characters, but
  * its protocol only says the text is UTF-8.
  */
 const outputDecoders = () => ({

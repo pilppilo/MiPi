@@ -7,7 +7,7 @@
  * ends a session (killing what it started) after 30 seconds of silence, so a session lives only as long as the calls
  * that use it and MiPi pings while it is open.
  *
- * pi-ledger L25: the env channel's head and sync (`packages/env/docs/agent.md`, "Env channels", pi-env 1.11.0).
+ * pi-ledger L25: the env channel's head and sync (`packages/env/docs/agent.md`, "Env channels", pi-env 1.12.0).
  */
 import {
   concat,
@@ -30,14 +30,35 @@ export interface ChannelPort {
   close(code: number, reason: string): void;
 }
 
+/** A command's own process that ended before the command did: only what it left running still wrote to its output. */
+export interface Exited {
+  readonly exitCode: number;
+  readonly afterMs: number;
+}
+
 /** A request the daemon refused: `code` is the contract (`ENOENT`, `timeout`, `spawn_error`, …). */
 export class PiEnvError extends Error {
   readonly code: string;
+  /** From pi-env 1.12.0, on a command that was cut off after its own process had ended. */
+  readonly exited: Exited | undefined;
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, exited?: Exited) {
     super(message);
     this.code = code;
+    this.exited = exited;
   }
+}
+
+/** The highest exit code pi-env sends: Windows' are unsigned 32-bit values, and Unix' are smaller. */
+const MAX_EXIT_CODE = 0xffff_ffff;
+
+/** An error's `exitCode` and `exitedAfterMs`, only as a whole and valid pair: a PC on pi-env 1.11.0 sends neither. */
+function exitedOf({ exitCode, exitedAfterMs }: FrameJson): Exited | undefined {
+  if (!Number.isSafeInteger(exitCode) || !Number.isSafeInteger(exitedAfterMs)) return undefined;
+  const [code, afterMs] = [exitCode as number, exitedAfterMs as number];
+  return code >= 0 && code <= MAX_EXIT_CODE && afterMs >= 0
+    ? { exitCode: code, afterMs }
+    : undefined;
 }
 
 /** The session ended before the request did: the channel closed, the machine went away, or MiPi stopped it. */
@@ -142,7 +163,7 @@ export class PiEnvSession {
         case FRAME.error: {
           const code = typeof frame.json.code === "string" ? frame.json.code : "unknown";
           const text = typeof frame.json.message === "string" ? frame.json.message : code;
-          this.#settle(frame.id)?.reject(new PiEnvError(code, text));
+          this.#settle(frame.id)?.reject(new PiEnvError(code, text, exitedOf(frame.json)));
           break;
         }
         case FRAME.event:

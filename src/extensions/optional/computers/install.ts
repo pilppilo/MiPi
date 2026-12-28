@@ -1,7 +1,7 @@
 /** pi-ledger L25: official npm archive and its published SHA-512 integrity, pinned together. */
-export const PI_ENV_VERSION = "1.11.0";
+export const PI_ENV_VERSION = "1.12.0";
 const PI_ENV_INTEGRITY =
-  "ti0A3TBF1Ihuay76Lz1RXu9r0Cx/D+hXUlM39VQg7Jq/TXbjQo7mf/PrVIcsKtqTGBBcGhMg0I2q3L+rUpofRw==";
+  "g1i+gRxSFqPMsupkKV0UPrKIAI86Ot1TB5340Kc6RBfwCtZmFOcfybwbnsd+i8c3paByTs/ySMSdc3LxO7IT6w==";
 const archiveUrl = `https://registry.npmjs.org/@earendil-works/pi-env/-/pi-env-${PI_ENV_VERSION}.tgz`;
 const sha512 = Array.from(atob(PI_ENV_INTEGRITY), (byte) =>
   byte.charCodeAt(0).toString(16).padStart(2, "0"),
@@ -52,7 +52,7 @@ fi
 }
 
 /**
- * pi-ledger L25: on Windows pi-env 1.11.0 ends the old agent's task but never waits for it to exit, so replacing its
+ * pi-ledger L25: on Windows pi-env 1.12.0 ends the old agent's task but never waits for it to exit, so replacing its
  * running `pi-env.exe` fails (os error 5), and then it leaves the task stopped. So the script stops the installed agent
  * and waits first, and starts its task again if anything after that fails or is cancelled. It uses the ScheduledTasks
  * cmdlets because Windows PowerShell 5.1 turns `schtasks`' stderr into an error under `Stop`.
