@@ -1,3 +1,4 @@
+import type { Meta } from "@storybook/react-vite";
 import { useState } from "react";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/manrope";
@@ -14,8 +15,8 @@ export default {
   title: "MiPi",
   parameters: { layout: "fullscreen" },
   decorators: [
-    (Story: () => React.ReactNode, context: { id: string }) =>
-      context.id === "mipi--welcome-and-sign-in-concept" ? (
+    (Story, context) =>
+      context.parameters.welcome ? (
         <Story />
       ) : (
         <main
@@ -32,7 +33,7 @@ export default {
         </main>
       ),
   ],
-};
+} satisfies Meta;
 
 const routes = [
   {
@@ -76,7 +77,12 @@ export function WelcomeAndSignInConcept() {
         </p>
         {route === undefined ? (
           routes.map(({ title, description, path }, i) => (
-            <button key={title} className={path ? "place" : "quiet"} onClick={() => choose(i)}>
+            <button
+              type="button"
+              key={title}
+              className={path ? "place" : "quiet"}
+              onClick={() => choose(i)}
+            >
               {path && (
                 <svg
                   width="24"
@@ -102,11 +108,12 @@ export function WelcomeAndSignInConcept() {
         ) : (
           <>
             {!done && (
-              <button className="next" onClick={() => finish(true)}>
+              <button type="button" className="next" onClick={() => finish(true)}>
                 {choice === 2 ? "Try passkey sign-in" : "Preview setup"}
               </button>
             )}
             <button
+              type="button"
               className="quiet"
               onClick={() => {
                 choose(undefined);
@@ -122,6 +129,8 @@ export function WelcomeAndSignInConcept() {
     </main>
   );
 }
+WelcomeAndSignInConcept.parameters = { welcome: true };
+
 export function SenderAttribution() {
   const [visible, show] = useState(true);
   return (
@@ -129,18 +138,19 @@ export function SenderAttribution() {
       <Group label="Transcript display">
         <SwitchRow title="Show sender and time" checked={visible} onChange={show} />
       </Group>
-      {["Alex", "bot:Garden"].map((speaker, id) => (
+      {["Alex", "bot:Garden"].map((speaker, index) => (
         <TranscriptMessage
           key={speaker}
           showStamp={visible}
           entry={{
-            id,
+            id: index + 1,
             conversationId: 9,
             kind: "message",
             role: "user",
             canFork: false,
-            text: id === 0 ? "When should I water the basil?" : "The next watering is on Sunday.",
-            stamp: { speaker, time: id === 0 ? "09:41" : "09:42" },
+            text:
+              index === 0 ? "When should I water the basil?" : "The next watering is on Sunday.",
+            stamp: { speaker, time: index === 0 ? "09:41" : "09:42" },
           }}
         />
       ))}

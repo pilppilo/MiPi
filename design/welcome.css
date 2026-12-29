@@ -14,18 +14,18 @@
   width: min(100%, 430px);
   padding-bottom: 28px;
 }
-.hello {
+.welcome .hello {
   position: relative;
   width: fit-content;
   margin: auto;
 }
-.hello .mipi-mark {
+.welcome .hello .mipi-mark {
   width: clamp(90px, 15vh, 132px);
   height: auto;
   filter: drop-shadow(0 12px 12px #15734a22);
 }
-.hello::before,
-.hello::after {
+.welcome .hello::before,
+.welcome .hello::after {
   content: "✦";
   position: absolute;
   color: #208467;
@@ -33,7 +33,7 @@
   left: -28px;
   top: 22%;
 }
-.hello::after {
+.welcome .hello::after {
   left: auto;
   right: -20px;
   top: -6%;
@@ -75,15 +75,15 @@
   margin: 12px 0;
   box-shadow: 0 3px 8px #15382706;
 }
-.place svg {
+.welcome .place svg {
   flex: none;
   color: #167158;
 }
-.place span:last-child {
+.welcome .place span:last-child {
   margin-left: auto;
   font-size: 20px;
 }
-.place small {
+.welcome .place small {
   display: block;
   margin-top: 5px;
   color: #526862;
