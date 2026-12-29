@@ -509,22 +509,44 @@ try {
   }
 
   /**
-   * A shell that exits at once and leaves a child writing: the command runs into its time limit, and pi-env says how and
-   * when the shell ended (MIPI-251). The child has to keep writing, since pi-env answers after 100 ms of silence, and it
-   * ends by itself after about 30 seconds should nothing stop it.
+   * A shell that exits and leaves a child writing: the command runs into its time limit, and pi-env says how and when the
+   * shell ended (MIPI-251). Once the shell has exited, pi-env answers after 100 ms of silence, so (MIPI-252):
+   *   - the child starts no process between ticks: starting a `sleep` for each can take longer than that on Windows;
+   *   - the shell exits only once the child has written, since starting the child can take longer too.
+   * The child ends by itself after 30 seconds should nothing stop it.
    */
   async function checkExitedBeforeTimeout(pcEnv) {
-    const seconds = 3;
+    // Leaves a slow runner time to start Node before the limit.
+    const seconds = 5;
+    writeFileSync(
+      join(rootDir, "ticker.cjs"),
+      `const tick = (written) => process.stdout.write("tick\\n", written);
+setInterval(tick, 20);
+setTimeout(() => process.exit(), 30_000);
+tick(() => require("node:fs").writeFileSync("ticking", ""));
+`,
+    );
+    let output = "";
     const result = await withTimeout(
       pcEnv.exec(
-        "(i=0; while [ $i -lt 1500 ]; do echo tick; sleep 0.02; i=$((i+1)); done) & exit 3",
-        { timeout: seconds },
+        '"$SMOKE_NODE" ticker.cjs & while [ ! -f ticking ]; do kill -0 $! || exit 99; sleep 0.05; done; exit 3',
+        {
+          timeout: seconds,
+          env: { SMOKE_NODE: process.execPath },
+          onOutput: (text) => {
+            output += text;
+          },
+        },
         BACKGROUND_CONTEXT,
       ),
       30_000,
       "the timed out exec result",
     );
-    assert.equal(result.ok, false, `expected a timeout, got ${JSON.stringify(result)}`);
+    assert.equal(
+      result.ok,
+      false,
+      `expected a timeout, got ${JSON.stringify(result)} after ${JSON.stringify(output)}`,
+    );
     assert.equal(result.error.code, "timeout");
     const { exited } = result.error;
     assert.ok(exited !== undefined, "the timeout doesn't say that the shell had exited");
