@@ -14,6 +14,7 @@ import { admitChecked } from "../../../agent/admission.ts";
 import { isArchived } from "../../../agent/archive.ts";
 import { type PrivateOriginSource, recordOrigin } from "../../../agent/egress-lock.ts";
 import { expectProactive, heldAsMeasured, measureToday } from "../../../agent/gates.ts";
+import { sentBy } from "../../../agent/message-sender.ts";
 import { BACKGROUND_CONTEXT } from "../../../agent/pi/context.ts";
 import type { ConversationId } from "../../../agent/pi/durable.ts";
 import type { ExtensionRouteContext } from "../../../agent/routes.ts";
@@ -129,6 +130,12 @@ async function admitWake(
       type: "input",
       requestId: message.requestId,
       content: stampInput("plug sign-in", message.text, zone, now),
+      // The owner reads MiPi's own words; what the model read stays in the entry, for the system entries.
+      entry: sentBy({
+        type: "plug sign-in",
+        style: "notice",
+        parts: [{ from: { name: "Plug sign-in" }, text: message.plain }],
+      }),
       // Behind whatever runs now, as every door's input; it joins that turn's follow-ups.
       whenBusy: "followUp",
       // Nobody can take it back: the web's Stop leaves it queued (MIPI-71).

@@ -6,6 +6,7 @@ import { isOwnerEntry, seenEntry } from "../src/client/session/seen.ts";
 import type { SendingMessage } from "../src/client/session/sending.ts";
 import type { ConversationSnapshot, TranscriptEntry } from "../src/client/session/session-state.ts";
 import { Transcript } from "../src/client/Transcript.tsx";
+import { messageOrigin } from "../src/lib/message-origin.ts";
 import type { PiSession } from "../src/client/usePiSession.ts";
 import { type AssistantMessage, PAUSE_CALL, type QueuedInput } from "../src/protocol.ts";
 import { cleanup, click, mount } from "./helpers/dom.tsx";
@@ -35,9 +36,14 @@ const entry = (
   text: string,
   more: Partial<TranscriptEntry> = {},
 ): TranscriptEntry => ({ id, conversationId: 1, kind: "x", role, text, canFork: false, ...more });
-const from = (speaker: string) => ({
-  stamp: { speaker, time: "Wed, Dec 23, 2026, 12:00 CST" },
-});
+/** As `transcriptEntry` reads a message with this stamp. */
+const from = (speaker: string) => {
+  const origin = messageOrigin({ speaker, text: "hi" });
+  return {
+    stamp: { speaker, time: "Wed, Dec 23, 2026, 12:00 CST" },
+    ...(origin === undefined ? {} : { origin }),
+  };
+};
 const waiting = (submissionId: number, text: string, more: Partial<QueuedInput> = {}) =>
   ({ submissionId, mode: "steer", text, withdrawable: true, ...more }) satisfies QueuedInput;
 const picture = { mimeType: "image/png", data: "AA==" };

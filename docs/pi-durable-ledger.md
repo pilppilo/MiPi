@@ -71,7 +71,7 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **Kind:** watch
 - **Since:** 0.1.0-beta.2
 - **Upstream:** Pi Durable 1.6.0 links an input one way: its submission record names the entry it was placed as (`submission.entry`), but a `pi.user` entry carries no submission id or request id, and there is no submission scan. So nothing can ask "which input, from which door, wrote this entry?"
-- **MiPi:** nothing yet. The memory pass still leaves reminders' deliveries out of what it reads by recognising their text (`passLines`, `parseScheduledInstruction`), where it would rather use their origin (automated, `src/agent/origin.ts`). When upstream exposes the link (a request id on the entry, or a submission scan by conversation), `passLines` uses origin and keeps the text check only for entries whose origin is unknown (COD-211). The untrusted mark (MIPI-119) keeps a tainted bot reply by its request id until it is placed, then reads the entry from its submission (`submissionByRequest`, public API); the link from the entry would let it skip that step.
+- **MiPi:** a message that isn't the owner's carries its sender in its entry's data since MIPI-253 (L29), for the chat and search to show. That is what the sender said of itself at admission, not a link to the input, so nothing decides by it. The memory pass still leaves reminders' deliveries out of what it reads by recognising their text (`passLines`, `parseScheduledInstruction`), where it would rather use their origin (automated, `src/agent/origin.ts`). When upstream exposes the link (a request id on the entry, or a submission scan by conversation), `passLines` uses origin and keeps the text check only for entries whose origin is unknown (COD-211). The untrusted mark (MIPI-119) keeps a tainted bot reply by its request id until it is placed, then reads the entry from its submission (`submissionByRequest`, public API); the link from the entry would let it skip that step.
 
 ### L9 · Record provider limits before a failed input settles
 
@@ -249,6 +249,14 @@ Every place MiPi departs from, works around, or depends on the inside of Pi Dura
 - **MiPi:** after the owner's ordinary Stop, the `app.queue-resumed` write (L19) carries an edit that replaces the aborted entry's messages with its text alone, as an answer that ended with `stop` (`#keepHalfAnswer` in `src/agent/run-control.ts`, MIPI-196). Thinking, tool calls and text signatures are left out, since a provider can refuse them back incomplete, and the usage is zero, since Pi Durable sizes the context by the newest answer's usage. The entry itself is unchanged, so the chat shows it as before. It relies on an edit's messages taking the place of the entry's own before aborted ones are left out, on edits outside the active context doing nothing, and on the entry coming before the Stop's note. Work another bot handed over gets no text back, by choice: it was cancelled for good.
 - **Known gap:** a message that starts a run between the abort and the next commit has the note in its first request, but the text only from its next step.
 - **Remove when:** Pi Durable can keep an aborted answer's text in the context.
+
+### L29 · MiPi's own data on a user entry
+
+- **Kind:** choice
+- **Since:** 0.2.0-alpha.1
+- **Upstream:** Pi Durable 1.12.0 places an input as the entry its `entry` names: a kind and data "the transcript shows, such as its author". It reserves `pi.` kinds for itself, by convention only, and has no field for an input's author.
+- **MiPi:** a message from a bot, the relay or a plug's sign-in is admitted with `kind: "pi.user"` and its sender under `mipi` in the data (`sentBy` in `src/agent/message-sender.ts`, MIPI-253). A kind of MiPi's own would drop it from everything that reads user messages, search included. `src/lib/message-origin.ts` reads it back as stored data and falls back to the message's stamp. The model never gets it, and it is for display only. `test/contract.test.ts` checks a placed and a queued input.
+- **Revisit when:** Pi Durable has its own field for an input's author, or starts to use or refuse data on `pi.user`.
 
 ## Closed
 

@@ -1,4 +1,5 @@
 import { type ChangeEntryData, changesAlone, readChangeEntry } from "../../lib/change-line.ts";
+import { type MessageOrigin, messageOrigin, originText } from "../../lib/message-origin.ts";
 import {
   CompactionEntry,
   mainConversationId,
@@ -64,7 +65,12 @@ export interface TranscriptEntry {
     | "compaction"
     | "reset"
     | "event";
+  /** What the owner reads. */
   readonly text: string;
+  /** A user message as stored, without its stamp, where the owner reads something else: for the system entries. */
+  readonly rawText?: string;
+  /** Who sent a user message, when it isn't the owner (MIPI-253). */
+  readonly origin?: MessageOrigin;
   readonly timestamp?: number;
   readonly canFork: boolean;
   readonly diagnostics?: readonly ToolDiagnostic[];
@@ -558,10 +564,19 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
         ? entry.kind
         : JSON.stringify(entry.data));
   // A user message starts with its stamp (`[speaker · time]`): the owner reads the message, not the stamp.
-  const stamped = first?.role === "user" ? parseStamp(rawText) : { text: rawText };
-  const scheduled = first?.role === "user" ? parseScheduledInstruction(stamped.text) : undefined;
+  const stamped: ReturnType<typeof parseStamp> =
+    first?.role === "user" ? parseStamp(rawText) : { text: rawText };
+  // The sender first, as for a queued input (`queuedInputs`): another sender's message is never a reminder.
+  const origin =
+    first?.role === "user"
+      ? messageOrigin({ data: entry.data, speaker: stamped.stamp?.speaker, text: stamped.text })
+      : undefined;
+  const scheduled =
+    first?.role === "user" && origin === undefined
+      ? parseScheduledInstruction(stamped.text)
+      : undefined;
   const role = scheduled === undefined ? messageRole(first) : "scheduled";
-  const text = scheduled ?? stamped.text;
+  const text = scheduled ?? (origin === undefined ? stamped.text : originText(origin));
   const toolCalls =
     first?.role === "assistant"
       ? first.content.flatMap((part) =>
@@ -582,6 +597,8 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
     ...base,
     role,
     text,
+    ...(origin === undefined ? {} : { origin }),
+    ...(origin === undefined || text === stamped.text ? {} : { rawText: stamped.text }),
     canFork: role === "user" || role === "assistant",
     ...(toolCalls.length === 0 ? {} : { toolCalls }),
     ...(ended === undefined ? {} : { ended }),

@@ -5,6 +5,7 @@
  * Results come in sections, each from a provider. Bots & chats is the first; message search (MIPI-132) is another,
  * behind its capability: a row that runs the search, then the messages it found.
  */
+import type { MessageSender } from "../../lib/message-origin.ts";
 import type { ConversationSummary, HistorySearchAnswer } from "../../protocol.ts";
 
 /** A row that opens a conversation. */
@@ -34,7 +35,7 @@ export type MessageItem = {
   readonly entryId: number;
   /** The conversation's name. */
   readonly label: string;
-  /** Who wrote it: "You", or the conversation's name. */
+  /** Who wrote it: "You", the conversation's name, or whoever else sent it there (MIPI-253). */
   readonly author: string;
   readonly archived: boolean;
   readonly snippet: string;
@@ -183,6 +184,12 @@ export function messageProvider(
   label: (summary: ConversationSummary) => string,
 ): SwitcherProvider {
   const byId = new Map(conversations.map((summary) => [summary.id, summary]));
+  /** Its name now, else the one saved with the message. */
+  const senderName = (sender: MessageSender | undefined): string => {
+    if (sender === undefined) return "You";
+    const summary = byId.get(sender.conversationId ?? -1);
+    return summary === undefined ? sender.name : label(summary);
+  };
   return ({ text, includeArchived }) => {
     const query = text.trim();
     if (query.length === 0) return undefined;
@@ -218,7 +225,7 @@ export function messageProvider(
               conversationId: match.conversationId,
               entryId: match.entryId,
               label: name,
-              author: match.role === "user" ? "You" : name,
+              author: match.role === "assistant" ? name : senderName(match.sender),
               archived: summary.archivedAt !== undefined,
               snippet: match.snippet,
               matchStart: match.matchStart,

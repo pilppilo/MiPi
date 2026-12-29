@@ -20,6 +20,7 @@ import { boundConversation, ChannelBindings } from "../../agent/conversations.ts
 import { isArchived } from "../../agent/archive.ts";
 import { isPaused } from "../../agent/gates.ts";
 import { settledLimit } from "../../agent/limits.ts";
+import { sentBy } from "../../agent/message-sender.ts";
 import type { Providers } from "../../agent/providers.ts";
 import { type DiagInput, type DiagSink, NOOP_DIAG } from "../../agent/diag.ts";
 import { answerText } from "../../agent/proactive.ts";
@@ -329,6 +330,7 @@ export class RelayRuntime {
       const submissionId = await admitChecked(conversation, tx, {
         type: "input",
         content: stampInput(RELAY_SPEAKER, relayContent(text), this.#options.timeZone, now),
+        entry: sentBy({ type: "relay", parts: [{ from: { name: RELAY_SPEAKER }, text }] }),
         requestId,
         // Busy: queue behind the running turn, which `followUpMode: "all"` answers together with the rest.
         whenBusy: "followUp",

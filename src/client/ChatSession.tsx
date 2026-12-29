@@ -552,8 +552,12 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   /** Chat's "Using the browser" line and a "needs you" card: straight to the Workbench's Browser, in one link. */
   const openBrowser = (): void => leaveSettings(() => showSpace("workbench", "browser"));
 
-  /** The strip's Open (MIPI-157 PR 4): that bot's chat, as its own entry in the history, so Back returns here. */
+  /**
+   * The strip's Open (MIPI-157 PR 4), and the name over a bot's message (MIPI-253): that bot's chat, as its own entry in
+   * the history, so Back returns here.
+   */
   const openWorker = (conversationId: number): void => {
+    if (conversationId === session.activeConversationId) return;
     window.history.pushState(null, "", conversationHref(conversationId, "chat", workbenchView));
     session.openConversation(conversationId);
     requestAnimationFrame(() => conversationHeadingRef.current?.focus({ preventScroll: true }));
@@ -972,7 +976,12 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
                 />
               </div>
             ) : (
-              <Transcript session={session} showSystem={showSystem} readOnly={readOnly} />
+              <Transcript
+                session={session}
+                showSystem={showSystem}
+                readOnly={readOnly}
+                onOpenConversation={openWorker}
+              />
             )}
 
             {space === "chat" && usingBrowser !== undefined ? (
