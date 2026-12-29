@@ -1,7 +1,14 @@
 import { admitChecked } from "./admission.ts";
 import { defang } from "../lib/fence.ts";
 import { isArchived } from "./archive.ts";
-import { BOT_HOP_LIMIT, BOT_REPLY_KIND, BotHops } from "./bot-hops.ts";
+import {
+  BOT_HOP_LIMIT,
+  BOT_REPLY_KIND,
+  BotHops,
+  BotWorkStarters,
+  type StartedBy,
+  starterOf,
+} from "./bot-hops.ts";
 import type { Delivery, DeliveryAdapter, DeliveryDestination } from "./delivery.ts";
 import { botWorkHold, botWorkOff, heldUntil, measureToday, tellHeld } from "./gates.ts";
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
@@ -15,8 +22,6 @@ import {
 } from "./pi/durable.ts";
 import { sentBy } from "./message-sender.ts";
 import { expectProactive, Proactive } from "./proactive.ts";
-import type { RunInput } from "./origin.ts";
-import { BOT_ORIGIN } from "./bot-hops.ts";
 import { AgentSettings } from "./settings.ts";
 import { stampInput } from "./stamp.ts";
 import { carriedEntries, mergeOriginEntries, type PrivateOriginEntry } from "./egress-lock.ts";
@@ -41,6 +46,8 @@ type BotReply = {
   text: string;
   hop: number;
   ownerReply?: DeliveryDestination;
+  /** Who started the work it answers (MIPI-246). Optional: an older build's answer counts as external. */
+  startedBy?: StartedBy;
   /** The answering bot's chat could still see untrusted content (MIPI-119). Optional: older builds wrote none. */
   tainted?: true;
   /** The hosts the answering bot's chat holds private data from (MIPI-119). */
@@ -135,17 +142,18 @@ export class AssignmentChanged extends Error {
   }
 }
 
-/** Inherit the original owner route when a follow-up delegates again. */
-export async function inheritedBotReply(tx: Tx, inputs: readonly RunInput[]) {
-  const ids = new Set(
-    inputs
-      .filter(({ origin }) => origin.source === BOT_ORIGIN.source)
-      .map(({ submissionId }) => submissionId),
-  );
-  if (ids.size === 0) return undefined;
-  return (await tx.doc(Proactive)).pending.find(
-    ({ submissionId, ownerReply }) => ids.has(submissionId) && ownerReply !== undefined,
+/**
+ * Where the owner reads what bot work leads to (`BOT_ORIGIN`'s `replyTo`, MIPI-246): the chat they asked from, kept with
+ * the work through every bot it goes to. Undefined for work started on the web, which stays in the chat it runs in.
+ */
+export async function botWorkReplyTo(
+  tx: Tx,
+  { submissionId }: { readonly submissionId: number },
+): Promise<DeliveryDestination | undefined> {
+  const ownerReply = (await tx.doc(Proactive)).pending.find(
+    (input) => input.submissionId === submissionId,
   )?.ownerReply;
+  return ownerReply === undefined ? undefined : { ...ownerReply };
 }
 
 export const botReplyDelivery: DeliveryAdapter = {
@@ -169,6 +177,7 @@ export const botReplyDelivery: DeliveryAdapter = {
         text: message.text,
         hop: Math.max(hop, message.botHop ?? 0),
         ...(message.ownerReply === undefined ? {} : { ownerReply: { ...message.ownerReply } }),
+        ...(message.startedBy === undefined ? {} : { startedBy: message.startedBy }),
         ...(message.tainted === true ? { tainted: true as const } : {}),
         ...(message.privateOrigins === undefined || message.privateOrigins.length === 0
           ? {}
@@ -210,6 +219,8 @@ export type BotWorkInput = {
   /** For a reply delivery: the worker and the assignments the reply answers. */
   readonly answerFrom?: { readonly worker: number; readonly assignments: readonly string[] };
   readonly ownerReply?: DeliveryDestination | undefined;
+  /** Who started it (MIPI-246), from the sending run's own inputs. Absent: it counts as external. */
+  readonly startedBy?: StartedBy | undefined;
   /**
    * What the text may carry (MIPI-119): the hosts the sender holds private data from, which the target then holds
    * too, and whether the sender's chat could still see untrusted content, which the target then counts as its own.
@@ -292,6 +303,9 @@ export async function admitBotInput(
     onAbort: "keep",
   });
   (await tx.doc(BotHops))[submissionId] = hop;
+  if (input.startedBy !== undefined) {
+    (await tx.doc(BotWorkStarters))[submissionId] = input.startedBy;
+  }
   await expectProactive(
     tx,
     {
@@ -357,6 +371,7 @@ export async function deliverBotReplies(
             text: reply.text,
             destination: reply.ownerReply ?? delivery.transcriptOf(conversation.id),
             ownerReply: reply.ownerReply,
+            startedBy: starterOf(reply.startedBy),
             hop: Math.min(reply.hop, BOT_HOP_LIMIT),
             assignmentId: null,
             ...(typeof stored.from === "number"

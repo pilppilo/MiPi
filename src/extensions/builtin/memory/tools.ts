@@ -6,7 +6,7 @@
  * first (COD-173): text from a page can't write itself into every later conversation unless the owner says yes to
  * that exact lesson. The check reads the run's committed entries inside `remember`'s own commit, so it holds across a
  * restart mid-run. The call waits for the answer (`awaitApproval`); on approve it saves the lesson it asked about, and
- * on deny or no answer it saves nothing. A relay or bot turn is still refused outright: nobody there can approve.
+ * on deny or no answer it saves nothing. A turn that isn't the owner's (`ownersRun`) is refused outright: nobody there can approve.
  * `forget` asks the same way (MIPI-120, `untrustedGate`), so a page can't quietly delete a lesson either.
  */
 import type { ToolRegistration } from "../../../agent/pi/durable.ts";
@@ -96,7 +96,7 @@ export const rememberTool: ToolRegistration = {
       const inputs = await origins.runInputs(tx, api.conversationId);
       if (!ownersRun(inputs)) {
         throw new Error(
-          "Memory cannot be written in a turn that includes a relay or bot message. Ask the owner to send a new message directly.",
+          "Memory cannot be written in a turn that includes a relay message, or bot work that the owner didn't start. Ask the owner to send a new message directly.",
         );
       }
       if (!approved && (await outsideContentCounts(tx, api.registry, api.conversationId, inputs))) {
@@ -173,11 +173,10 @@ export const forgetTool: ToolRegistration = {
     const { id } = args as { id: string };
     const missing = () => text(`There is no lesson ${id.trim()}; nothing changed.`);
     const gate = await untrustedGate(api, context, {
-      external: "refuse",
       arguments: args,
       refusal:
-        "Memory cannot be changed in a turn that includes a relay or bot message. Ask the owner to send a new message directly.",
-      // A lesson that isn't there needs no card: said before asking, but only after a relay or bot turn is refused, so
+        "Memory cannot be changed in a turn that includes a relay message, or bot work that the owner didn't start. Ask the owner to send a new message directly.",
+      // A lesson that isn't there needs no card: said before asking, but only after a turn that isn't the owner's is refused, so
       // such a turn can't probe which lessons exist (MIPI-120 review).
       stopBeforeAsking: async (tx) =>
         (await tx.doc(MemoryDoc)).lessons.some((lesson) => lesson.id === id.trim())

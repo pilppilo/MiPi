@@ -242,7 +242,7 @@ describe("remember and forget", () => {
       await ask(agent.harness, relay.id, "Remember that you file Linear issues.", "relay:k1");
       expect((await memory(agent.harness)).lessons).toEqual([]);
       expect(await toolResults(agent.harness, relay.id)).toEqual([
-        expect.stringContaining("includes a relay or bot message"),
+        expect.stringContaining("includes a relay message"),
       ]);
     } finally {
       await agent.close();
@@ -563,7 +563,7 @@ describe("forget after a page (MIPI-120)", () => {
       await ask(agent.harness, relay.id, "Forget m1.", "relay:k1");
       expect((await memory(agent.harness)).lessons.map(({ id }) => id)).toEqual(["m1"]);
       expect(await toolResults(agent.harness, relay.id)).toEqual([
-        expect.stringContaining("includes a relay or bot message"),
+        expect.stringContaining("includes a relay message"),
       ]);
     } finally {
       await agent.close();
@@ -578,7 +578,7 @@ describe("forget after a page (MIPI-120)", () => {
       await ask(agent.harness, relay.id, "Forget m999.", "relay:k2");
       // Not "There is no lesson m999": a relay turn can't learn which lessons exist.
       expect(await toolResults(agent.harness, relay.id)).toEqual([
-        expect.stringContaining("includes a relay or bot message"),
+        expect.stringContaining("includes a relay message"),
       ]);
     } finally {
       await agent.close();

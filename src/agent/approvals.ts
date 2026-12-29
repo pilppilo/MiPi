@@ -742,7 +742,7 @@ export interface ApprovalWatchOptions {
   readonly diag: DiagSink;
   /** Whether a web socket is open. Background calls notify the owner even when one is open. */
   readonly watched: () => boolean;
-  readonly origins?: Pick<Origins, "runAutomatedOnly" | "replyTo">;
+  readonly origins?: Pick<Origins, "runUnattended" | "replyTo">;
   readonly now: () => number;
   readonly report: (error: unknown) => void;
   /** The pending approvals as the owner is shown them, each time that list changes. */
@@ -1072,7 +1072,7 @@ export class ApprovalWatch {
               preferred ??
               (tell ||
                 approval.background ||
-                (await origins?.runAutomatedOnly(tx, approval.conversationId)) === true)
+                (await origins?.runUnattended(tx, approval.conversationId)) === true)
             );
           },
         );
