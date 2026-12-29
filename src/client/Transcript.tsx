@@ -3,13 +3,21 @@ import {
   type PointerEvent,
   type ReactNode,
   type WheelEvent,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { useBotColors } from "./chat-colors.ts";
+import { botColorProps, useBotColors } from "./chat-colors.ts";
+import {
+  IncomingMessages,
+  type Senders,
+  SendersContext,
+  SentMessage,
+  shownSender,
+} from "./IncomingMessage.tsx";
 import { useModalLayer } from "./modal-layer.ts";
 import { useMedia } from "./useMedia.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -52,6 +60,7 @@ import {
   withService,
 } from "../lib/failed-call.ts";
 import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
+import { type MessageOrigin, type MessageSender, sentTo } from "../lib/message-origin.ts";
 import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
 import { seenEntry } from "./session/seen.ts";
 import { type PendingRow, pendingRows } from "./session/sending.ts";
@@ -70,7 +79,15 @@ interface TranscriptProps {
   readonly session: PiSession;
   readonly showSystem: boolean;
   readonly readOnly: boolean;
+  /** Opens the chat of a bot whose message is here, by the name above it. */
+  readonly onOpenConversation?: (conversationId: number) => void;
 }
+
+/**
+ * Whose message was lifted, which decides its side, its look and its color. `stored`: another sender's as it was stored,
+ * with the system entries.
+ */
+type HeldKind = "owner" | "reply" | "from" | "neutral" | "notice" | "stored";
 
 /** Close enough to the end to keep following it. */
 const atLatest = (transcript: HTMLElement): boolean =>
@@ -80,12 +97,13 @@ const atLatest = (transcript: HTMLElement): boolean =>
  * The open conversation, kept on its latest message until the owner scrolls up. Another space takes its place
  * (unmounts it), so coming back lands on the latest message like opening the conversation fresh.
  */
-export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
+export function Transcript({ session, showSystem, readOnly, onOpenConversation }: TranscriptProps) {
   const phone = useMedia(PHONE_LAYOUT);
   const [held, setHeld] = useState<{
     conversationId: number;
     text: string;
-    assistant: boolean;
+    kind: HeldKind;
+    hue: number | undefined;
     images: readonly string[] | undefined;
     /** Where the message stands on the screen: it lifts from there. */
     from: DOMRect;
@@ -135,6 +153,11 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
   const jumpScrollCleanupRef = useRef<(() => void) | undefined>(undefined);
   const markedRef = useRef<{ row: HTMLElement; timer: number } | undefined>(undefined);
   const { activeConversation, activeConversationId } = session;
+  const senders: Senders = {
+    conversations: session.conversations,
+    marks: session.marks,
+    onOpen: onOpenConversation,
+  };
   /** Below the reply: what no run has taken yet. */
   const waiting =
     activeConversation === undefined ? [] : pendingRows(activeConversation, session.sending);
@@ -176,17 +199,42 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
     );
     const row = message.closest("[data-pending-id]")?.getAttribute("data-pending-id");
     const pressed = waiting.find((each) => pendingId(each) === row);
+    // Another sender's: the one message pressed, of those that came as one. With the system entries, all as stored.
+    const place = message.getAttribute("data-part");
+    const part =
+      place === null
+        ? undefined
+        : (entry?.origin ?? pressed?.input?.origin)?.parts[Number.parseInt(place, 10)];
+    // Or one this chat's bot sent to another.
+    const sent = entry?.toolCalls?.find(
+      ({ callId }) => callId === message.getAttribute("data-call"),
+    );
     const images = entry?.images ?? (pressed === undefined ? undefined : ownPictures(pressed));
     const text =
+      sentText(sent) ??
+      part?.text ??
       entry?.caption ??
+      entry?.rawText ??
       entry?.text ??
       (pressed === undefined
         ? message.classList.contains("transcript-message--live")
           ? activeConversation?.live?.text
           : undefined
-        : pendingText(pressed));
+        : pendingText(pressed, showSystem));
     if (text === undefined || (text.length === 0 && !images?.length)) return;
-    const assistant = message.classList.contains("transcript-message--assistant");
+    const from = sent === undefined ? part?.from : chatSender(activeConversationId);
+    const hue = from === undefined ? undefined : shownSender(from, senders).hue;
+    const kind: HeldKind = message.classList.contains("transcript-message--assistant")
+      ? "reply"
+      : message.classList.contains("transcript-message--notice")
+        ? "notice"
+        : from === undefined
+          ? (entry?.origin ?? pressed?.input?.origin) === undefined
+            ? "owner"
+            : "stored"
+          : hue === undefined
+            ? "neutral"
+            : "from";
     const timer = setTimeout(() => {
       pending.current = undefined;
       if (message.isConnected) {
@@ -195,7 +243,8 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
         setHeld({
           conversationId: activeConversationId,
           text,
-          assistant,
+          kind,
+          hue,
           images,
           from: message.getBoundingClientRect(),
         });
@@ -422,145 +471,149 @@ export function Transcript({ session, showSystem, readOnly }: TranscriptProps) {
   };
 
   return (
-    <section
-      ref={transcriptRef}
-      className={[
-        "transcript",
-        // Older messages are on their way above a short page: what is there stands at the bottom, where it will stay.
-        activeConversation?.earlier === true ? "transcript--earlier" : "",
-        held === undefined ? "" : "transcript--lifted",
-      ]
-        .filter(Boolean)
-        .join(" ")}
-      aria-labelledby="transcript-heading"
-      role="log"
-      tabIndex={0}
-      onScroll={trackTranscriptPosition}
-      onWheel={onWheel}
-      onKeyDown={onKeyDown}
-      onTouchStart={interruptAutoScroll}
-      onPointerDown={(event) => {
-        interruptAutoScroll();
-        hold(event);
-      }}
-      onContextMenu={(event) => {
-        if (phone && messageTarget(event.target) !== null) event.preventDefault();
-      }}
-    >
-      {jumpMissing ? (
-        <p className="transcript-notice" role="status">
-          That message is no longer in this conversation.{" "}
-          <button className="text-button" type="button" onClick={session.clearJump}>
-            Dismiss
-          </button>
-        </p>
-      ) : null}
-      {activeConversation === undefined ? (
-        <p className="transcript-empty transcript-empty--loading">Loading conversation…</p>
-      ) : activeConversation.entries.length === 0 && live === null && waiting.length === 0 ? (
-        <>
-          {phone && here !== undefined && (here.kind === "main" || here.kind === "bot") ? (
-            <div className="transcript-start-mark">
-              <BotMark summary={here} activity={undefined} size="preview" />
-            </div>
-          ) : null}
-          <p className="transcript-empty transcript-empty--start">
-            {readOnly ? "Nothing was said here." : "What should we work on?"}
-          </p>
-        </>
-      ) : (
-        <>
-          {activeConversation.earlier ? (
-            <button
-              className="text-button transcript-load"
-              type="button"
-              onClick={() => session.loadEarlier(activeConversation.id)}
-            >
-              Load earlier messages
+    <SendersContext value={senders}>
+      <section
+        ref={transcriptRef}
+        className={[
+          "transcript",
+          // Older messages are on their way above a short page: what is there stands at the bottom, where it will stay.
+          activeConversation?.earlier === true ? "transcript--earlier" : "",
+          held === undefined ? "" : "transcript--lifted",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+        aria-labelledby="transcript-heading"
+        role="log"
+        tabIndex={0}
+        onScroll={trackTranscriptPosition}
+        onWheel={onWheel}
+        onKeyDown={onKeyDown}
+        onTouchStart={interruptAutoScroll}
+        onPointerDown={(event) => {
+          interruptAutoScroll();
+          hold(event);
+        }}
+        onContextMenu={(event) => {
+          if (phone && messageTarget(event.target) !== null) event.preventDefault();
+        }}
+      >
+        {jumpMissing ? (
+          <p className="transcript-notice" role="status">
+            That message is no longer in this conversation.{" "}
+            <button className="text-button" type="button" onClick={session.clearJump}>
+              Dismiss
             </button>
-          ) : null}
-          <TranscriptList
-            hideSystem={!showSystem}
-            entries={activeConversation.entries}
-            gaps={activeConversation.gaps}
-            tools={activeConversation.tools}
-            runActive={live !== null}
-            settled={live === null && waiting.length === 0}
-            options={session.options}
-            // No forking from the web until forks are cobots (COD-200): a fork is a plain chat, which the bots
-            // list doesn't show, so it would strand the owner in a chat they can't find again.
-            onFork={undefined}
-            onFillGap={(gap) => session.fillGap(activeConversation.id, gap)}
-          />
-        </>
-      )}
-
-      {live === null || (live.text.length === 0 && live.retry === undefined) ? null : (
-        <article
-          className="transcript-message transcript-message--assistant transcript-message--live"
-          aria-busy={live.active}
-        >
-          <span className="visually-hidden">Assistant</span>
-          <Markdown text={live.text} />
-          {live.retry === undefined ? null : (
-            <p className="transcript-note" role="status">
-              Trying again: {live.retry.error}
+          </p>
+        ) : null}
+        {activeConversation === undefined ? (
+          <p className="transcript-empty transcript-empty--loading">Loading conversation…</p>
+        ) : activeConversation.entries.length === 0 && live === null && waiting.length === 0 ? (
+          <>
+            {phone && here !== undefined && (here.kind === "main" || here.kind === "bot") ? (
+              <div className="transcript-start-mark">
+                <BotMark summary={here} activity={undefined} size="preview" />
+              </div>
+            ) : null}
+            <p className="transcript-empty transcript-empty--start">
+              {readOnly ? "Nothing was said here." : "What should we work on?"}
             </p>
-          )}
-        </article>
-      )}
+          </>
+        ) : (
+          <>
+            {activeConversation.earlier ? (
+              <button
+                className="text-button transcript-load"
+                type="button"
+                onClick={() => session.loadEarlier(activeConversation.id)}
+              >
+                Load earlier messages
+              </button>
+            ) : null}
+            <TranscriptList
+              hideSystem={!showSystem}
+              entries={activeConversation.entries}
+              gaps={activeConversation.gaps}
+              tools={activeConversation.tools}
+              runActive={live !== null}
+              settled={live === null && waiting.length === 0}
+              options={session.options}
+              // No forking from the web until forks are cobots (COD-200): a fork is a plain chat, which the bots
+              // list doesn't show, so it would strand the owner in a chat they can't find again.
+              onFork={undefined}
+              {...(jumpReady && jump !== undefined ? { jumpTo: jump.entryId } : {})}
+              onFillGap={(gap) => session.fillGap(activeConversation.id, gap)}
+            />
+          </>
+        )}
 
-      {waiting.length === 0 ? null : (
-        <ol className="transcript-list">
-          {waiting.map((row) => (
-            <li key={pendingId(row)} data-pending-id={pendingId(row)}>
-              <PendingMessage row={row} showStamp={showSystem} />
-            </li>
-          ))}
-        </ol>
-      )}
+        {live === null || (live.text.length === 0 && live.retry === undefined) ? null : (
+          <article
+            className="transcript-message transcript-message--assistant transcript-message--live"
+            aria-busy={live.active}
+          >
+            <span className="visually-hidden">Assistant</span>
+            <Markdown text={live.text} />
+            {live.retry === undefined ? null : (
+              <p className="transcript-note" role="status">
+                Trying again: {live.retry.error}
+              </p>
+            )}
+          </article>
+        )}
 
-      {doing === undefined ? null : (
-        <p className="thinking" role="status">
-          <span className="thinking-dot" aria-hidden="true" />
-          {doing.kind === "thinking" ? "Thinking" : doing.names}
-        </p>
-      )}
+        {waiting.length === 0 ? null : (
+          <ol className="transcript-list">
+            {waiting.map((row) => (
+              <li key={pendingId(row)} data-pending-id={pendingId(row)}>
+                <PendingMessage row={row} showStamp={showSystem} />
+              </li>
+            ))}
+          </ol>
+        )}
 
-      {activeConversation === undefined || activeConversation.compactions.length === 0 ? null : (
-        <p className="compaction-status" role="status">
-          {compactionStatusText(activeConversation.compactions)}
-        </p>
-      )}
+        {doing === undefined ? null : (
+          <p className="thinking" role="status">
+            <span className="thinking-dot" aria-hidden="true" />
+            {doing.kind === "thinking" ? "Thinking" : doing.names}
+          </p>
+        )}
 
-      {activeConversation?.failure === undefined || starting || failureInChat ? null : (
-        <FailureLine failure={activeConversation.failure} showSystem={showSystem} />
-      )}
-      {phone && held !== undefined && held.conversationId === activeConversationId ? (
-        <HeldMessage
-          text={held.text}
-          assistant={held.assistant}
-          images={held.images}
-          from={held.from}
-          readOnly={readOnly}
-          onClose={() => setHeld(undefined)}
-          onQuote={() => {
-            const draft = session.drafts.get(held.conversationId) ?? "";
-            const quote = (held.text || "[Image]")
-              .split("\n")
-              .map((line) => "> " + line)
-              .join("\n");
-            // iOS opens its keyboard only while focus is still part of the owner's press.
-            // Commit the draft and release the modal's inert lock before focusing the composer.
-            flushSync(() => {
-              session.setDraft(held.conversationId, quote + "\n\n" + draft);
-              setHeld(undefined);
-            });
-            document.getElementById("prompt")?.focus();
-          }}
-        />
-      ) : null}
-    </section>
+        {activeConversation === undefined || activeConversation.compactions.length === 0 ? null : (
+          <p className="compaction-status" role="status">
+            {compactionStatusText(activeConversation.compactions)}
+          </p>
+        )}
+
+        {activeConversation?.failure === undefined || starting || failureInChat ? null : (
+          <FailureLine failure={activeConversation.failure} showSystem={showSystem} />
+        )}
+        {phone && held !== undefined && held.conversationId === activeConversationId ? (
+          <HeldMessage
+            text={held.text}
+            kind={held.kind}
+            hue={held.hue}
+            images={held.images}
+            from={held.from}
+            readOnly={readOnly}
+            onClose={() => setHeld(undefined)}
+            onQuote={() => {
+              const draft = session.drafts.get(held.conversationId) ?? "";
+              const quote = (held.text || "[Image]")
+                .split("\n")
+                .map((line) => "> " + line)
+                .join("\n");
+              // iOS opens its keyboard only while focus is still part of the owner's press.
+              // Commit the draft and release the modal's inert lock before focusing the composer.
+              flushSync(() => {
+                session.setDraft(held.conversationId, quote + "\n\n" + draft);
+                setHeld(undefined);
+              });
+              document.getElementById("prompt")?.focus();
+            }}
+          />
+        ) : null}
+      </section>
+    </SendersContext>
   );
 }
 
@@ -607,13 +660,15 @@ const ownPictures = (row: PendingRow): readonly string[] | undefined =>
     : undefined;
 
 const waitingReminder = (row: PendingRow): string | undefined =>
-  row.kind === "queued" ? parseScheduledInstruction(row.input.text) : undefined;
+  row.kind === "queued" && row.input.origin === undefined
+    ? parseScheduledInstruction(row.input.text)
+    : undefined;
 
 /** Its words as the chat shows them, with `[Image]` for each picture only the agent has: the queue has their number. */
-function pendingText(row: PendingRow): string {
+function pendingText(row: PendingRow, asStored: boolean): string {
   if (row.kind === "own") return row.message.text;
   const { imageCount = 0 } = row.input;
-  const text = waitingReminder(row) ?? row.input.text;
+  const text = waitingReminder(row) ?? (asStored ? row.input.rawText : undefined) ?? row.input.text;
   return `${text}${" [Image]".repeat(imageCount)}`.trimStart();
 }
 
@@ -625,14 +680,28 @@ function PendingMessage({
   readonly row: PendingRow;
   readonly showStamp: boolean;
 }) {
-  const text = pendingText(row);
+  const phone = useMedia(PHONE_LAYOUT);
+  const text = pendingText(row, showStamp);
   const stamp = row.input?.stamp;
-  const shownStamp = showStamp && stamp !== undefined ? <MessageStamp stamp={stamp} /> : null;
+  const origin = row.kind === "queued" ? row.input.origin : undefined;
+  const shownStamp =
+    showStamp && stamp !== undefined ? <MessageStamp stamp={stamp} type={origin?.type} /> : null;
   if (waitingReminder(row) !== undefined) {
     return (
       <article className="transcript-message transcript-message--scheduled">
         <ReminderLine text={text}>{shownStamp}</ReminderLine>
       </article>
+    );
+  }
+  if (origin !== undefined) {
+    return showStamp ? (
+      <article className="transcript-message transcript-message--event">
+        <SenderNames origin={origin} />
+        {shownStamp}
+        <MessageText text={text} />
+      </article>
+    ) : (
+      <IncomingMessages origin={origin} actions={phone ? undefined : copyMessage(undefined)} />
     );
   }
   return (
@@ -662,9 +731,19 @@ const HELD_BUBBLE = 12;
 /** Between the menu and the sides of the screen. */
 const HELD_SIDE = 12;
 
+const HELD_CLASS: Readonly<Record<HeldKind, string>> = {
+  owner: "transcript-message--user",
+  reply: "transcript-message--assistant",
+  from: "transcript-message--from",
+  neutral: "transcript-message--from transcript-message--neutral",
+  notice: "transcript-message--assistant",
+  stored: "transcript-message--from transcript-message--neutral",
+};
+
 function HeldMessage({
   text,
-  assistant,
+  kind,
+  hue,
   images,
   from,
   readOnly,
@@ -672,13 +751,17 @@ function HeldMessage({
   onQuote,
 }: {
   readonly text: string;
-  readonly assistant: boolean;
+  readonly kind: HeldKind;
+  readonly hue: number | undefined;
   readonly images: readonly string[] | undefined;
   readonly from: DOMRect;
   readonly readOnly: boolean;
   readonly onClose: () => void;
   readonly onQuote: () => void;
 }) {
+  // A reply and a notice have no bubble in the chat: one spreads under them here.
+  const plain = kind === "reply" || kind === "notice";
+  const owner = kind === "owner";
   const ref = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -716,7 +799,7 @@ function HeldMessage({
     const place = () => {
       if (leaving.current !== undefined) return;
       // The layer starts below the top while an iPhone's keyboard has pushed the page.
-      const spread = assistant ? HELD_BUBBLE : 0;
+      const spread = plain ? HELD_BUBBLE : 0;
       const start = from.top - layer.getBoundingClientRect().top - spread;
       // The layer's padding is what the status bar and the home indicator take (`phone.css`).
       const { paddingTop, paddingBottom } = getComputedStyle(layer);
@@ -734,7 +817,7 @@ function HeldMessage({
       preview.style.setProperty("--from", `${start - top}px`);
       // With hardly any room, the menu covers the message's end rather than leave the screen.
       menu.style.insetBlockStart = `${Math.max(0, Math.min(top + height + HELD_GAP, menuLast))}px`;
-      const left = assistant ? from.left : from.right - menu.offsetWidth;
+      const left = owner ? from.right - menu.offsetWidth : from.left;
       const widest = layer.clientWidth - menu.offsetWidth - HELD_SIDE;
       menu.style.insetInlineStart = `${Math.max(HELD_SIDE, Math.min(left, widest))}px`;
     };
@@ -756,7 +839,7 @@ function HeldMessage({
       viewport?.removeEventListener("resize", place);
       viewport?.removeEventListener("scroll", place);
     };
-  }, [assistant, from]);
+  }, [owner, plain, from]);
   return createPortal(
     <div
       ref={ref}
@@ -789,23 +872,21 @@ function HeldMessage({
       />
       <article
         ref={previewRef}
-        className={
-          "held-message-preview transcript-message transcript-message--" +
-          (assistant ? "assistant" : "user")
-        }
+        className={"held-message-preview transcript-message " + HELD_CLASS[kind]}
+        {...botColorProps(hue)}
       >
         {images?.map((src, index) => (
           <img key={index} className="chat-thumbnail" src={src} alt={"Attachment " + (index + 1)} />
         ))}
-        {text.length === 0 ? null : assistant ? (
-          <Markdown text={text} />
-        ) : (
+        {text.length === 0 ? null : owner || kind === "stored" ? (
           <MessageText text={text} />
+        ) : (
+          <Markdown text={text} />
         )}
       </article>
       <div
         ref={menuRef}
-        className={"held-message-menu phone-menu" + (assistant ? "" : " held-message-menu--end")}
+        className={"held-message-menu phone-menu" + (owner ? " held-message-menu--end" : "")}
       >
         <button
           type="button"
@@ -861,6 +942,8 @@ interface TranscriptListProps {
   readonly settled?: boolean;
   /** The agent's own names for its tools. */
   readonly options?: Options;
+  /** The entry a search jumps to now: its messages are shown whole before the view scrolls there. */
+  readonly jumpTo?: number;
   /**
    * The quiet chat (MIPI-129): leaves out system entries (prompt sections, tool changes), folds tool calls into one line
    * and drops the labels. Off, every entry shows as it is.
@@ -878,7 +961,9 @@ export function TranscriptList({
   hideSystem = false,
   settled = false,
   options,
+  jumpTo,
 }: TranscriptListProps) {
+  const phone = useMedia(PHONE_LAYOUT);
   const entries = hideSystem ? allEntries.filter((entry) => entry.role !== "system") : allEntries;
   const { resultsByRequest, groupedResultIds } = correlateToolResults(entries);
   const changesOf = changesUnder(entries);
@@ -889,7 +974,7 @@ export function TranscriptList({
   const checks = silentChecks(entries, options);
   const lastReply = settled ? entries.findLast(isReply)?.id : undefined;
   const seen = seenEntry(entries);
-  const folds = hideSystem ? foldTools(entries, groupedResultIds, gapsAfter) : undefined;
+  const folds = hideSystem ? foldTools(entries, groupedResultIds, gapsAfter, sends) : undefined;
 
   return (
     <ol className="transcript-list">
@@ -928,6 +1013,61 @@ export function TranscriptList({
       })}
     </ol>
   );
+
+  /** The message a call sent, by its own words, once its result says that it was admitted. */
+  function sentBy(turn: TranscriptEntry, call: TranscriptToolCall) {
+    const done = resultsByRequest.get(turn.id)?.get(call.callId)?.toolResult;
+    const to = done === undefined || done.isError ? undefined : sentTo(done.details);
+    const text = sentText(call);
+    return to === undefined || text === undefined ? undefined : { to, text };
+  }
+
+  function sends(turn: TranscriptEntry): boolean {
+    return (turn.toolCalls ?? []).some((call) => sentBy(turn, call) !== undefined);
+  }
+
+  /** What a row's calls show, in the order they were made: lines of steps, and the messages sent between them. */
+  function turnParts(fold: readonly TranscriptEntry[]): readonly TurnPart[] {
+    const parts: TurnPart[] = [];
+    const add = (step: ToolStep): void => {
+      const last = parts.at(-1);
+      if (last?.kind === "steps") last.steps.push(step);
+      else parts.push({ kind: "steps", steps: [step] });
+    };
+    for (const turn of fold) {
+      if (turn.toolResult !== undefined) {
+        add({
+          key: `${turn.id}`,
+          call: withService(
+            { name: turn.toolResult.name, args: undefined },
+            serviceIn(turn.toolResult.details),
+          ),
+          status: toolStatus(turn, undefined, false),
+          output: turn.text,
+          result: turn,
+        });
+      }
+      for (const call of turn.toolCalls ?? []) {
+        const message = sentBy(turn, call);
+        // Making a cobot is a step of its own, before the task it was given.
+        if (message === undefined || call.name === CREATE_COBOT) {
+          const result = resultsByRequest.get(turn.id)?.get(call.callId);
+          const running = progress.get(call.callId);
+          add({
+            key: `${turn.id}-${call.callId}`,
+            call: withService(call, serviceIn(result?.toolResult?.details)),
+            status: toolStatus(result, running, runActive),
+            output: result?.text ?? running?.output,
+            result,
+          });
+        }
+        if (message !== undefined) {
+          parts.push({ kind: "sent", callId: call.callId, turn, ...message });
+        }
+      }
+    }
+    return parts;
+  }
 
   /** What stayed failed in a check whose answer told nothing of it. */
   function failedQuietly({ id }: TranscriptEntry): readonly string[] {
@@ -987,37 +1127,22 @@ export function TranscriptList({
           {entry.toolCalls !== undefined && entry.text.length > 0 ? (
             <QuietMessage entry={entry} />
           ) : null}
-          <ToolFold
-            options={options}
-            steps={fold.flatMap((turn): ToolStep[] => {
-              if (turn.toolResult !== undefined) {
-                const { name } = turn.toolResult;
-                return [
-                  {
-                    key: `${turn.id}`,
-                    call: withService(
-                      { name, args: undefined },
-                      serviceIn(turn.toolResult.details),
-                    ),
-                    status: toolStatus(turn, undefined, false),
-                    output: turn.text,
-                    result: turn,
-                  },
-                ];
-              }
-              return (turn.toolCalls ?? []).map((call) => {
-                const result = resultsByRequest.get(turn.id)?.get(call.callId);
-                const running = progress.get(call.callId);
-                return {
-                  key: `${turn.id}-${call.callId}`,
-                  call: withService(call, serviceIn(result?.toolResult?.details)),
-                  status: toolStatus(result, running, runActive),
-                  output: result?.text ?? running?.output,
-                  result,
-                };
-              });
-            })}
-          />
+          {turnParts(fold).map((part) =>
+            part.kind === "steps" ? (
+              <ToolFold key={part.steps[0]!.key} options={options} steps={part.steps} />
+            ) : (
+              <SentMessage
+                key={`sent-${part.callId}`}
+                from={chatSender(part.turn.conversationId)}
+                to={part.to}
+                callId={part.callId}
+                text={part.text}
+                open={entry.id === jumpTo}
+                title={timeOf(part.turn)}
+                actions={phone ? undefined : copyMessage(dateOf(part.turn))}
+              />
+            ),
+          )}
         </li>
       );
     }
@@ -1102,6 +1227,7 @@ export function TranscriptList({
           <QuietMessage
             entry={entry}
             last={entry.id === lastReply}
+            open={entry.id === jumpTo}
             onFork={onFork === undefined ? undefined : () => onFork(entry.id)}
           />
           {entry.id === seen ? <Seen /> : null}
@@ -1456,12 +1582,14 @@ const isReply = ({ role, text, toolCalls, ended }: TranscriptEntry): boolean =>
 
 /**
  * Which entries' tool calls share a line in the quiet chat: a turn with calls, then every turn after it that only calls
- * more tools. The first maps to them all, the rest to `folded`. A gap in the transcript ends a line.
+ * more tools. The first maps to them all, the rest to `folded`. A gap in the transcript ends a line. A turn that sent
+ * a message has a row of its own, where a search can jump and a long press finds it.
  */
 function foldTools(
   entries: readonly TranscriptEntry[],
   groupedResultIds: ReadonlySet<number>,
   gapsAfter: ReadonlyMap<number, TranscriptGap>,
+  sends: (turn: TranscriptEntry) => boolean,
 ): ReadonlyMap<number, readonly TranscriptEntry[] | "folded"> {
   const folds = new Map<number, TranscriptEntry[] | "folded">();
   let open: TranscriptEntry[] | undefined;
@@ -1469,7 +1597,7 @@ function foldTools(
     if (!groupedResultIds.has(entry.id)) {
       const calls = (entry.toolCalls ?? []).length > 0;
       if (!calls && entry.toolResult === undefined) open = undefined;
-      else if (open !== undefined && (!calls || entry.text.length === 0)) {
+      else if (open !== undefined && (!calls || entry.text.length === 0) && !sends(entry)) {
         open.push(entry);
         folds.set(entry.id, "folded");
       } else {
@@ -1481,6 +1609,40 @@ function foldTools(
   }
   return folds;
 }
+
+const CREATE_COBOT = "create_cobot";
+
+/** The words of a message a call sends, as the bot wrote them. */
+function sentText(call: TranscriptToolCall | undefined): string | undefined {
+  const text = call?.args[call.name === CREATE_COBOT ? "task" : "text"];
+  return typeof text === "string" && text.trim() !== "" ? text : undefined;
+}
+
+/** The bot whose chat this is, as the sender of what it sent. Its name is looked up. */
+const chatSender = (conversationId: number): MessageSender => ({
+  name: "This bot",
+  conversationId,
+});
+
+const dateOf = ({ timestamp }: TranscriptEntry): Date | undefined =>
+  timestamp === undefined ? undefined : new Date(timestamp);
+
+const timeOf = (entry: TranscriptEntry): string | undefined => {
+  const date = dateOf(entry);
+  return date === undefined ? undefined : formatAbsoluteTime(date);
+};
+
+/** One line of tool steps, or a message sent to another bot. */
+type TurnPart =
+  | { readonly kind: "steps"; readonly steps: ToolStep[] }
+  | {
+      readonly kind: "sent";
+      readonly callId: string;
+      /** The turn that sent it. */
+      readonly turn: TranscriptEntry;
+      readonly to: MessageSender;
+      readonly text: string;
+    };
 
 interface ToolStep {
   readonly key: string;
@@ -1567,14 +1729,36 @@ function ToolFold({
   );
 }
 
+/** The Copy under another sender's message, as a reply has. */
+const copyMessage = (timestamp: Date | undefined) => (text: string) => (
+  <MessageActions
+    label="Copy message"
+    text={text}
+    timestamp={timestamp}
+    last={false}
+    onFork={undefined}
+  />
+);
+
+/** Who sent an entry, as the chat names them. */
+function SenderNames({ origin }: { readonly origin: MessageOrigin }) {
+  const senders = useContext(SendersContext);
+  return (
+    <strong>{origin.parts.map(({ from }) => shownSender(from, senders).name).join(", ")}</strong>
+  );
+}
+
 /** A message in the quiet chat: the owner's in a bubble, a reply as plain text with its actions under it. */
 function QuietMessage({
   entry,
   last = false,
+  open = false,
   onFork,
 }: {
   readonly entry: TranscriptEntry;
   readonly last?: boolean;
+  /** A search jumps here: a long message from another sender is shown whole. */
+  readonly open?: boolean;
   readonly onFork?: () => void;
 }) {
   const phone = useMedia(PHONE_LAYOUT);
@@ -1582,6 +1766,16 @@ function QuietMessage({
   const time = timestamp === undefined ? undefined : formatAbsoluteTime(timestamp);
   switch (entry.role) {
     case "user":
+      if (entry.origin !== undefined) {
+        return (
+          <IncomingMessages
+            origin={entry.origin}
+            open={open}
+            title={time}
+            actions={phone ? undefined : copyMessage(timestamp)}
+          />
+        );
+      }
       return (
         <article className="transcript-message transcript-message--user" title={time}>
           <span className="visually-hidden">You</span>
@@ -1636,11 +1830,13 @@ function QuietMessage({
 
 /** Copy (and fork), with the time. Always there on the last reply; on an older one, on hover or focus. */
 function MessageActions({
+  label = "Copy reply",
   text,
   timestamp,
   last,
   onFork,
 }: {
+  readonly label?: string;
   readonly text: string;
   readonly timestamp: Date | undefined;
   readonly last: boolean;
@@ -1660,7 +1856,7 @@ function MessageActions({
       <button
         className="icon-button"
         type="button"
-        aria-label="Copy reply"
+        aria-label={label}
         title="Copy"
         onClick={() => void copy()}
         onBlur={() => setCopied(undefined)}
@@ -1829,7 +2025,9 @@ export function TranscriptMessage({
 }) {
   const timestamp = entry.timestamp === undefined ? undefined : new Date(entry.timestamp);
   const stamp =
-    showStamp && entry.stamp !== undefined ? <MessageStamp stamp={entry.stamp} /> : null;
+    showStamp && entry.stamp !== undefined ? (
+      <MessageStamp stamp={entry.stamp} type={entry.origin?.type} />
+    ) : null;
 
   if (entry.role === "scheduled") {
     return (
@@ -1844,9 +2042,24 @@ export function TranscriptMessage({
     );
   }
   return (
-    <article className={`transcript-message transcript-message--${entry.role}`}>
+    <article
+      className={`transcript-message transcript-message--${
+        // Never in the owner's bubble: what was stored, tags and all.
+        entry.origin === undefined ? entry.role : "event"
+      }`}
+    >
       <header>
-        <EntryTitle entryId={entry.id} label={roleLabel[entry.role]} timestamp={timestamp} />
+        <EntryTitle
+          entryId={entry.id}
+          label={
+            entry.origin === undefined ? (
+              roleLabel[entry.role]
+            ) : (
+              <SenderNames origin={entry.origin} />
+            )
+          }
+          timestamp={timestamp}
+        />
         {!entry.canFork || onFork === undefined ? null : <ForkAction onFork={onFork} />}
       </header>
       {stamp}
@@ -1868,7 +2081,7 @@ function EntryTitle({
   timestamp,
 }: {
   readonly entryId: number;
-  readonly label: string;
+  readonly label: ReactNode;
   readonly detail?: string;
   readonly timestamp?: Date;
 }) {
@@ -1915,10 +2128,18 @@ export function Diagnostics({ diagnostics }: { readonly diagnostics: readonly To
 }
 
 /** `jerome · Fri, Nov 27, 2026, 16:32 CST`: the stamp the model read, shown as a quiet line above the message. */
-export function MessageStamp({ stamp }: { readonly stamp: Stamp }) {
+export function MessageStamp({
+  stamp,
+  type,
+}: {
+  readonly stamp: Stamp;
+  /** What kind of message another sender's is (`work`, `reply`). */
+  readonly type?: string | undefined;
+}) {
   return (
     <p className="message-stamp">
       {stamp.speaker} · {stamp.time}
+      {type === undefined ? "" : ` · ${type}`}
     </p>
   );
 }
@@ -1962,7 +2183,7 @@ const capitalize = (value: string): string =>
   value.length === 0 ? value : value[0].toUpperCase() + value.slice(1);
 
 function EntryText({ entry }: { entry: TranscriptEntry }) {
-  const text = entry.caption ?? entry.text;
+  const text = entry.caption ?? entry.rawText ?? entry.text;
   return text ? <MessageText text={text} /> : null;
 }
 

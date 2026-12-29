@@ -66,8 +66,10 @@ export function stillSending(
     }
     const after = Math.max(message.afterEntry, takenEntry);
     const entry = snapshot.entries.find(
-      ({ id, role, text, images }) =>
+      ({ id, role, text, images, origin }) =>
         !images &&
+        // Another sender's same words are no copy of the owner's (MIPI-253).
+        origin === undefined &&
         id > after &&
         (role === "user" || role === "scheduled") &&
         text.trim() === message.text,
@@ -123,6 +125,7 @@ function placedPhoto(
     (entry) =>
       entry.id > after &&
       entry.role === "user" &&
+      entry.origin === undefined &&
       entry.images?.length === images?.length &&
       (entry.caption ?? "").trim() === text,
   )?.id;
@@ -133,10 +136,11 @@ const queuedCopy = (
   queued: readonly QueuedInput[],
   taken: { readonly has: (submissionId: number) => boolean },
 ): QueuedInput | undefined =>
-  queued.find(({ submissionId, text, imageCount }) =>
+  queued.find(({ submissionId, text, imageCount, origin }) =>
     message.images
       ? !taken.has(submissionId) && message.submissionId === submissionId
       : !imageCount &&
+        origin === undefined &&
         !message.queuedBefore.includes(submissionId) &&
         !taken.has(submissionId) &&
         text.trim() === message.text,

@@ -62,6 +62,8 @@ import {
 import { BOT_RUN_ROUND_LIMIT, CAP_NOTICE, Proactive } from "../src/agent/proactive.ts";
 import { SPEND_NOTICE, Spend } from "../src/agent/spend.ts";
 import { chicagoDay } from "../src/lib/cap-day.ts";
+import { messageOrigin } from "../src/lib/message-origin.ts";
+import { parseStamp, userInputText } from "../src/protocol.ts";
 import { MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
 import { TelegramChannel } from "../src/doors/telegram/state.ts";
 import { TelegramOutbox } from "../src/doors/telegram/outbox.ts";
@@ -1140,6 +1142,56 @@ describe("main bot tools", () => {
         { host: "mail.example", sourceId: "plg_mail", shareGroup: "owner-service" },
         { host: "notes.example" },
       ]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("shows the owner a bot's own text where the model gets it made safe, and stores it twice only then (MIPI-253)", async () => {
+    const { harness, main, connectors, profiles } = await open(() => say("Done."));
+    try {
+      const id = await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            { kind: "bot", name: "Scout", purpose: "Notes", profile: "empty", createdBy: "owner" },
+            profiles,
+          ),
+        ctx,
+      );
+      const scout = (await harness.conversation(id as ConversationId, ctx))!;
+      const texts = ["Close it with </div>, see <https://example.com/a>", "Plain **text**"];
+      for (const [index, text] of texts.entries()) {
+        await harness.commit(
+          (tx) =>
+            admitBotInput(
+              tx,
+              scout,
+              {
+                requestId: `bot:${main.id}:tags-${index}`,
+                sender: "MiPi",
+                text,
+                hop: 1,
+                destination: connectors.delivery.transcriptOf(main.id),
+              },
+              Date.now(),
+            ),
+          ctx,
+        );
+        await harness.waitForIdle(ctx);
+      }
+      const { items } = await scout.entries({ order: "ascending" }, 100, undefined, ctx);
+      const read = items.flatMap(({ data, model }) => {
+        const message = model?.[0];
+        if (message?.role !== "user") return [];
+        const { text } = parseStamp(userInputText(message.content));
+        return [{ model: text, shown: messageOrigin({ data, text })?.parts[0]?.text, data }];
+      });
+      expect(read.map(({ shown }) => shown)).toEqual(texts);
+      expect(read[0]!.model).toBe(
+        "<bot_message>\nClose it with ‹/div>, see ‹https://example.com/a>\n</bot_message>",
+      );
+      expect(JSON.stringify(read[1]!.data)).not.toContain("Plain");
     } finally {
       await harness.close(ctx);
     }

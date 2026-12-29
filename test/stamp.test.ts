@@ -95,6 +95,10 @@ describe("a stamped message in the transcript", () => {
         user(4, formatScheduledInstruction({ id: "schedule:4", instruction: "Stretch" })),
       ]),
     ).entries;
+    expect(entries[1]).toMatchObject({
+      rawText: "<bot_message>\nDone\n</bot_message>",
+      origin: { style: "message", parts: [{ from: { name: "Planner" }, text: "Done" }] },
+    });
     const pick = ({ role, text, stamp }: TranscriptEntry) => ({ role, text, stamp });
     expect(entries.map(pick)).toEqual([
       {
@@ -104,7 +108,7 @@ describe("a stamped message in the transcript", () => {
       },
       {
         role: "user",
-        text: "<bot_message>\nDone\n</bot_message>",
+        text: "Done",
         stamp: { speaker: "bot:Planner", time: "Fri, Nov 27, 2026, 16:32 CST" },
       },
       { role: "user", text: "Unstamped", stamp: undefined },

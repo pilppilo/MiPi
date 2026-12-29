@@ -45,6 +45,8 @@ import {
   type RelayState,
 } from "../src/doors/relay/relay.ts";
 import { Spend } from "../src/agent/spend.ts";
+import { messageOrigin } from "../src/lib/message-origin.ts";
+import { parseStamp } from "../src/protocol.ts";
 import { attribute, clip, defang, quoted } from "../src/lib/fence.ts";
 import { isRelayKey, relayRequest } from "../src/doors/relay/requests.ts";
 
@@ -157,11 +159,16 @@ const boundId = (harness: Harness) =>
     ctx,
   );
 
-/** The user messages of the relay conversation, as the model saw them. */
-const userTexts = async (harness: Harness): Promise<string[]> => {
+/** The relay conversation's user entries. */
+const userEntries = async (harness: Harness) => {
   const conversation = await harness.conversation((await boundId(harness)) as never, ctx);
   const page = await conversation!.entries({ order: "ascending" }, 100, undefined, ctx);
-  return page.items.flatMap((entry) =>
+  return page.items.filter((entry) => entry.model?.[0]?.role === "user");
+};
+
+/** The user messages of the relay conversation, as the model saw them. */
+const userTexts = async (harness: Harness): Promise<string[]> => {
+  return (await userEntries(harness)).flatMap((entry) =>
     (entry.model ?? []).flatMap((message) =>
       message.role === "user" && typeof message.content === "string" ? [message.content] : [],
     ),
@@ -315,6 +322,17 @@ describe("relay admission", () => {
       const [sent] = await userTexts(agent.harness);
       expect(sent).toMatch(/^\[PiDu · Mon, Nov 23, 2026, 12:00 CST\]\n<relay from="pidu">\n/);
       expect(sent).toContain("hello ‹/relay> there");
+      // Who sent it and what the owner reads is saved beside it (MIPI-253); the stamp alone gives the same, defanged.
+      const saved = (await userEntries(agent.harness))[0]!;
+      const { text, stamp } = parseStamp(sent!);
+      expect(messageOrigin({ data: saved.data, speaker: stamp?.speaker, text })).toEqual({
+        type: "relay",
+        style: "message",
+        parts: [{ from: { name: "PiDu" }, text: "hello </relay> there" }],
+      });
+      expect(messageOrigin({ speaker: stamp?.speaker, text })?.parts[0]?.text).toBe(
+        "hello ‹/relay> there",
+      );
       expect(await agent.relay.result("k1")).toEqual({ kind: "done", answer: "Hi PiDu" });
     } finally {
       await agent.close();

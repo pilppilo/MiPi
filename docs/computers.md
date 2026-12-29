@@ -57,7 +57,7 @@ curl -fsSL 'https://mipi-staging.example.com/v1/pair/install.sh' | sh
 Invoke-Expression (Invoke-RestMethod 'https://mipi-staging.example.com/v1/pair/install.ps1')
 ```
 
-The installers use `curl` and `tar` to download and unpack the official pi-env 1.11.0 archive after verifying its SHA-512 checksum. Linux and Windows installations support x64 and arm64 and need no Node or npm. The upstream Windows scheduled task can show a console window. Keep it open until MIPI-163 lands.
+The installers use `curl` and `tar` to download and unpack the official pi-env 1.12.0 archive after verifying its SHA-512 checksum. Linux and Windows installations support x64 and arm64 and need no Node or npm. The upstream Windows scheduled task can show a console window. Keep it open until MIPI-163 lands.
 
 When pi-env shows the short code, open its Settings link or enter the code under **Pair a computer** on any signed-in device. Choose **Review code**, name the computer if you like, then approve it. The code expires in five minutes. After the installer finishes, refresh Settings to see the computer, then press **Check**: it says "Works" once a command ran there. On the PC, `pi-env status` shows `relay: connected`.
 

@@ -14,9 +14,10 @@
 //      `scanLines`, `readTextFile`) plus escaping symlink and `.env` refusals.
 //   7. `exec` (`echo mipi-check` + streamed output).
 //   8. `FRAME.cancel` terminating a running `sleep` process while the channel WebSocket stays open.
-//   9. `pi-env uninstall` revoking its grant at `REVOKE_PATH` with the form `revokedToken` accepts, then removing itself.
+//   9. A `timeout` that says the shell had already exited (`ExecutionError.exited`, from pi-env 1.12.0).
+//  10. `pi-env uninstall` revoking its grant at `REVOKE_PATH` with the form `revokedToken` accepts, then removing itself.
 //
-// On Windows (MIPI-186) it runs 1-4, an `exec` through Git Bash, 9, and a cancel that must end what Git Bash started:
+// On Windows (MIPI-186) it runs 1-4, an `exec` through Git Bash, 9, 10, and a cancel that must end what Git Bash started:
 // before pi-env 1.11.0 a `sleep` kept running. The file rules are covered on Linux.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -507,13 +508,58 @@ try {
     }
   }
 
+  /**
+   * A shell that exits and leaves a child writing: the command runs into its time limit, and pi-env says how and when the
+   * shell ended (MIPI-251). Once the shell has exited, pi-env answers after 100 ms of silence, so (MIPI-252):
+   *   - the child starts no process between ticks: starting a `sleep` for each can take longer than that on Windows;
+   *   - the shell exits only once the child has written, since starting the child can take longer too.
+   * The child ends by itself after 30 seconds should nothing stop it.
+   */
+  async function checkExitedBeforeTimeout(pcEnv) {
+    // Leaves a slow runner time to start Node before the limit.
+    const seconds = 5;
+    writeFileSync(
+      join(rootDir, "ticker.cjs"),
+      `const tick = (written) => process.stdout.write("tick\\n", written);
+setInterval(tick, 20);
+setTimeout(() => process.exit(), 30_000);
+tick(() => require("node:fs").writeFileSync("ticking", ""));
+`,
+    );
+    let output = "";
+    const result = await withTimeout(
+      pcEnv.exec(
+        '"$SMOKE_NODE" ticker.cjs & while [ ! -f ticking ]; do kill -0 $! || exit 99; sleep 0.05; done; exit 3',
+        {
+          timeout: seconds,
+          env: { SMOKE_NODE: process.execPath },
+          onOutput: (text) => {
+            output += text;
+          },
+        },
+        BACKGROUND_CONTEXT,
+      ),
+      30_000,
+      "the timed out exec result",
+    );
+    assert.equal(
+      result.ok,
+      false,
+      `expected a timeout, got ${JSON.stringify(result)} after ${JSON.stringify(output)}`,
+    );
+    assert.equal(result.error.code, "timeout");
+    const { exited } = result.error;
+    assert.ok(exited !== undefined, "the timeout doesn't say that the shell had exited");
+    assert.equal(exited.exitCode, 3);
+    assert.ok(
+      exited.afterMs >= 0 && exited.afterMs < seconds * 1000,
+      `the shell exited after ${exited.afterMs} ms, not before the time limit`,
+    );
+    console.log(`timeout after the shell exited (${exited.afterMs} ms): passed.`);
+  }
+
   /** Windows: a command run through Git Bash, cancelled, must take the `sleep` it started with it (MIPI-153). */
-  async function checkGitBashCancel(session) {
-    const pcEnv = new PiEnvExecutionEnv({
-      computer: { id: serverId, name: "Smoke PC" },
-      root: rootDir,
-      connect: async () => session,
-    });
+  async function checkGitBashCancel(pcEnv) {
     const abort = new AbortController();
     const started = deferred();
     let output = "";
@@ -555,8 +601,14 @@ try {
     assert.equal(helloReply.json.version, version, "hello.version must match PI_ENV_VERSION");
     assert.equal(helloReply.json.protocol, 1, "hello.protocol must be 1");
     assert.equal(helloReply.json.home, homeDir, "hello.home must match isolated HOME");
+    const pcEnv = new PiEnvExecutionEnv({
+      computer: { id: serverId, name: "Smoke PC" },
+      root: rootDir,
+      connect: async () => session,
+    });
     if (windows) {
-      await checkGitBashCancel(session);
+      await checkGitBashCancel(pcEnv);
+      await checkExitedBeforeTimeout(pcEnv);
       return;
     }
 
@@ -577,11 +629,6 @@ try {
     );
 
     const ctx = BACKGROUND_CONTEXT;
-    const pcEnv = new PiEnvExecutionEnv({
-      computer: { id: serverId, name: "Smoke PC" },
-      root: rootDir,
-      connect: async () => session,
-    });
 
     const wrote = await pcEnv.writeFile("sub/hello.txt", "line1\nline2\nline3\n", ctx);
     assert.equal(wrote.ok, true, `writeFile failed: ${wrote.ok ? "" : wrote.error.message}`);
@@ -697,9 +744,12 @@ try {
       `sleep PID ${sleepPid} was still alive ${CANCEL_POLL_TIMEOUT_MS} ms after FRAME.cancel`,
     );
     console.log("hello, browseFolders, file ops/refusals, exec and FRAME.cancel: passed.");
+
+    // 9. A timeout after the shell itself had exited.
+    await checkExitedBeforeTimeout(pcEnv);
   });
 
-  // 9. Uninstall: the agent is stopped first, as its service would be, so that its exit isn't taken for a failure.
+  // 10. Uninstall: the agent is stopped first, as its service would be, so that its exit isn't taken for a failure.
   shuttingDown = true;
   agentChild.kill();
   await withTimeout(

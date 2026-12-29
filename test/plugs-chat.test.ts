@@ -32,6 +32,7 @@ import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { plugsExtension } from "../src/extensions/optional/plugs/index.ts";
 import { readPending } from "../src/extensions/optional/plugs/oauth.ts";
 import { prepareSignIn } from "../src/extensions/optional/plugs/ops.ts";
+import { messageOrigin } from "../src/lib/message-origin.ts";
 import { attemptOf, wakeChat } from "../src/extensions/optional/plugs/wake.ts";
 import { TelegramOutbox } from "../src/doors/telegram/outbox.ts";
 import {
@@ -668,6 +669,17 @@ describe("waking the chat", () => {
       if (pendingWake !== undefined) {
         expect(pendingWake).toMatchObject({ destination: telegram, label: message.label });
       }
+      // The owner reads MiPi's plain words, as a notice; the model's text stays as it was (MIPI-253).
+      await harness.waitForIdle(ctx);
+      const chat = (await harness.conversation(writer as ConversationId, ctx))!;
+      const { items } = await chat.entries({ order: "ascending" }, 100, undefined, ctx);
+      const woken = items.find((entry) => entry.model?.[0]?.role === "user")!;
+      expect(JSON.stringify(woken.model)).toContain(message.text);
+      expect(messageOrigin({ data: woken.data, text: "" })).toEqual({
+        type: "plug sign-in",
+        style: "notice",
+        parts: [{ from: { name: "Plug sign-in" }, text: message.plain }],
+      });
       // The same return again admits nothing.
       expect(
         await wakeChat(context, { conversationId: writer, destination: telegram }, message),

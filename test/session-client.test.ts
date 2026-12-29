@@ -17,7 +17,13 @@ import type {
   TransportEvent,
   TransportRequest,
 } from "../src/client/session/transport.ts";
-import type { ApprovalSummary, BotLook, DiagEvent, DiagHealth } from "../src/protocol.ts";
+import {
+  type ApprovalSummary,
+  type BotLook,
+  type DiagEvent,
+  type DiagHealth,
+  parseServerEventEnvelope,
+} from "../src/protocol.ts";
 
 /** One fake connection: what the client sent, and a way to play the agent's side. */
 class FakeTransport implements Transport {
@@ -1897,6 +1903,22 @@ describe("message search and jumping to a message (MIPI-132)", () => {
     transport.receive(answer(first!["requestId"] as string, "bik"));
     await expect(newer).resolves.toMatchObject({ kind: "done", answer: { query: "bike" } });
     await expect(older).resolves.toEqual({ kind: "superseded" });
+  });
+
+  it.each([
+    ["a blank name", { name: " " }],
+    ["an id of 0", { name: "Scout", conversationId: 0 }],
+    ["a negative id", { name: "Scout", conversationId: -1 }],
+  ])("refuses a found message whose sender has %s (MIPI-253)", (_, sender) => {
+    const hit = { conversationId: 1, entryId: 5, role: "user", snippet: "bike" };
+    const frame = (from: object) =>
+      JSON.stringify(
+        answer("s", "bike", [{ ...hit, matchStart: 0, matchLength: 4, sender: from }]),
+      );
+    expect(() =>
+      parseServerEventEnvelope(frame({ name: "Scout", conversationId: 7 })),
+    ).not.toThrow();
+    expect(() => parseServerEventEnvelope(frame(sender))).toThrow("Search sender");
   });
 
   it("settles a search on a close", async () => {
