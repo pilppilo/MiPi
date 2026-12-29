@@ -17,6 +17,7 @@ import { KeyedSerialQueue } from "../lib/serial.ts";
 import { BotReplies, deliverBotReplies } from "./bot-messages.ts";
 import { HEARTBEAT_MS } from "./alarm.ts";
 import type { AddressSources } from "./seen-addresses.ts";
+import { BOTS_KIND } from "./conversations.ts";
 import { WORKER_EPOCHS_KIND } from "./worker-epochs.ts";
 import type { DiagInput } from "./diag.ts";
 
@@ -48,8 +49,8 @@ export class AnswerSettlement implements WakeSource {
   readonly #watched = new Set<number>();
   #wake: SourceWake = { active: false };
   #replyDue: number | undefined;
-  /** A worker's work was stopped or redirected since the last look at the waiting replies. */
-  #superseded = false;
+  /** Work was stopped or redirected, or a bot archived, since the last look at the waiting replies. */
+  #dropped = false;
   #closed = false;
   #refreshing = false;
   #refreshAgain = false;
@@ -71,15 +72,18 @@ export class AnswerSettlement implements WakeSource {
 
   /**
    * A commit that changed the reminders' pending inputs or a door's may have added one to watch. A Stop or Redirect of a
-   * worker (its epoch moved) may have dropped a reply that waits, also with no time set to look at it again.
+   * worker (its epoch moved) may have dropped a reply that waits, also with no time set to look at it again. So may an
+   * archive of the bot it is for.
    */
   observes(publication: CommitChanges): boolean {
     if (
       publication.changes.some(
-        ({ type, record }) => type === "document" && record?.kind === WORKER_EPOCHS_KIND,
+        ({ type, record }) =>
+          type === "document" &&
+          (record?.kind === WORKER_EPOCHS_KIND || record?.kind === BOTS_KIND),
       )
     ) {
-      this.#superseded = true;
+      this.#dropped = true;
       return true;
     }
     return publication.changes.some(
@@ -116,8 +120,8 @@ export class AnswerSettlement implements WakeSource {
           const waiting = await this.#waiting();
           if (this.#closed) return;
           for (const id of waiting) this.#watch(id);
-          if (this.#superseded) {
-            this.#superseded = false;
+          if (this.#dropped) {
+            this.#dropped = false;
             await this.#queue.run("reconcile", () => this.#reconcile(true));
           }
         } while (this.#refreshAgain && !this.#closed);

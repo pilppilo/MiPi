@@ -5,6 +5,8 @@
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
+import { archiveBot } from "../src/agent/archive.ts";
+import { isTelegramChange } from "../src/doors/telegram/channel.ts";
 import { abortConversation } from "../src/agent/pi/durable.ts";
 import { BotReplies } from "../src/agent/bot-messages.ts";
 import { expectProactive, Proactive } from "../src/agent/proactive.ts";
@@ -211,16 +213,50 @@ describe("a Stop while cloudy's answer is held", () => {
             const replies = await tx.doc(BotReplies);
             replies.pending = [held, ...replies.pending];
           }, ctx);
+          // The outbox's own commit wakes the Telegram door in the agent (`isTelegramChange`), so the line goes out now.
+          let wokeTelegram = 0;
+          agent.harness.observeCommits({
+            advance: (publication) => {
+              if (isTelegramChange(publication)) wokeTelegram++;
+            },
+            end() {},
+          });
           // Nothing in the test looks again: the Stop itself has to make MiPi do it.
           const chat = await agent.chat(agent.mipi);
           await chat.submit({ type: "input", requestId: "web:stop", content: "stop cloudy" }, ctx);
           await expect.poll(async () => alone(await agent.telegram()).length).toBe(1);
+          expect(wokeTelegram).toBe(1);
           const left = (await agent.harness.snapshot(BotReplies, ctx))!.pending;
           expect(left.map(({ id }) => id)).toEqual(["held"]);
           expect(await lines(agent, agent.mipi)).toEqual([{ ...CLOUDFLARE, answered: false }]);
         },
       ),
   );
+
+  it("tells it at once too when the bot it is for is archived", () =>
+    twoBots({}, async (agent) => {
+      await agent.harness.commit(async (tx) => {
+        (await tx.doc(Proactive)).limit = 0;
+        (await tx.doc(BotReplies)).pending = [
+          {
+            id: "for-cloudy",
+            target: Number(agent.cloudy),
+            name: "Helper",
+            text: "Later.",
+            hop: 1,
+            ownerReply: TELEGRAM,
+            changes: [
+              { call: 1, service: "Cloudflare", tool: "x", outcome: "changed", by: "cloudy" },
+            ],
+          },
+        ];
+      }, ctx);
+      await agent.settle().catch(() => {});
+      expect(await agent.telegram()).toEqual([]);
+      await agent.harness.commit((tx) => archiveBot(tx, agent.cloudy, Date.now()), ctx);
+      await expect.poll(async () => alone(await agent.telegram()).length).toBe(1);
+      expect((await agent.harness.snapshot(BotReplies, ctx))!.pending).toEqual([]);
+    }));
 
   it("doesn't count the dropped answer as open work", () =>
     twoBots({}, async (agent) => {
