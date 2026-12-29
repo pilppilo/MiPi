@@ -3,7 +3,12 @@ import { MAX_BOT_PURPOSE_CHARACTERS, MAX_PROMPT_CHARACTERS } from "../protocol.t
 import { waitsForApproval } from "./approvals.ts";
 import { archiveBot, archivedWith, isArchived } from "./archive.ts";
 import { BOT_HOP_LIMIT, BOT_REPLY_KIND, maxBotHop } from "./bot-hops.ts";
-import { activeAssignmentsFrom, admitBotInput, AssignmentChanged } from "./bot-messages.ts";
+import {
+  activeAssignmentsFrom,
+  admitBotInput,
+  AssignmentChanged,
+  reminderReplyTo,
+} from "./bot-messages.ts";
 import {
   BOT_NAME_MAX,
   COBOT_LIMIT,
@@ -542,7 +547,9 @@ async function sendBotWork(
       const inputs = await origins.runInputs(tx, api.conversationId);
       const hop = 1 + (await maxBotHop(tx, inputs));
       if (hop > BOT_HOP_LIMIT) throw new Error(`The bot message hop limit is ${BOT_HOP_LIMIT}.`);
-      const ownerReply = await origins.replyTo(tx, api.conversationId);
+      const ownerReply =
+        (await origins.replyTo(tx, api.conversationId)) ??
+        (await reminderReplyTo(tx, delivery, inputs));
       const hold = await botWorkHold(tx, now);
       if (hold !== undefined) {
         if (hold === "run-cap") await tellHeld(tx, delivery, hold, ownerReply, now);

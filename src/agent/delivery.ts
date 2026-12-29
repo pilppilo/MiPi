@@ -18,6 +18,7 @@
 import type { StartedBy } from "./bot-hops.ts";
 import type { PrivateOriginEntry } from "./egress-lock.ts";
 import type { Tx } from "./pi/durable.ts";
+import type { CarriedChange } from "./run-changes.ts";
 
 export type DeliveryDestination = {
   readonly kind: string;
@@ -35,6 +36,8 @@ export type DeliveryMessage = {
   readonly botHop?: number;
   /** Who started the work the bot's answer, or a notice about it, is for (MIPI-246). Absent: nobody the owner's. */
   readonly startedBy?: StartedBy;
+  /** What the answering bot changed for a reminder (MIPI-246), for the asking bot's chat to tell the owner. */
+  readonly changes?: readonly CarriedChange[];
   readonly ownerReply?: DeliveryDestination;
   /**
    * A bot's answer to another bot (MIPI-119): the replying bot's chat could still see untrusted content, and the hosts

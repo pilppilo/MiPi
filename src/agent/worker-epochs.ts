@@ -9,8 +9,10 @@
  */
 import { defineDoc, type Tx } from "./pi/durable.ts";
 
+export const WORKER_EPOCHS_KIND = "app.worker-epochs";
+
 export const WorkerEpochs = defineDoc<{ epochs: Record<string, number> }>({
-  kind: "app.worker-epochs",
+  kind: WORKER_EPOCHS_KIND,
   version: 1,
   scope: "session",
   initial: () => ({ epochs: {} }),
