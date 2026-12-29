@@ -23,7 +23,7 @@ import {
   type SubmissionId,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
-import { messageOrigin } from "../src/lib/message-origin.ts";
+import { messageOrigin, sentTo } from "../src/lib/message-origin.ts";
 import { AnswerSettlement } from "../src/agent/answers.ts";
 import { BOT_REPLY_KIND, BotWorkStarters } from "../src/agent/bot-hops.ts";
 import {
@@ -136,6 +136,162 @@ const workerPending = async (harness: Harness, workerId: number) =>
   (await harness.snapshot(Proactive, ctx))!.pending.filter(
     (input) => input.conversationId === workerId,
   );
+
+/** Who each tool call of a chat says its message went to, in order (MIPI-253). */
+const sentIn = async (harness: Harness, chat: Conversation) => {
+  const { items } = await (await harness.conversation(chat.id, ctx))!.entries(
+    { order: "ascending" },
+    200,
+    undefined,
+    ctx,
+  );
+  return items.flatMap(({ model }) => {
+    const message = model?.[0];
+    return message?.role === "toolResult" ? [sentTo(message.details)] : [];
+  });
+};
+
+describe("what a bot sent, as its own chat learns it (MIPI-253)", () => {
+  it("marks a steer and a cobot's first task, and nothing held, stale or failed", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const seen: string[] = [];
+    let assignment = "";
+    const { harness, main } = await open(async ({ messages }) => {
+      const text = lastText(messages);
+      seen.push(text);
+      if (text.includes("[bot:MiPi")) {
+        started.resolve();
+        await release.promise;
+        return say("Done.");
+      }
+      if (messages.at(-1)?.role === "toolResult") return say("Acknowledged.");
+      const made = { purpose: "Dig", profile: "empty" };
+      const steer = { name: "digger", text: "Deeper", mode: "steer" };
+      switch (JSON.parse(text)) {
+        case "make":
+          return tool("create_cobot", { name: "Digger", ...made, task: "Dig here" });
+        case "steer":
+          return tool("message_cobot", { ...steer, expectedAssignmentId: assignment });
+        case "stale":
+          return tool("message_cobot", { ...steer, expectedAssignmentId: "gone" });
+        case "nobody":
+          return tool("message_cobot", { name: "Nobody", text: "Hello" });
+        case "no task":
+          return tool("create_cobot", { name: "Idler", ...made });
+        case "held":
+          return tool("message_cobot", { name: "Digger", text: "Later" });
+        case "held task":
+          return tool("create_cobot", { name: "Waiter", ...made, task: "Wait" });
+        default:
+          return say("?");
+      }
+    });
+    try {
+      await send(main, "web:make", "make");
+      await started.promise;
+      assignment = (await harness.snapshot(Proactive, ctx))!.pending.find(
+        ({ assignmentId }) => assignmentId !== undefined,
+      )!.assignmentId!;
+      for (const content of ["steer", "stale", "nobody", "no task"]) {
+        await send(main, `web:${content.replace(" ", "-")}`, content);
+      }
+      await harness.commit(async (tx) => {
+        (await tx.doc(Proactive)).limit = 0;
+      }, ctx);
+      for (const content of ["held", "held task"]) {
+        await send(main, `web:${content.replace(" ", "-")}`, content);
+      }
+      // By its real name, however the bot wrote it.
+      const digger = { name: "Digger", conversationId: expect.any(Number) };
+      expect(await sentIn(harness, main)).toEqual([
+        digger,
+        digger,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      // For the chat alone: the model never reads it.
+      expect(seen.join()).not.toContain("sentTo");
+    } finally {
+      release.resolve();
+      await harness.close(ctx);
+    }
+  });
+
+  it.each([
+    ["paused", "The new work starts once bot work resumes."],
+    ["archived", "but the new work didn't start: Scout was archived first."],
+  ] as const)(
+    "doesn't mark a Redirect whose new work didn't go in: %s meanwhile",
+    async (why, says) => {
+      const started = Promise.withResolvers<void>();
+      let assignment = "";
+      let meanwhile = async () => {};
+      const { harness, main, profiles } = await open(async ({ messages }, options) => {
+        const text = lastText(messages);
+        if (text.includes("[bot:MiPi")) {
+          started.resolve();
+          // As the Redirect stops this work, before the new work goes in.
+          return untilAborted(options?.signal).catch(async (error: unknown) => {
+            await meanwhile();
+            throw error;
+          });
+        }
+        if (messages.at(-1)?.role === "toolResult") return say("Acknowledged.");
+        return text === '"start"'
+          ? tool("message_bot", { name: "Scout", text: "Old work" })
+          : tool("message_bot", {
+              name: "Scout",
+              text: "New work",
+              mode: "redirect",
+              expectedAssignmentId: assignment,
+            });
+      });
+      try {
+        const id = await harness.commit(
+          (tx) =>
+            createBot(
+              tx,
+              {
+                kind: "bot",
+                name: "Scout",
+                purpose: "Notes",
+                profile: "empty",
+                createdBy: "owner",
+              },
+              profiles,
+            ),
+          ctx,
+        );
+        meanwhile = () =>
+          harness.commit(async (tx) => {
+            if (why === "paused") (await tx.doc(Spend)).paused = true;
+            else await archiveBot(tx, id, Date.now());
+          }, ctx);
+        await send(main, "web:start", "start");
+        await started.promise;
+        assignment = (await workerPending(harness, id))[0]!.assignmentId!;
+        const submission = await main.submit(
+          { type: "input", requestId: "web:redirect", content: "redirect" },
+          ctx,
+        );
+        await submission.wait(ctx);
+        await eventually(async () => (await sentIn(harness, main)).length === 2, "the Redirect");
+        expect(await sentIn(harness, main)).toEqual([
+          { name: "Scout", conversationId: id },
+          undefined,
+        ]);
+        const page = await main.entries({ order: "descending" }, 20, undefined, ctx);
+        expect(JSON.stringify(page.items)).toContain(says);
+      } finally {
+        await harness.close(ctx);
+      }
+    },
+  );
+});
 
 describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
   it.each(["bot", "cobot"] as const)(
@@ -422,6 +578,9 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
         expect(await sendersIn(main.id)).toEqual([
           ["pi.user", "reply", { name: "Scout", conversationId: workerId }],
         ]);
+        // MiPi's own chat learns from each call's result which messages went out: A, B, not the two refused, the Redirect.
+        const to = { name: "Scout", conversationId: workerId };
+        expect(await sentIn(harness, main)).toEqual([to, to, undefined, undefined, to]);
         answers.close();
       } finally {
         started.resolve();

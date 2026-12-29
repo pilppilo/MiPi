@@ -1,11 +1,14 @@
-/** Messages from other senders in the chat (MIPI-253): name, color, folding, Copy, a long press and a search jump. */
+/**
+ * Messages between bots in the chat (MIPI-253), those that came and those its own bot sent: names, color, order, folding,
+ * Copy, a long press and a search jump.
+ */
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PHONE_LAYOUT } from "../src/client/marks.tsx";
 import type { ConversationSnapshot, TranscriptEntry } from "../src/client/session/session-state.ts";
 import { Transcript } from "../src/client/Transcript.tsx";
 import type { PiSession } from "../src/client/usePiSession.ts";
-import type { MessageOrigin } from "../src/lib/message-origin.ts";
+import { type MessageOrigin, sentDetails } from "../src/lib/message-origin.ts";
 import type { BotLook, ConversationSummary, QueuedInput } from "../src/protocol.ts";
 import { cleanup, click, mount } from "./helpers/dom.tsx";
 
@@ -276,5 +279,197 @@ describe("a message from another sender", () => {
       expect(row.textContent).toContain(raw);
     }
     expect(host.textContent).not.toContain("You");
+  });
+});
+
+describe("a message this chat's bot sent (MIPI-253)", () => {
+  type Call = {
+    readonly name: string;
+    readonly args?: Record<string, unknown>;
+    readonly to?: { readonly name: string; readonly conversationId?: number };
+    readonly isError?: boolean;
+    /** Still running: no result yet. */
+    readonly open?: true;
+  };
+  const cloudy = { name: "Old name", conversationId: 2 };
+  const message = (text: string, more: Partial<Call> = {}): Call => ({
+    name: "message_bot",
+    args: { name: "cloudy", text },
+    to: cloudy,
+    ...more,
+  });
+  const search: Call = { name: "web_search", args: { query: "x" } };
+  /** A turn with its calls, then their results. */
+  const turn = (id: number, text: string, calls: readonly Call[]): TranscriptEntry[] => [
+    {
+      id,
+      conversationId: 1,
+      kind: "pi.assistant",
+      role: "assistant",
+      text,
+      timestamp: 1,
+      canFork: false,
+      toolCalls: calls.map(({ name, args = {} }, index) => ({
+        callId: `${id}-${index}`,
+        name,
+        args,
+      })),
+    },
+    ...calls.flatMap(({ name, to, isError = false, open }, index): TranscriptEntry[] =>
+      open === true
+        ? []
+        : [
+            {
+              id: id + 1 + index,
+              conversationId: 1,
+              kind: "pi.tool-result",
+              role: "tool",
+              text: "Sent work.",
+              canFork: false,
+              toolResult: {
+                callId: `${id}-${index}`,
+                name,
+                isError,
+                ...(to === undefined ? {} : { details: sentDetails(to) }),
+              },
+            },
+          ],
+    ),
+  ];
+  /** The chat from the top: what is said, each message with its names, and each line of tools. */
+  const shown = (host: HTMLElement) =>
+    [
+      ...host.querySelectorAll(
+        ".transcript-message--assistant .markdown, .message-from, .tool-fold > summary",
+      ),
+    ].map((element) =>
+      element.matches(".message-from")
+        ? `${element.querySelector(".message-names")!.textContent}: ${element.querySelector(".message-fold")!.textContent}`
+        : element.matches("summary")
+          ? `[${element.textContent}]`
+          : element.textContent,
+    );
+
+  it("stands where its step was, after the bot's words, between the lines of other tools", () => {
+    const rex = { name: "Rex", conversationId: 9 };
+    const { host } = mount(
+      chat({
+        entries: [
+          ...turn(10, "I'll ask them.", [
+            search,
+            message("Check **usage**"),
+            message("Check the site", { to: rex }),
+            search,
+            search,
+          ]),
+          ...turn(20, "", [search]),
+          ...turn(30, "", [search, message("And this")]),
+          ...turn(40, "", [search]),
+        ],
+      }),
+    );
+    expect(shown(host)).toEqual([
+      "I'll ask them.",
+      "[Web search]",
+      "MiPi to cloudy: Check usage",
+      "MiPi to Rex: Check the site",
+      "[Web search (3)]",
+      "[Web search]",
+      "MiPi to cloudy: And this",
+      "[Web search]",
+    ]);
+    // A later turn that sent something has a row of its own; the ones after it join it.
+    expect(
+      [...host.querySelectorAll("[data-entry-id]")].map((row) => row.getAttribute("data-entry-id")),
+    ).toEqual(["10", "30"]);
+    expect(host.textContent).not.toContain("Assistant to");
+  });
+
+  it("has the sending bot's color, and leads to the other bot's chat by its name now", async () => {
+    const { host } = mount(chat({ entries: turn(10, "", [message("Check **usage**")]) }));
+    // Jade, MiPi's, not cloudy's.
+    expect(
+      host.querySelector<HTMLElement>(".message-from")!.style.getPropertyValue("--bot-bubble"),
+    ).toBe("#c2e8da");
+    const links = host.querySelectorAll("button.message-sender");
+    expect([...links].map(({ textContent }) => textContent)).toEqual(["cloudy"]);
+    click(links[0]!);
+    expect(onOpen).toHaveBeenCalledWith(2);
+    await act(async () => click(host.querySelector('[aria-label="Copy message"]')!));
+    expect(writeText).toHaveBeenCalledWith("Check **usage**");
+  });
+
+  it("stays a step unless the result says that it was sent", () => {
+    const { host } = mount(
+      chat({
+        entries: [
+          ...turn(10, "", [
+            message("Refused", { to: undefined }),
+            message("Failed", { isError: true }),
+            message("Odd", { to: { name: " " } }),
+          ]),
+          ...turn(20, "Now", [message("On its way", { open: true })]),
+        ],
+        live: { active: true, text: "" },
+      }),
+    );
+    expect(host.querySelector(".message-from")).toBeNull();
+    expect(host.querySelectorAll(".tool-fold")).toHaveLength(2);
+    cleanup();
+    // Only its result is loaded, as after a gap: there are no words to show.
+    const { host: gap } = mount(chat({ entries: turn(10, "", [message("Unseen")]).slice(1) }));
+    expect(gap.querySelector(".message-from")).toBeNull();
+    expect(gap.querySelectorAll(".tool-fold")).toHaveLength(1);
+  });
+
+  it("shows a new cobot's first task under the step that made it", () => {
+    const made: Call = {
+      name: "create_cobot",
+      args: { name: "Digger", purpose: "Dig", profile: "empty", task: "Dig here" },
+      to: { name: "Digger", conversationId: 3 },
+    };
+    const { host } = mount(chat({ entries: turn(10, "", [made]) }));
+    expect(shown(host)).toEqual(["[Make cobots]", "MiPi to Digger: Dig here"]);
+  });
+
+  it("lifts the one pressed on a phone", async () => {
+    phone = true;
+    const { host } = mount(
+      chat({ entries: turn(10, "Asking.", [message("First"), message("Second")]) }),
+    );
+    host.id = "root";
+    act(() => {
+      host.querySelectorAll(".transcript-message--from")[1]!.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          pointerId: 1,
+          isPrimary: true,
+        }),
+      );
+    });
+    act(() => vi.advanceTimersByTime(380));
+    const layer = document.querySelector(".held-message-layer")!;
+    expect(layer.querySelector(".transcript-message--from")?.textContent).toBe("Second");
+    expect(layer.querySelector(".held-message-menu--end")).toBeNull();
+    const button = [...layer.querySelectorAll("button")].find((b) => b.textContent === "Copy")!;
+    await act(async () => click(button));
+    expect(writeText).toHaveBeenCalledWith("Second");
+  });
+
+  it("is whole when a search jumps to its turn, and the raw call with the system entries", () => {
+    height = 600;
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const entries = turn(10, "Asking.", [message("Long")]);
+    const jumped = mount(
+      chat({ entries }, { jump: { status: "ready", conversationId: 1, entryId: 10 } as never }),
+    );
+    expect(jumped.host.querySelector(".message-fold")).not.toBeNull();
+    expect(jumped.host.querySelector(".message-fold--closed")).toBeNull();
+    cleanup();
+    const { host } = mount(chat({ entries }, { showSystem: true }));
+    expect(host.querySelector(".message-from")).toBeNull();
+    expect(host.querySelector(".tool-execution")?.textContent).toContain("message_bot");
+    expect(host.querySelector(".tool-execution")?.textContent).toContain("Sent work.");
   });
 });

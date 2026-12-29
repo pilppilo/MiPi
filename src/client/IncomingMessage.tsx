@@ -1,6 +1,7 @@
 /**
- * A message from someone other than the owner (MIPI-253): a bot, the relay, a plug's sign-in. On the left, in the
- * sender's color, with its name above; a notice is one muted line. What was sent and by whom is `message-origin.ts`.
+ * A message from someone other than the owner (MIPI-253): a bot, the relay, a plug's sign-in, or the one this chat's own
+ * bot sent to another ("MiPi to cloudy"). On the left, in the sender's color, with its name above; a notice is one muted
+ * line. What was sent and by whom is `message-origin.ts`.
  */
 import {
   createContext,
@@ -81,34 +82,111 @@ export function IncomingMessages({
       );
     }
     return (
-      <div key={index} className="message-from" {...botColorProps(hue)}>
-        {openChat === undefined ? (
-          <span className="message-sender">{name}</span>
-        ) : (
-          <button
-            type="button"
-            className="message-sender"
-            title={`Open ${name}'s chat`}
-            onClick={openChat}
-          >
-            {name}
-          </button>
-        )}
-        <article
-          className={`transcript-message transcript-message--from${
-            hue === undefined ? " transcript-message--neutral" : ""
-          }`}
-          data-part={index}
-          title={title}
-        >
-          <Fold open={open}>
-            <Markdown text={text} />
-          </Fold>
-        </article>
-        {actions?.(text)}
-      </div>
+      <NamedMessage
+        key={index}
+        names={<SenderName name={name} open={openChat} />}
+        hue={hue}
+        text={text}
+        open={open}
+        title={title}
+        place={{ "data-part": index }}
+        actions={actions}
+      />
     );
   });
+}
+
+/** A message this chat's bot sent to another, where its tool step was. `data-call` tells a long press which one it is on. */
+export function SentMessage({
+  from,
+  to,
+  callId,
+  text,
+  open = false,
+  title,
+  actions,
+}: {
+  readonly from: MessageSender;
+  readonly to: MessageSender;
+  readonly callId: string;
+  readonly text: string;
+  readonly open?: boolean;
+  readonly title?: string | undefined;
+  readonly actions?: ((text: string) => ReactNode) | undefined;
+}) {
+  const senders = useContext(SendersContext);
+  const sender = shownSender(from, senders);
+  const receiver = shownSender(to, senders);
+  return (
+    <NamedMessage
+      // This chat is the sender's own: only the other name leads somewhere.
+      names={
+        <>
+          <span className="message-sender">{sender.name} to </span>
+          <SenderName name={receiver.name} open={receiver.open} />
+        </>
+      }
+      hue={sender.hue}
+      text={text}
+      open={open}
+      title={title}
+      place={{ "data-call": callId }}
+      actions={actions}
+    />
+  );
+}
+
+function SenderName({
+  name,
+  open,
+}: {
+  readonly name: string;
+  readonly open: (() => void) | undefined;
+}) {
+  return open === undefined ? (
+    <span className="message-sender">{name}</span>
+  ) : (
+    <button type="button" className="message-sender" title={`Open ${name}'s chat`} onClick={open}>
+      {name}
+    </button>
+  );
+}
+
+function NamedMessage({
+  names,
+  hue,
+  text,
+  open,
+  title,
+  place,
+  actions,
+}: {
+  readonly names: ReactNode;
+  readonly hue: number | undefined;
+  readonly text: string;
+  readonly open: boolean;
+  readonly title: string | undefined;
+  /** Which message of its row it is, for a long press. */
+  readonly place: { readonly "data-part": number } | { readonly "data-call": string };
+  readonly actions: ((text: string) => ReactNode) | undefined;
+}) {
+  return (
+    <div className="message-from" {...botColorProps(hue)}>
+      <div className="message-names">{names}</div>
+      <article
+        className={`transcript-message transcript-message--from${
+          hue === undefined ? " transcript-message--neutral" : ""
+        }`}
+        {...place}
+        title={title}
+      >
+        <Fold open={open}>
+          <Markdown text={text} />
+        </Fold>
+      </article>
+      {actions?.(text)}
+    </div>
+  );
 }
 
 /** How many lines of a long message show before Show more. */

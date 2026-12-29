@@ -11,7 +11,13 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { botColorProps, useBotColors } from "./chat-colors.ts";
-import { IncomingMessages, type Senders, SendersContext, shownSender } from "./IncomingMessage.tsx";
+import {
+  IncomingMessages,
+  type Senders,
+  SendersContext,
+  SentMessage,
+  shownSender,
+} from "./IncomingMessage.tsx";
 import { useModalLayer } from "./modal-layer.ts";
 import { useMedia } from "./useMedia.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -54,7 +60,7 @@ import {
   withService,
 } from "../lib/failed-call.ts";
 import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
-import type { MessageOrigin } from "../lib/message-origin.ts";
+import { type MessageOrigin, type MessageSender, sentTo } from "../lib/message-origin.ts";
 import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
 import { seenEntry } from "./session/seen.ts";
 import { type PendingRow, pendingRows } from "./session/sending.ts";
@@ -199,8 +205,13 @@ export function Transcript({ session, showSystem, readOnly, onOpenConversation }
       place === null
         ? undefined
         : (entry?.origin ?? pressed?.input?.origin)?.parts[Number.parseInt(place, 10)];
+    // Or one this chat's bot sent to another.
+    const sent = entry?.toolCalls?.find(
+      ({ callId }) => callId === message.getAttribute("data-call"),
+    );
     const images = entry?.images ?? (pressed === undefined ? undefined : ownPictures(pressed));
     const text =
+      sentText(sent) ??
       part?.text ??
       entry?.caption ??
       entry?.rawText ??
@@ -211,12 +222,13 @@ export function Transcript({ session, showSystem, readOnly, onOpenConversation }
           : undefined
         : pendingText(pressed, showSystem));
     if (text === undefined || (text.length === 0 && !images?.length)) return;
-    const hue = part === undefined ? undefined : shownSender(part.from, senders).hue;
+    const from = sent === undefined ? part?.from : chatSender(activeConversationId);
+    const hue = from === undefined ? undefined : shownSender(from, senders).hue;
     const kind: HeldKind = message.classList.contains("transcript-message--assistant")
       ? "reply"
       : message.classList.contains("transcript-message--notice")
         ? "notice"
-        : part === undefined
+        : from === undefined
           ? (entry?.origin ?? pressed?.input?.origin) === undefined
             ? "owner"
             : "stored"
@@ -951,6 +963,7 @@ export function TranscriptList({
   options,
   jumpTo,
 }: TranscriptListProps) {
+  const phone = useMedia(PHONE_LAYOUT);
   const entries = hideSystem ? allEntries.filter((entry) => entry.role !== "system") : allEntries;
   const { resultsByRequest, groupedResultIds } = correlateToolResults(entries);
   const changesOf = changesUnder(entries);
@@ -961,7 +974,7 @@ export function TranscriptList({
   const checks = silentChecks(entries, options);
   const lastReply = settled ? entries.findLast(isReply)?.id : undefined;
   const seen = seenEntry(entries);
-  const folds = hideSystem ? foldTools(entries, groupedResultIds, gapsAfter) : undefined;
+  const folds = hideSystem ? foldTools(entries, groupedResultIds, gapsAfter, sends) : undefined;
 
   return (
     <ol className="transcript-list">
@@ -1000,6 +1013,61 @@ export function TranscriptList({
       })}
     </ol>
   );
+
+  /** The message a call sent, by its own words, once its result says that it was admitted. */
+  function sentBy(turn: TranscriptEntry, call: TranscriptToolCall) {
+    const done = resultsByRequest.get(turn.id)?.get(call.callId)?.toolResult;
+    const to = done === undefined || done.isError ? undefined : sentTo(done.details);
+    const text = sentText(call);
+    return to === undefined || text === undefined ? undefined : { to, text };
+  }
+
+  function sends(turn: TranscriptEntry): boolean {
+    return (turn.toolCalls ?? []).some((call) => sentBy(turn, call) !== undefined);
+  }
+
+  /** What a row's calls show, in the order they were made: lines of steps, and the messages sent between them. */
+  function turnParts(fold: readonly TranscriptEntry[]): readonly TurnPart[] {
+    const parts: TurnPart[] = [];
+    const add = (step: ToolStep): void => {
+      const last = parts.at(-1);
+      if (last?.kind === "steps") last.steps.push(step);
+      else parts.push({ kind: "steps", steps: [step] });
+    };
+    for (const turn of fold) {
+      if (turn.toolResult !== undefined) {
+        add({
+          key: `${turn.id}`,
+          call: withService(
+            { name: turn.toolResult.name, args: undefined },
+            serviceIn(turn.toolResult.details),
+          ),
+          status: toolStatus(turn, undefined, false),
+          output: turn.text,
+          result: turn,
+        });
+      }
+      for (const call of turn.toolCalls ?? []) {
+        const message = sentBy(turn, call);
+        // Making a cobot is a step of its own, before the task it was given.
+        if (message === undefined || call.name === CREATE_COBOT) {
+          const result = resultsByRequest.get(turn.id)?.get(call.callId);
+          const running = progress.get(call.callId);
+          add({
+            key: `${turn.id}-${call.callId}`,
+            call: withService(call, serviceIn(result?.toolResult?.details)),
+            status: toolStatus(result, running, runActive),
+            output: result?.text ?? running?.output,
+            result,
+          });
+        }
+        if (message !== undefined) {
+          parts.push({ kind: "sent", callId: call.callId, turn, ...message });
+        }
+      }
+    }
+    return parts;
+  }
 
   /** What stayed failed in a check whose answer told nothing of it. */
   function failedQuietly({ id }: TranscriptEntry): readonly string[] {
@@ -1059,37 +1127,22 @@ export function TranscriptList({
           {entry.toolCalls !== undefined && entry.text.length > 0 ? (
             <QuietMessage entry={entry} />
           ) : null}
-          <ToolFold
-            options={options}
-            steps={fold.flatMap((turn): ToolStep[] => {
-              if (turn.toolResult !== undefined) {
-                const { name } = turn.toolResult;
-                return [
-                  {
-                    key: `${turn.id}`,
-                    call: withService(
-                      { name, args: undefined },
-                      serviceIn(turn.toolResult.details),
-                    ),
-                    status: toolStatus(turn, undefined, false),
-                    output: turn.text,
-                    result: turn,
-                  },
-                ];
-              }
-              return (turn.toolCalls ?? []).map((call) => {
-                const result = resultsByRequest.get(turn.id)?.get(call.callId);
-                const running = progress.get(call.callId);
-                return {
-                  key: `${turn.id}-${call.callId}`,
-                  call: withService(call, serviceIn(result?.toolResult?.details)),
-                  status: toolStatus(result, running, runActive),
-                  output: result?.text ?? running?.output,
-                  result,
-                };
-              });
-            })}
-          />
+          {turnParts(fold).map((part) =>
+            part.kind === "steps" ? (
+              <ToolFold key={part.steps[0]!.key} options={options} steps={part.steps} />
+            ) : (
+              <SentMessage
+                key={`sent-${part.callId}`}
+                from={chatSender(part.turn.conversationId)}
+                to={part.to}
+                callId={part.callId}
+                text={part.text}
+                open={entry.id === jumpTo}
+                title={timeOf(part.turn)}
+                actions={phone ? undefined : copyMessage(dateOf(part.turn))}
+              />
+            ),
+          )}
         </li>
       );
     }
@@ -1529,12 +1582,14 @@ const isReply = ({ role, text, toolCalls, ended }: TranscriptEntry): boolean =>
 
 /**
  * Which entries' tool calls share a line in the quiet chat: a turn with calls, then every turn after it that only calls
- * more tools. The first maps to them all, the rest to `folded`. A gap in the transcript ends a line.
+ * more tools. The first maps to them all, the rest to `folded`. A gap in the transcript ends a line. A turn that sent
+ * a message has a row of its own, where a search can jump and a long press finds it.
  */
 function foldTools(
   entries: readonly TranscriptEntry[],
   groupedResultIds: ReadonlySet<number>,
   gapsAfter: ReadonlyMap<number, TranscriptGap>,
+  sends: (turn: TranscriptEntry) => boolean,
 ): ReadonlyMap<number, readonly TranscriptEntry[] | "folded"> {
   const folds = new Map<number, TranscriptEntry[] | "folded">();
   let open: TranscriptEntry[] | undefined;
@@ -1542,7 +1597,7 @@ function foldTools(
     if (!groupedResultIds.has(entry.id)) {
       const calls = (entry.toolCalls ?? []).length > 0;
       if (!calls && entry.toolResult === undefined) open = undefined;
-      else if (open !== undefined && (!calls || entry.text.length === 0)) {
+      else if (open !== undefined && (!calls || entry.text.length === 0) && !sends(entry)) {
         open.push(entry);
         folds.set(entry.id, "folded");
       } else {
@@ -1554,6 +1609,40 @@ function foldTools(
   }
   return folds;
 }
+
+const CREATE_COBOT = "create_cobot";
+
+/** The words of a message a call sends, as the bot wrote them. */
+function sentText(call: TranscriptToolCall | undefined): string | undefined {
+  const text = call?.args[call.name === CREATE_COBOT ? "task" : "text"];
+  return typeof text === "string" && text.trim() !== "" ? text : undefined;
+}
+
+/** The bot whose chat this is, as the sender of what it sent. Its name is looked up. */
+const chatSender = (conversationId: number): MessageSender => ({
+  name: "This bot",
+  conversationId,
+});
+
+const dateOf = ({ timestamp }: TranscriptEntry): Date | undefined =>
+  timestamp === undefined ? undefined : new Date(timestamp);
+
+const timeOf = (entry: TranscriptEntry): string | undefined => {
+  const date = dateOf(entry);
+  return date === undefined ? undefined : formatAbsoluteTime(date);
+};
+
+/** One line of tool steps, or a message sent to another bot. */
+type TurnPart =
+  | { readonly kind: "steps"; readonly steps: ToolStep[] }
+  | {
+      readonly kind: "sent";
+      readonly callId: string;
+      /** The turn that sent it. */
+      readonly turn: TranscriptEntry;
+      readonly to: MessageSender;
+      readonly text: string;
+    };
 
 interface ToolStep {
   readonly key: string;

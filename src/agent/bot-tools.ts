@@ -1,3 +1,4 @@
+import { type MessageSender, sentDetails } from "../lib/message-origin.ts";
 import { MAX_BOT_PURPOSE_CHARACTERS, MAX_PROMPT_CHARACTERS } from "../protocol.ts";
 import { waitsForApproval } from "./approvals.ts";
 import { archiveBot, archivedWith, isArchived } from "./archive.ts";
@@ -51,7 +52,11 @@ import {
 } from "./worker-control.ts";
 
 const nameField = str({ minLength: 1, maxLength: BOT_NAME_MAX });
-const result = (text: string) => ({ output: [{ type: "text" as const, text }] });
+/** `to`: where the call's message was admitted. The chat shows it from this; the model gets only the text. */
+const result = (text: string, to?: MessageSender) => ({
+  output: [{ type: "text" as const, text }],
+  ...(to === undefined ? {} : { details: sentDetails(to) }),
+});
 
 /**
  * The tool's receipt for one call: what it made (`id`) or sent work to (`id`, or `sent` once a cobot made by the same
@@ -233,9 +238,10 @@ export async function bindBotDoor(
 
 /** What `sendBotWork` did: admitted the work, or found bot work held today by a gate (spend, pause). */
 type SentWork =
-  | { readonly kind: "sent"; readonly assignmentId?: string }
+  | { readonly kind: "sent"; readonly to: MessageSender; readonly assignmentId?: string }
   | {
       readonly kind: "redirected";
+      readonly to: MessageSender;
       readonly assignmentId?: string;
       readonly stopped?: BotToolReceiptState["stopped"];
       /** MiPi is paused: the replacement starts once it isn't. */
@@ -396,6 +402,7 @@ function messageWorkResult(sent: SentWork, name: string, mode: WorkerMessage["mo
     case "sent":
       return result(
         `${mode === "steer" ? `Steered ${name}'s work` : `Sent work to ${name}`}. Its reply will follow.${REPLY_ONLY}${assignmentLabel(sent.assignmentId)}`,
+        sent.to,
       );
     case "redirected":
       if (sent.skipped !== undefined) {
@@ -407,6 +414,8 @@ function messageWorkResult(sent: SentWork, name: string, mode: WorkerMessage["mo
         `Redirected ${name} to the new work.${cancelledLabel(sent.stopped)} Answers to the cancelled work won't arrive. ${
           sent.waiting ? "The new work starts once bot work resumes." : "Its reply will follow."
         }${REPLY_ONLY}${assignmentLabel(sent.assignmentId)}`,
+        // Paused, it isn't admitted yet and may still be dropped: the other chat shows it if it starts.
+        sent.waiting ? undefined : sent.to,
       );
     default: {
       const _: never = sent;
@@ -517,8 +526,10 @@ async function sendBotWork(
   const outcome = await api
     .commit(async (tx): Promise<SentWork> => {
       const receipt = await tx.doc(BotToolReceipt, api.taskId);
+      const receiver = await tx.doc(ConversationMeta, to.id);
       const sent = (): SentWork => ({
         kind: "sent",
+        to: { name: receiver.name ?? "", conversationId: to.id },
         ...(receipt.assignmentId === undefined ? {} : { assignmentId: receipt.assignmentId }),
       });
       if (work.isSent(receipt)) return sent();
@@ -527,7 +538,6 @@ async function sendBotWork(
         return sent();
       }
       const sender = await work.sender(tx);
-      const receiver = await tx.doc(ConversationMeta, to.id);
       if (receiver.name === undefined || (await isArchived(tx, to.id))) throw new Error(work.gone);
       const inputs = await origins.runInputs(tx, api.conversationId);
       const hop = 1 + (await maxBotHop(tx, inputs));
@@ -619,6 +629,7 @@ async function sendBotWork(
     }, context);
     return {
       kind: "redirected",
+      to: outcome.to,
       ...(outcome.assignmentId === undefined ? {} : { assignmentId: outcome.assignmentId }),
       ...(stopped === undefined ? {} : { stopped }),
       waiting: record !== undefined && record.phase !== "done",
@@ -1064,6 +1075,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           case "sent":
             return result(
               `Made the cobot ${name} and sent it the task. Its reply will follow.${REPLY_ONLY}${assignmentLabel(sent.assignmentId)}`,
+              sent.to,
             );
           case "stale":
           case "refused":
