@@ -1,3 +1,4 @@
+import { AGENT_SETTINGS_KIND, AgentSettings } from "./settings.ts";
 /**
  * The gates (COD-210): may work start a model call now? Core owns the run cap (`proactive.ts`) and the spend cap and
  * pause (`spend.ts`); doors and extensions ask here, read-only, and never read those documents themselves. The one
@@ -9,7 +10,8 @@
  * The approval gate (COD-173), which holds one tool call for the owner's yes, is its own module: `approvals.ts`.
  */
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
-import type { Harness, Tx } from "./pi/durable.ts";
+import { defineSignal, type Harness, type Tx } from "./pi/durable.ts";
+import { str } from "./pi/schema.ts";
 import type { Delivery, DeliveryDestination } from "./delivery.ts";
 import {
   DEFAULT_DAILY_RUN_CAP,
@@ -32,13 +34,32 @@ import {
   providerHeldUntil,
   tellProviderLimit,
 } from "./limits.ts";
-import { afterNextChicagoMidnight, chicagoDay } from "../lib/cap-day.ts";
+import { afterNextMidnight, capDay } from "../lib/cap-day.ts";
 
 export { PAUSED_REPLY, warnOwnerOverCap } from "./spend.ts";
 export { expectProactive } from "./proactive.ts";
 
+/** A clock change can move a daily deadline in either direction. Each sleep has its own key. */
+export const CapClock = defineSignal({ name: "app.cap-clock", version: 1, schema: str() });
+
+/** Wake only tasks waiting on the cap clock, in the same commit as the profile change. */
+export async function refreshCapClock(tx: Tx, zone: string): Promise<void> {
+  let cursor: Parameters<typeof tx.scanTasks>[2];
+  do {
+    const page = await tx.scanTasks({ status: "sleeping" }, 100, cursor);
+    for (const task of page.items) {
+      if (task.state.status !== "sleeping") continue;
+      for (const signal of task.state.signals ?? []) {
+        if (signal.signal === CapClock.name) await tx.signal(task.id, CapClock, signal.key, zone);
+      }
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+}
+
 /** The documents the gates read: a commit that changes one may open or close a gate. */
 export const GATE_DOC_KINDS: readonly string[] = [
+  AGENT_SETTINGS_KIND,
   PROACTIVE_DOC_KIND,
   SPEND_DOC_KIND,
   PROVIDER_LIMIT_DOC_KIND,
@@ -54,12 +75,14 @@ export type BotWorkHold = Hold | "run-cap";
  * them, so naming it here would excuse one that is stuck (`heartbeat.ts`).
  */
 export async function readProactiveHold(harness: Harness, now: number) {
-  const [spend, limits, proactive] = await Promise.all([
+  const [spend, limits, proactive, settings] = await Promise.all([
     harness.snapshot(Spend, BACKGROUND_CONTEXT),
     harness.snapshot(ProviderLimits, BACKGROUND_CONTEXT),
     harness.snapshot(Proactive, BACKGROUND_CONTEXT),
+    harness.snapshot(AgentSettings, BACKGROUND_CONTEXT),
   ]);
-  const spendHold = spend === undefined ? undefined : holdOf(spend, now);
+  const zone = settings?.timeZone;
+  const spendHold = spend === undefined ? undefined : holdOf(spend, now, zone);
   const providerUntil = providerHeldUntil(limits, now);
   const held: Hold | undefined =
     spendHold ?? (providerUntil === undefined ? undefined : "provider-limit");
@@ -67,7 +90,7 @@ export async function readProactiveHold(harness: Harness, now: number) {
     held === "paused"
       ? undefined
       : maxDeadline(
-          spendHold === "spend-cap" ? afterNextChicagoMidnight(now) : undefined,
+          spendHold === "spend-cap" ? afterNextMidnight(now, zone) : undefined,
           providerUntil,
         );
   return { held, heldUntil, lastProactiveRun: proactive?.lastRun };
@@ -91,7 +114,7 @@ export async function measureToday(tx: Tx, now: number): Promise<void> {
 /** Whether work nobody asked for at that moment is held, as of the last measure. Changes nothing. */
 export async function heldAsMeasured(tx: Tx, now: number): Promise<Hold | undefined> {
   return (
-    holdOf(await tx.doc(Spend), now) ??
+    holdOf(await tx.doc(Spend), now, (await tx.doc(AgentSettings)).timeZone) ??
     ((await providerHoldUntil(tx, now)) === undefined ? undefined : "provider-limit")
   );
 }
@@ -99,7 +122,8 @@ export async function heldAsMeasured(tx: Tx, now: number): Promise<Hold | undefi
 /** Takes a read-only view of the background gate for the alarm planner. */
 export async function backgroundHoldNow(harness: Harness, now: number) {
   const spend = await harness.snapshot(Spend, BACKGROUND_CONTEXT);
-  const cap = spend === undefined ? undefined : holdOf(spend, now);
+  const zone = (await harness.snapshot(AgentSettings, BACKGROUND_CONTEXT))?.timeZone;
+  const cap = spend === undefined ? undefined : holdOf(spend, now, zone);
   const provider = providerHeldUntil(
     await harness.snapshot(ProviderLimits, BACKGROUND_CONTEXT),
     now,
@@ -107,7 +131,7 @@ export async function backgroundHoldNow(harness: Harness, now: number) {
   return {
     paused: cap === "paused",
     spendHeld: cap === "spend-cap",
-    until: maxDeadline(cap === "spend-cap" ? afterNextChicagoMidnight(now) : undefined, provider),
+    until: maxDeadline(cap === "spend-cap" ? afterNextMidnight(now, zone) : undefined, provider),
   };
 }
 
@@ -125,17 +149,16 @@ export async function heldUntil(
   now: number,
   botWork = false,
 ): Promise<number> {
-  if (hold === "paused") return afterNextChicagoMidnight(now);
+  const zone = (await tx.doc(AgentSettings)).timeZone;
+  if (hold === "paused") return afterNextMidnight(now, zone);
   const cap =
     hold === "spend-cap" ||
     hold === "run-cap" ||
-    holdOf(await tx.doc(Spend), now) === "spend-cap" ||
-    (botWork && !hasRound(await tx.doc(Proactive), now));
+    holdOf(await tx.doc(Spend), now, zone) === "spend-cap" ||
+    (botWork && !hasRound(await tx.doc(Proactive), now, zone));
   return (
-    maxDeadline(
-      cap ? afterNextChicagoMidnight(now) : undefined,
-      await providerHoldUntil(tx, now),
-    ) ?? now
+    maxDeadline(cap ? afterNextMidnight(now, zone) : undefined, await providerHoldUntil(tx, now)) ??
+    now
   );
 }
 
@@ -152,7 +175,9 @@ export async function holdNow(tx: Tx, now: number): Promise<Hold | undefined> {
 export async function botWorkHold(tx: Tx, now: number): Promise<BotWorkHold | undefined> {
   return (
     (await heldAsMeasured(tx, now)) ??
-    (hasRound(await tx.doc(Proactive), now) ? undefined : "run-cap")
+    (hasRound(await tx.doc(Proactive), now, (await tx.doc(AgentSettings)).timeZone)
+      ? undefined
+      : "run-cap")
   );
 }
 
@@ -168,7 +193,10 @@ export async function runCap(
 ): Promise<{ used: number; cap: number; custom?: true }> {
   const proactive = await tx.doc(Proactive);
   return {
-    used: proactive.cap?.day === chicagoDay(now) ? proactive.cap.count : 0,
+    used:
+      proactive.cap?.day === capDay(now, (await tx.doc(AgentSettings)).timeZone)
+        ? proactive.cap.count
+        : 0,
     cap: proactive.limit ?? DEFAULT_DAILY_RUN_CAP,
     ...(proactive.limitOverride === undefined ? {} : { custom: true }),
   };

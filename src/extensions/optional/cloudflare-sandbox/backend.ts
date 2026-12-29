@@ -1,3 +1,4 @@
+import { agentObjectId } from "../../../lib/identity.ts";
 /**
  * The cloud browser as a browser backend (MIPI-118): the seam's `BrowserDriver` over `MipiSandbox`'s RPC methods. The
  * tools check every address the browser lands on; the sandbox also blocks local addresses and its own ports with
@@ -89,8 +90,11 @@ export const sandboxBrowserBackend: BrowserBackendRegistration = {
   id: SANDBOX_BACKEND_ID,
   create(readBinding: ReadBinding): BrowserBackend | undefined {
     const namespace = namespaceOf(readBinding("SANDBOX"));
-    const owner = readBinding("MIPI_OWNER");
-    if (namespace === undefined || typeof owner !== "string" || owner === "") return undefined;
+    if (namespace === undefined) return undefined;
+    const owner = agentObjectId({
+      MIPI_AGENT_ID: readBinding("MIPI_AGENT_ID"),
+      MIPI_OWNER: readBinding("MIPI_OWNER"),
+    });
     // One sandbox per owner (MIPI-25): one container at a time, so one browser at once.
     const sandbox = () => namespace.getByName(owner);
     return {

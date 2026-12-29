@@ -45,6 +45,7 @@ const row = (
 
 const usage: UsageReadout = {
   day: "2026-12-08",
+  timeZone: "Asia/Tokyo",
   spent: 0.5,
   runs: { used: 3, cap: 50 },
   providers: [],
@@ -146,7 +147,7 @@ describe("Settings → Usage", () => {
     expect(failed).not.toContain("Loading usage…");
     const stale = render({ error: "Busy" });
     expect(stale).toContain("Busy");
-    expect(stale).toContain("Today (2026-12-08, Chicago)");
+    expect(stale).toContain("Today (2026-12-08, Asia/Tokyo)");
   });
 
   it("refreshes by hand, except while offline or already loading", () => {

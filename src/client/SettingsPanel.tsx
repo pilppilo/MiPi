@@ -1,3 +1,5 @@
+import { knownZone } from "../lib/when.ts";
+import { normalizeUsername, MAX_USERNAME_CHARACTERS } from "../lib/identity.ts";
 import {
   type RefObject,
   useEffect,
@@ -31,6 +33,8 @@ import {
   SettingsNavContext,
 } from "./settings-nav.tsx";
 import {
+  ActionRow,
+  FieldRow,
   ChoiceRow,
   Footnote,
   Group,
@@ -616,7 +620,15 @@ function SectionPage({
 }) {
   switch (section) {
     case "general":
-      return <GeneralSection status={status} phone={phone} push={push} disabled={disabled} />;
+      return (
+        <GeneralSection
+          models={models}
+          status={status}
+          phone={phone}
+          push={push}
+          disabled={disabled}
+        />
+      );
     case "models":
       return models === undefined ? null : (
         <SettingsModelsSection
@@ -730,6 +742,7 @@ function ThemeChoiceRow() {
 
 /** Settings → General (MIPI-130): MiPi itself, the theme, then notifications where the agent offers Web Push. */
 export function GeneralSection({
+  models,
   status,
   phone,
   push = false,
@@ -737,6 +750,7 @@ export function GeneralSection({
 }: {
   readonly status: ConnectionStatus;
   readonly phone: boolean;
+  readonly models?: ModelsProps;
   /** The agent advertises `web.push` (MIPI-134): then the Notifications group shows. */
   readonly push?: boolean;
   readonly disabled?: boolean;
@@ -745,6 +759,14 @@ export function GeneralSection({
   return (
     <Page title="General">
       <AppCard status={status} />
+      {models?.options?.ownerProfile && (
+        <OwnerGroup
+          key={JSON.stringify(models.options.ownerProfile)}
+          {...models.options.ownerProfile}
+          disabled={disabled}
+          onSave={models.actions.updateSettings}
+        />
+      )}
       <Group caption="Appearance" footnote={THEME_NOTE("device")}>
         {phone ? (
           <ThemeChoiceRow />
@@ -931,3 +953,81 @@ function ArchivedSection({
 
 const archivedTime = (at: number | undefined): string =>
   at === undefined ? "" : `Archived ${new Date(at).toLocaleString()}`;
+
+function OwnerGroup({
+  ownerName,
+  timeZone,
+  disabled,
+  onSave,
+}: {
+  readonly ownerName: string;
+  readonly timeZone: string;
+  readonly disabled: boolean;
+  readonly onSave: ModelsActions["updateSettings"];
+}) {
+  const [name, setName] = useState(ownerName);
+  const [zone, setZone] = useState(timeZone);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const locked = disabled || busy;
+  async function save() {
+    if (
+      !normalizeUsername(name) ||
+      Array.from(name.trim().normalize("NFKC")).length > MAX_USERNAME_CHARACTERS
+    )
+      return setError("Use a display name of 1–40 characters.");
+    if (!knownZone(zone.trim())) return setError("Enter a time zone such as Europe/London.");
+    setBusy(true);
+    try {
+      const result = await onSave({
+        ownerProfile: { ownerName: normalizeUsername(name), timeZone: zone.trim() },
+      });
+      setError(result.ok ? "" : result.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Group
+      caption="Owner"
+      footnote={
+        error ? (
+          <span role="alert">{error}</span>
+        ) : (
+          "Your name appears on new messages. Daily limits reset at midnight in this time zone."
+        )
+      }
+    >
+      <FieldRow label="Display name" htmlFor="owner-name">
+        <input
+          id="owner-name"
+          disabled={locked}
+          value={name}
+          onChange={(e) => setName(e.currentTarget.value)}
+        />
+      </FieldRow>
+      <FieldRow label="Time zone" htmlFor="owner-zone">
+        <input
+          id="owner-zone"
+          disabled={locked}
+          value={zone}
+          autoCapitalize="none"
+          spellCheck={false}
+          onChange={(e) => setZone(e.currentTarget.value)}
+        />
+      </FieldRow>
+      <ActionRow
+        disabled={locked}
+        onClick={() => setZone(Intl.DateTimeFormat().resolvedOptions().timeZone)}
+      >
+        Use this device’s time zone
+      </ActionRow>
+      <ActionRow
+        disabled={locked || (name === ownerName && zone === timeZone)}
+        onClick={() => void save()}
+      >
+        {busy ? "Saving…" : "Save profile"}
+      </ActionRow>
+    </Group>
+  );
+}

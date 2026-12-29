@@ -145,6 +145,25 @@ describe("provider editor and deletion", () => {
 });
 
 describe("Settings → Models & Providers", () => {
+  it("edits a supported owner profile from General", () => {
+    const html = renderToStaticMarkup(
+      createElement(SettingsPanel, {
+        conversations: [],
+        disabled: false,
+        onOpen: () => {},
+        onRestore: () => {},
+        onClose: () => {},
+        models: {
+          options: { ...options, ownerProfile: { ownerName: "Sam", timeZone: "Asia/Tokyo" } },
+          actions,
+        },
+      }),
+    );
+    expect(html).toContain('value="Sam"');
+    expect(html).toContain('value="Asia/Tokyo"');
+    expect(html).toContain("Use this device’s time zone");
+    expect(html).toContain("Save profile");
+  });
   it("appears in Settings only for an agent with models.configure", () => {
     const panel = (models?: Parameters<typeof SettingsPanel>[0]["models"]) =>
       renderToStaticMarkup(

@@ -73,7 +73,7 @@ describe("spike lock (M1, until Access)", () => {
     });
     expect(recheck.status).toBe(204);
 
-    const socket = await exports.default.fetch(url("/api/sessions/jerome"), {
+    const socket = await exports.default.fetch(url("/api/sessions/default"), {
       headers: { Upgrade: "websocket", Cookie: `other=1; ${cookie}` },
     });
     expect(socket.status).toBe(101);

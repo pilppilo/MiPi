@@ -27,20 +27,16 @@
     "run_worker_first": ["/api/*", "/v1/*", "/V1/*"],
   },
   "vars": {
-    // The one person this agent belongs to: names the single session (Durable Object) everything lives in.
-    "MIPI_OWNER": "jerome",
     // Which lane this Worker is: "production" here, "staging" in env.staging.
     "MIPI_ENV": "production",
     // OpenCode Go model id for new conversations.
     "MIPI_MODEL": "deepseek-v4.1-flash",
-    // The owner's time zone: every message is stamped with its local time.
-    "MIPI_TIMEZONE": "America/Chicago",
     // Tool profile new web and Telegram conversations start on (default, empty, pidu).
     "MIPI_PROFILE": "default",
-    // Model rounds bot work may use per Chicago day; "0" pauses it. Reminders and your own chat never count. A
+    // Model rounds bot work may use per local day; "0" pauses it. Reminders and your own chat never count. A
     // starting default: Settings → Usage overrides it, and the spend cap below, without a deploy.
     "MIPI_DAILY_RUN_CAP": "100",
-    // Dollars per Chicago day (pi-ai list prices) that work nobody asked for at that moment may spend: reminders, the
+    // Dollars per local day (pi-ai list prices) that work nobody asked for at that moment may spend: reminders, the
     // memory pass, model-written titles. Your own messages still go through. "off" (or empty): no cap.
     "MIPI_DAILY_SPEND_CAP": "1",
     // "1" holds every model call: doors refuse messages and reminders go out as plain text or wait. "0": running.
@@ -100,10 +96,8 @@
         },
       ],
       "vars": {
-        "MIPI_OWNER": "jerome",
         "MIPI_ENV": "staging",
         "MIPI_MODEL": "deepseek-v4.1-flash",
-        "MIPI_TIMEZONE": "America/Chicago",
         "MIPI_PROFILE": "default",
         "MIPI_DAILY_RUN_CAP": "100",
         "MIPI_DAILY_SPEND_CAP": "1",

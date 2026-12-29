@@ -95,16 +95,19 @@ export class ConversationSummaries {
   readonly docKinds: ReadonlySet<string>;
   readonly #sources: readonly ConversationSummarySource[];
   /** The owner's name as their messages are stamped (`ownerName`). */
-  readonly #owner: string;
+  readonly #owner: () => string;
 
-  constructor(sources: readonly ConversationSummarySource[] = [], owner = "") {
+  constructor(
+    sources: readonly ConversationSummarySource[] = [],
+    owner: string | (() => string) = "",
+  ) {
     const names = new Set<string>();
     for (const { name } of sources) {
       if (names.has(name)) throw new Error(`Conversation summary "${name}" is registered twice`);
       names.add(name);
     }
     this.#sources = sources;
-    this.#owner = owner;
+    this.#owner = typeof owner === "string" ? () => owner : owner;
     this.docKinds = new Set(sources.flatMap(({ docKinds }) => docKinds));
   }
 
@@ -125,7 +128,7 @@ export class ConversationSummaries {
           tx,
           conversationId,
           after,
-          (entry) => ResetEntry.is(entry) || isOwnersMessage(entry, this.#owner),
+          (entry) => ResetEntry.is(entry) || isOwnersMessage(entry, this.#owner()),
         ),
     };
     for (const source of this.#sources) {

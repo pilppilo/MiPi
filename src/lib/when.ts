@@ -50,14 +50,20 @@ const UNITS: Record<string, number> = {
 
 /** Whether a time zone name is one this system knows. */
 export function knownZone(zone: string): boolean {
+  if (!/^[A-Za-z]/.test(zone)) return false;
+  if (clocks.has(zone)) return true;
   try {
-    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    clockIn(zone);
 
     return true;
   } catch {
     return false;
   }
 }
+
+export const DEFAULT_TIME_ZONE = "UTC";
+export const ownerTimeZone = (zone?: string): string =>
+  zone !== undefined && knownZone(zone) ? zone : DEFAULT_TIME_ZONE;
 
 /** One formatter per zone: making one costs far more than using it, and a repeat's next times use it hundreds of times. */
 const clocks = new Map<string, Intl.DateTimeFormat>();
@@ -77,6 +83,7 @@ function clockIn(zone: string): Intl.DateTimeFormat {
       second: "numeric",
       weekday: "short",
     });
+    if (clocks.size >= 32) clocks.delete(clocks.keys().next().value!);
     clocks.set(zone, format);
   }
 

@@ -17,7 +17,7 @@ import { Spend } from "../src/agent/spend.ts";
 import { readUsage } from "../src/agent/usage.ts";
 import { opencodeGoExtension } from "../src/extensions/optional/opencode-go/index.ts";
 import { goLimit } from "../src/extensions/optional/opencode-go/limit.ts";
-import { afterNextChicagoMidnight, chicagoDay } from "../src/lib/cap-day.ts";
+import { afterNextMidnight, capDay } from "../src/lib/cap-day.ts";
 import { parseUsageReadout } from "../src/protocol.ts";
 
 const GO_ERROR =
@@ -324,9 +324,9 @@ describe("provider limits", () => {
     const harness = await Harness.open(new MemoryStorage(), compose().options, ctx);
     try {
       await harness.commit(async (tx) => {
-        Object.assign(await tx.doc(Spend), { limit: 1, day: chicagoDay(now), spent: 1 });
+        Object.assign(await tx.doc(Spend), { limit: 1, day: capDay(now), spent: 1 });
         const limits = await tx.doc(ProviderLimits);
-        const midnight = afterNextChicagoMidnight(now);
+        const midnight = afterNextMidnight(now);
         limits.entries = {
           faux: { label, at: now },
           other: { label: "Other", at: now, resetAt: midnight - 1 },

@@ -23,6 +23,7 @@ import { isTransientModelFailure, TRANSIENT_REMINDER_COOLDOWN_MS } from "../../.
 import { connectorsOf } from "../../../agent/connectors.ts";
 import type { DeliveryDestination } from "../../../agent/delivery.ts";
 import {
+  CapClock,
   expectProactive,
   heldAsMeasured,
   heldUntil,
@@ -261,11 +262,14 @@ export const ScheduledReminder = defineTask<ReminderInput, ReminderState, null>(
               );
               return { status: "terminal", outcome: { status: "completed", result: null } };
             }
-            // Nowhere to push (the web): it runs once the caps reset, past Chicago midnight (or looks again then, if
+            // Nowhere to push (the web): it runs once the caps reset, past local midnight (or looks again then, if
             // still paused).
+            const until = await heldUntil(tx, held, now);
             return {
-              status: "running",
-              checkpoint: { ...state, phase: "wait", at: await heldUntil(tx, held, now) },
+              status: "sleeping",
+              until,
+              signals: [CapClock.key(crypto.randomUUID())],
+              checkpoint: { ...state, phase: "send", at: until },
             };
           }
         } else if (decision === "send") {

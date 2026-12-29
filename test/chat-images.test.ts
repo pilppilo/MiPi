@@ -212,7 +212,7 @@ it("fits a real image-only web send once, projects the watch, and reads it throu
         ? Response.json({ data: [{ id: env.MIPI_MODEL }, { id: "deepseek-v4-pro" }] })
         : new Response("offline", { status: 400 }),
     );
-  const stub = env.AGENT.getByName(env.MIPI_OWNER);
+  const stub = env.AGENT.getByName("default");
   await runInDurableObject(stub, async (instance) => {
     // Isolate the lane override to this test object. Never call a live model.
     const object = instance as unknown as { env: Env };
@@ -220,7 +220,7 @@ it("fits a real image-only web send once, projects the watch, and reads it throu
   });
   const socket = (
     await stub.fetch(
-      new Request("https://example.com/api/sessions/" + env.MIPI_OWNER, {
+      new Request("https://example.com/api/sessions/" + "default", {
         headers: { Upgrade: "websocket" },
       }),
     )

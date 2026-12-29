@@ -264,7 +264,7 @@ function Today({ usage }: { readonly usage: UsageReadout }) {
   const holds = [...holdNotices(usage, "usage"), ...(rounds === undefined ? [] : [rounds])];
   return (
     <Group
-      caption={`Today (${usage.day}, Chicago)`}
+      caption={`Today (${usage.day}${usage.timeZone ? `, ${usage.timeZone}` : ""})`}
       footnote="Spend is a list-price estimate. Each model step of a reminder, or of work one bot hands another, counts as one round; your own chat never counts."
       className="usage-today"
     >

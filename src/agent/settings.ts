@@ -13,13 +13,13 @@ export type ModelDefaults = {
   compaction?: Partial<CompactionPolicy>;
 };
 
+export type AgentDefaults = ModelDefaults & { ownerName?: string; timeZone?: string };
 export const DEFAULT_THINKING_LEVEL: ModelThinkingLevel = "low";
 
 export const AGENT_SETTINGS_KIND = "app.settings";
 
 export const AgentSettings = defineDoc<
-  ModelDefaults & {
-    timeZone?: string;
+  AgentDefaults & {
     /** The profiles' tool lists when every conversation was last given its profile's tools (`syncProfileTools`). */
     profileTools?: string;
     /** The model catalog when conversations were last moved off retired models (`replaceRetiredModels`, MIPI-105). */

@@ -9,7 +9,7 @@ import {
   section,
   type HarnessOptions,
 } from "./pi/durable.ts";
-import { AgentSettings, DEFAULT_THINKING_LEVEL, type ModelDefaults } from "./settings.ts";
+import { AgentSettings, DEFAULT_THINKING_LEVEL, type AgentDefaults } from "./settings.ts";
 import { compactionSettings } from "./pi/compaction.ts";
 import { STAMP_INSTRUCTIONS } from "./stamp.ts";
 import { personalitySection } from "./personality.ts";
@@ -96,7 +96,7 @@ export interface HarnessConfig {
   /** Tests only: other model access and default model. */
   readonly models?: HarnessOptions["models"];
   /** The Durable Object supplies the committed defaults to synchronous run policy reads. */
-  readonly modelDefaults?: () => Readonly<ModelDefaults>;
+  readonly modelDefaults?: () => Readonly<AgentDefaults>;
   readonly model?: { readonly provider: string; readonly modelId: string };
   /** The built-in and optional extensions, from the composition root (`composition.ts`). */
   readonly extensions: readonly MipiExtension[];
@@ -285,7 +285,9 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
   bindUntrustedTools(core[0]!, extensions.untrustedTools);
   const addressSources: AddressSources = {
     tools: extensions.addressTools,
-    owner: ownerName(config.readEnv?.("MIPI_OWNER")),
+    get owner() {
+      return ownerName(config.modelDefaults?.().ownerName ?? config.readEnv?.("MIPI_OWNER"));
+    },
   };
   bindAddressSources(core[0]!, addressSources);
   // A replaced extension isn't running, so its browser backends aren't made (as with vault providers).
@@ -313,7 +315,7 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
       extensions.active.flatMap(({ conversationSummary }) =>
         conversationSummary === undefined ? [] : [conversationSummary],
       ),
-      addressSources.owner,
+      () => addressSources.owner,
     ),
   );
   bindConnectors(core[0]!, connectors);
