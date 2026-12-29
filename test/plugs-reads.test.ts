@@ -86,7 +86,7 @@ const BY_NAME: Record<string, { readonly reads: string; readonly changes: string
     reads: "search_cloudflare_documentation",
     changes: "migrate_pages_to_workers_guide",
   },
-  cloudflare: { reads: "docs", changes: "" },
+  cloudflare: { reads: "docs whoami", changes: "execute submit_feedback usage_alert" },
 };
 
 describe("a plug tool told by its name", () => {

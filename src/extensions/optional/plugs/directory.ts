@@ -63,8 +63,8 @@ export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
     url: "https://mcp.cloudflare.com/mcp",
     auth: "oauth",
     description: "Manage a Cloudflare account: Workers, DNS, zones, R2, D1 and more.",
-    // Its other two, `search` and `execute`, run JavaScript.
-    readTools: ["docs"],
+    // `whoami` returns the signed-in account and takes nothing. `search` and `execute` run JavaScript: never here.
+    readTools: ["docs", "whoami"],
     docsUrl:
       "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/",
     suggestedTrust: "mine",
