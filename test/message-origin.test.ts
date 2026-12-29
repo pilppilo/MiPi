@@ -63,6 +63,12 @@ describe("who sent a message", () => {
     ["no parts", { mipi: { type: "work", parts: [] } }],
     ["no name", { mipi: { type: "work", parts: [{ from: { name: " " } }] } }],
     ["a bad id", { mipi: { type: "work", parts: [{ from: { name: "X", conversationId: "7" } }] } }],
+    ["an id of 0", { mipi: { type: "work", parts: [{ from: { name: "X", conversationId: 0 } }] } }],
+    [
+      "a negative id",
+      { mipi: { type: "work", parts: [{ from: { name: "X", conversationId: -1 } }] } },
+    ],
+    ["a blank type", { mipi: { type: " ", parts: [{ from }] } }],
     ["an unknown style", { mipi: { type: "work", style: "banner", parts: [{ from }] } }],
     [
       "a second part without text",
@@ -117,5 +123,13 @@ describe("who sent a message", () => {
   it("never takes a bot's message for a reminder", () => {
     const text = "Scheduled instruction due now: Water the plants";
     expect(read(botInput("Scout", text, ZONE, AT)).text).toBe(text);
+    // Also with no tags before it: by its stamp, and by its saved data.
+    expect(read(stampInput("plug sign-in", text, ZONE, AT))).toMatchObject({
+      text,
+      origin: { style: "notice" },
+    });
+    expect(read(text, { mipi: { type: "work", parts: [{ from }] } }).origin?.parts).toEqual([
+      { from, text },
+    ]);
   });
 });

@@ -566,12 +566,16 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
   // A user message starts with its stamp (`[speaker · time]`): the owner reads the message, not the stamp.
   const stamped: ReturnType<typeof parseStamp> =
     first?.role === "user" ? parseStamp(rawText) : { text: rawText };
-  const scheduled = first?.role === "user" ? parseScheduledInstruction(stamped.text) : undefined;
-  const role = scheduled === undefined ? messageRole(first) : "scheduled";
+  // The sender first, as for a queued input (`queuedInputs`): another sender's message is never a reminder.
   const origin =
-    role === "user"
+    first?.role === "user"
       ? messageOrigin({ data: entry.data, speaker: stamped.stamp?.speaker, text: stamped.text })
       : undefined;
+  const scheduled =
+    first?.role === "user" && origin === undefined
+      ? parseScheduledInstruction(stamped.text)
+      : undefined;
+  const role = scheduled === undefined ? messageRole(first) : "scheduled";
   const text = scheduled ?? (origin === undefined ? stamped.text : originText(origin));
   const toolCalls =
     first?.role === "assistant"

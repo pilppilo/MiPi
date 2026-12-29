@@ -77,8 +77,11 @@ interface TranscriptProps {
   readonly onOpenConversation?: (conversationId: number) => void;
 }
 
-/** Whose message was lifted, which decides its side, its look and its color. */
-type HeldKind = "owner" | "reply" | "from" | "neutral" | "notice";
+/**
+ * Whose message was lifted, which decides its side, its look and its color. `stored`: another sender's as it was stored,
+ * with the system entries.
+ */
+type HeldKind = "owner" | "reply" | "from" | "neutral" | "notice" | "stored";
 
 /** Close enough to the end to keep following it. */
 const atLatest = (transcript: HTMLElement): boolean =>
@@ -214,7 +217,9 @@ export function Transcript({ session, showSystem, readOnly, onOpenConversation }
       : message.classList.contains("transcript-message--notice")
         ? "notice"
         : part === undefined
-          ? "owner"
+          ? (entry?.origin ?? pressed?.input?.origin) === undefined
+            ? "owner"
+            : "stored"
           : hue === undefined
             ? "neutral"
             : "from";
@@ -720,6 +725,7 @@ const HELD_CLASS: Readonly<Record<HeldKind, string>> = {
   from: "transcript-message--from",
   neutral: "transcript-message--from transcript-message--neutral",
   notice: "transcript-message--assistant",
+  stored: "transcript-message--from transcript-message--neutral",
 };
 
 function HeldMessage({
@@ -860,7 +866,11 @@ function HeldMessage({
         {images?.map((src, index) => (
           <img key={index} className="chat-thumbnail" src={src} alt={"Attachment " + (index + 1)} />
         ))}
-        {text.length === 0 ? null : owner ? <MessageText text={text} /> : <Markdown text={text} />}
+        {text.length === 0 ? null : owner || kind === "stored" ? (
+          <MessageText text={text} />
+        ) : (
+          <Markdown text={text} />
+        )}
       </article>
       <div
         ref={menuRef}

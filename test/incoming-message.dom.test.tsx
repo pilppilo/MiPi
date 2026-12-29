@@ -176,6 +176,41 @@ describe("a message from another sender", () => {
     expect(writeText).toHaveBeenCalledWith("Second");
   });
 
+  it("lifts what was stored with the system entries, never in the owner's bubble", async () => {
+    phone = true;
+    const raw = "<bot_message>\nUsed **62%**\n</bot_message>";
+    const { host } = mount(
+      chat(
+        { entries: [theirs(4, reply, raw)], queued: [queued({ rawText: raw })] },
+        { showSystem: true },
+      ),
+    );
+    host.id = "root";
+    for (const row of host.querySelectorAll("li")) {
+      act(() => {
+        row.querySelector(".transcript-message")!.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            bubbles: true,
+            button: 0,
+            pointerId: 1,
+            isPrimary: true,
+          }),
+        );
+      });
+      act(() => vi.advanceTimersByTime(380));
+      const layer = document.querySelector(".held-message-layer")!;
+      expect(layer.querySelector(".transcript-message--user, .held-message-menu--end")).toBeNull();
+      expect(layer.querySelector(".transcript-message--neutral")?.textContent).toBe(raw);
+      const button = [...layer.querySelectorAll("button")].find((b) => b.textContent === "Copy")!;
+      await act(async () => click(button));
+      expect(writeText).toHaveBeenLastCalledWith(raw);
+      act(() => vi.advanceTimersByTime(2_000));
+      act(() => vi.advanceTimersByTime(2_000));
+      expect(document.querySelector(".held-message-layer")).toBeNull();
+    }
+    expect(writeText).toHaveBeenCalledTimes(2);
+  });
+
   it("folds only a long one, whole in the page either way", () => {
     const code = origin([{ from: { name: "PiDu" }, text: "```\nrun\n```\n\nThe end" }]);
     const ui = mount(chat({ entries: [theirs(4, code)] }));
