@@ -65,7 +65,7 @@ describe("custom tools", () => {
       const common = {
         id: expect.stringMatching(/^reminder:\d+$/),
         conversationId: root.id,
-        zone: "America/Chicago",
+        zone: "UTC",
         destination: { kind: "web", conversationId: root.id },
       };
       expect(inputs).toEqual(
