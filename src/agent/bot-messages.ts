@@ -278,7 +278,13 @@ export async function admitBotInput(
     content: botInput(sender, text, zone, now),
     entry: sentBy({
       type: isReply ? "reply" : "work",
-      parts: [{ from: { name: sender, ...(from === undefined ? {} : { conversationId: from }) } }],
+      parts: [
+        {
+          from: { name: sender, ...(from === undefined ? {} : { conversationId: from }) },
+          // Only where the model's copy differs, so the owner reads `</div>` and most messages are stored once.
+          ...(defang(text) === text ? {} : { text }),
+        },
+      ],
     }),
     whenBusy: steering ? "steer" : "followUp",
     ...(steering ? { whenIdle: "reject" as const } : {}),

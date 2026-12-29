@@ -41,8 +41,16 @@ export interface MessageOrigin {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const isConversationId = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+/** Whether data from storage or the wire names a sender: a name that isn't blank and, if any, a conversation's id. */
+export function isMessageSender(value: unknown): value is MessageSender {
+  if (!isRecord(value)) return false;
+  const { name, conversationId: id } = value;
+  return (
+    typeof name === "string" &&
+    name.trim() !== "" &&
+    (id === undefined || (typeof id === "number" && Number.isSafeInteger(id) && id > 0))
+  );
+}
 
 /** `text` without `head` and `tail`, only when it is exactly those around something; otherwise as it is. */
 const unfence = (text: string, head: string, tail: string): string =>
@@ -70,11 +78,9 @@ function savedOrigin(data: unknown, text: string): MessageOrigin | undefined {
   if (!Array.isArray(parts) || parts.length === 0) return undefined;
   const read: OriginPart[] = [];
   for (const part of parts as readonly unknown[]) {
-    if (!isRecord(part) || !isRecord(part["from"])) return undefined;
+    if (!isRecord(part) || !isMessageSender(part["from"])) return undefined;
     const { name, conversationId } = part["from"];
     const own = part["text"];
-    if (typeof name !== "string" || name.trim() === "") return undefined;
-    if (conversationId !== undefined && !isConversationId(conversationId)) return undefined;
     if (own === undefined ? parts.length > 1 : typeof own !== "string") return undefined;
     read.push({
       from: {

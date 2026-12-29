@@ -16,6 +16,7 @@ import {
 import { assertValidOp, MODEL_THINKING_LEVELS, type Op } from "./agent/pi/shared.ts";
 import type { BrowserRequest } from "./lib/browser.ts";
 import {
+  isMessageSender,
   type MessageOrigin,
   messageOrigin,
   type MessageSender,
@@ -3046,15 +3047,10 @@ const naturalOf = (value: unknown, label: string): number => {
 };
 
 function parseSender(value: unknown): MessageSender {
-  if (!isRecord(value) || typeof value.name !== "string") {
-    throw new Error("Search sender is invalid");
-  }
-  return {
-    name: value.name,
-    ...(value.conversationId === undefined
-      ? {}
-      : { conversationId: naturalOf(value.conversationId, "Search sender's conversation") }),
-  };
+  // As strict as the stored data it comes from (`messageOrigin`).
+  if (!isMessageSender(value)) throw new Error("Search sender is invalid");
+  const { name, conversationId } = value;
+  return { name, ...(conversationId === undefined ? {} : { conversationId }) };
 }
 
 function parseHistoryHit(value: unknown): HistorySearchHit {
