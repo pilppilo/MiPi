@@ -609,6 +609,31 @@ tick(() => require("node:fs").writeFileSync("ticking", ""));
     if (windows) {
       await checkGitBashCancel(pcEnv);
       await checkExitedBeforeTimeout(pcEnv);
+      const node = '"$SMOKE_NODE" ticker.cjs & while [ ! -f ticking ]; do kill -0 $! || exit 99; sleep 0.05; done; exit 3';
+      const variants = {
+        old: "(i=0; while [ $i -lt 1500 ]; do echo tick; sleep 0.02; i=$((i+1)); done) & exit 3",
+        draft: "(exec 9< <(sleep 40); end=$((SECONDS+30)); while [ $SECONDS -lt $end ]; do echo tick; read -t 0.02 -u 9; done) & exit 3",
+        node,
+      };
+      for (let i = 0; i < 20; i += 1) {
+        for (const [name, command] of Object.entries(variants)) {
+          rmSync(join(rootDir, "ticking"), { force: true });
+          let last;
+          let gap = 0;
+          let ticks = 0;
+          const began = performance.now();
+          let first;
+          const r = await pcEnv.exec(command, { timeout: 5, env: { SMOKE_NODE: process.execPath }, onOutput: (t) => {
+            const now = performance.now();
+            first ??= now - began;
+            if (last !== undefined) gap = Math.max(gap, now - last);
+            last = now;
+            ticks += t.split("tick").length - 1;
+          } }, BACKGROUND_CONTEXT);
+          const good = !r.ok && r.error.code === "timeout" && r.error.exited?.exitCode === 3;
+          console.log(`BENCH ${name} ${good ? "good" : "BAD"} first=${first?.toFixed(0)} gap=${gap.toFixed(0)} ticks=${ticks} exited=${r.ok ? "-" : r.error.exited?.afterMs} took=${(performance.now() - began).toFixed(0)} ${good ? "" : JSON.stringify(r)}`);
+        }
+      }
       return;
     }
 
