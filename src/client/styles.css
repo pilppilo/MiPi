@@ -2403,11 +2403,18 @@ li:has(> .transcript-message--assistant .message-actions) + li > .reminder-detai
   margin-block-start: 0.75rem;
 }
 
+/* A turn's own gap already keeps the messages it sent apart. */
+.transcript-turn > .message-from {
+  margin-block-start: 0;
+}
+
 .message-names {
   display: flex;
   max-inline-size: 80%;
+  /* Two long names go one under the other, not into two narrow columns. */
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 0.25rem;
+  column-gap: 0.25rem;
   margin: 0 0 0.25rem 0.25rem;
 }
 

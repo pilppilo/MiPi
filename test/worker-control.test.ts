@@ -221,63 +221,76 @@ describe("what a bot sent, as its own chat learns it (MIPI-253)", () => {
     }
   });
 
-  it("doesn't mark a Redirect that waits because MiPi was paused meanwhile", async () => {
-    const started = Promise.withResolvers<void>();
-    let assignment = "";
-    let pause = async () => {};
-    const { harness, main, profiles } = await open(async ({ messages }, options) => {
-      const text = lastText(messages);
-      if (text.includes("[bot:MiPi")) {
-        started.resolve();
-        // Paused as the Redirect stops this work, before the new work goes in.
-        return untilAborted(options?.signal).catch(async (error: unknown) => {
-          await pause();
-          throw error;
-        });
-      }
-      if (messages.at(-1)?.role === "toolResult") return say("Acknowledged.");
-      return text === '"start"'
-        ? tool("message_bot", { name: "Scout", text: "Old work" })
-        : tool("message_bot", {
-            name: "Scout",
-            text: "New work",
-            mode: "redirect",
-            expectedAssignmentId: assignment,
+  it.each([
+    ["paused", "The new work starts once bot work resumes."],
+    ["archived", "but the new work didn't start: Scout was archived first."],
+  ] as const)(
+    "doesn't mark a Redirect whose new work didn't go in: %s meanwhile",
+    async (why, says) => {
+      const started = Promise.withResolvers<void>();
+      let assignment = "";
+      let meanwhile = async () => {};
+      const { harness, main, profiles } = await open(async ({ messages }, options) => {
+        const text = lastText(messages);
+        if (text.includes("[bot:MiPi")) {
+          started.resolve();
+          // As the Redirect stops this work, before the new work goes in.
+          return untilAborted(options?.signal).catch(async (error: unknown) => {
+            await meanwhile();
+            throw error;
           });
-    });
-    pause = () =>
-      harness.commit(async (tx) => {
-        (await tx.doc(Spend)).paused = true;
-      }, ctx);
-    try {
-      const id = await harness.commit(
-        (tx) =>
-          createBot(
-            tx,
-            { kind: "bot", name: "Scout", purpose: "Notes", profile: "empty", createdBy: "owner" },
-            profiles,
-          ),
-        ctx,
-      );
-      await send(main, "web:start", "start");
-      await started.promise;
-      assignment = (await workerPending(harness, id))[0]!.assignmentId!;
-      const submission = await main.submit(
-        { type: "input", requestId: "web:redirect", content: "redirect" },
-        ctx,
-      );
-      await submission.wait(ctx);
-      await eventually(async () => (await sentIn(harness, main)).length === 2, "the Redirect");
-      expect(await sentIn(harness, main)).toEqual([
-        { name: "Scout", conversationId: id },
-        undefined,
-      ]);
-      const page = await main.entries({ order: "descending" }, 20, undefined, ctx);
-      expect(JSON.stringify(page.items)).toContain("The new work starts once bot work resumes.");
-    } finally {
-      await harness.close(ctx);
-    }
-  });
+        }
+        if (messages.at(-1)?.role === "toolResult") return say("Acknowledged.");
+        return text === '"start"'
+          ? tool("message_bot", { name: "Scout", text: "Old work" })
+          : tool("message_bot", {
+              name: "Scout",
+              text: "New work",
+              mode: "redirect",
+              expectedAssignmentId: assignment,
+            });
+      });
+      try {
+        const id = await harness.commit(
+          (tx) =>
+            createBot(
+              tx,
+              {
+                kind: "bot",
+                name: "Scout",
+                purpose: "Notes",
+                profile: "empty",
+                createdBy: "owner",
+              },
+              profiles,
+            ),
+          ctx,
+        );
+        meanwhile = () =>
+          harness.commit(async (tx) => {
+            if (why === "paused") (await tx.doc(Spend)).paused = true;
+            else await archiveBot(tx, id, Date.now());
+          }, ctx);
+        await send(main, "web:start", "start");
+        await started.promise;
+        assignment = (await workerPending(harness, id))[0]!.assignmentId!;
+        const submission = await main.submit(
+          { type: "input", requestId: "web:redirect", content: "redirect" },
+          ctx,
+        );
+        await submission.wait(ctx);
+        await eventually(async () => (await sentIn(harness, main)).length === 2, "the Redirect");
+        expect(await sentIn(harness, main)).toEqual([
+          { name: "Scout", conversationId: id },
+          undefined,
+        ]);
+        const page = await main.entries({ order: "descending" }, 20, undefined, ctx);
+        expect(JSON.stringify(page.items)).toContain(says);
+      } finally {
+        await harness.close(ctx);
+      }
+    },
+  );
 });
 
 describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
