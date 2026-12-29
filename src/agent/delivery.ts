@@ -15,6 +15,7 @@
  *   `PushSummary`, never a message's text, and is never a place a message is sent. `tellOwner` notifies alongside the
  *   doors it sends to, when the notice carries a summary.
  */
+import type { StartedBy } from "./bot-hops.ts";
 import type { PrivateOriginEntry } from "./egress-lock.ts";
 import type { Tx } from "./pi/durable.ts";
 
@@ -32,6 +33,8 @@ export type DeliveryMessage = {
   readonly proactive?: { readonly sourceId: string };
   /** Highest hop of the turn that answered, for bot follow-ups. */
   readonly botHop?: number;
+  /** Who started the work the bot's answer, or a notice about it, is for (MIPI-246). Absent: nobody the owner's. */
+  readonly startedBy?: StartedBy;
   readonly ownerReply?: DeliveryDestination;
   /**
    * A bot's answer to another bot (MIPI-119): the replying bot's chat could still see untrusted content, and the hosts

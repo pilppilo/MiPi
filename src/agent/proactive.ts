@@ -83,7 +83,15 @@ import type { Providers } from "./providers.ts";
 import { contextTouched } from "./untrusted.ts";
 import { originsToCarry } from "./egress-lock.ts";
 import { type AddressSources, NO_ADDRESS_SOURCES, seenToCarry } from "./seen-addresses.ts";
-import { BOT_REPLY_KIND, BotHops, isBotWork, maxBotHop } from "./bot-hops.ts";
+import {
+  BOT_REPLY_KIND,
+  BotHops,
+  BotWorkStarters,
+  isBotWork,
+  maxBotHop,
+  type StartedBy,
+} from "./bot-hops.ts";
+import { startedBy } from "./origin.ts";
 import { isSuperseded } from "./worker-epochs.ts";
 
 export { afterNextChicagoMidnight, CAP_ZONE, chicagoDay } from "../lib/cap-day.ts";
@@ -1102,6 +1110,13 @@ export async function reconcileAnswers(
             ...(alsoAnswers.length === 0 ? {} : { alsoAnswers }),
           },
         };
+  /** Who started these inputs, for a message back to the bot that sent them (MIPI-246). */
+  const starterFor = async (
+    submissionIds: readonly number[],
+  ): Promise<{ readonly startedBy?: StartedBy }> => {
+    const starter = startedBy(await origins.inputsOf(tx, submissionIds));
+    return starter === undefined ? {} : { startedBy: starter };
+  };
   /** The other live assignments of the same worker and parent that one answer covers: a run can answer several together. */
   const alsoAnswered = async (
     input: ProactiveState["pending"][number],
@@ -1170,6 +1185,16 @@ export async function reconcileAnswers(
               group.map((item) => item.input),
             ),
             ...(prefer === undefined ? {} : { ownerReply: prefer }),
+            // The weakest of the work it is about: everything from this parent in the run.
+            ...(await starterFor(
+              group.flatMap((item) =>
+                item.input.destination.kind === BOT_REPLY_KIND &&
+                item.input.conversationId === input.conversationId &&
+                item.input.destination.conversationId === input.destination.conversationId
+                  ? [item.input.submissionId]
+                  : [],
+              ),
+            )),
             ...botAssignmentOf(input, await alsoAnswered(input, group)),
           });
           return;
@@ -1300,6 +1325,8 @@ export async function reconcileAnswers(
               : `${notice}\n\n${text}`,
           botHop: await maxBotHop(tx, run?.inputs ?? group.map(({ input }) => input)),
           ...(input.ownerReply === undefined ? {} : { ownerReply: input.ownerReply }),
+          // Every input of the run counts, the relay's beside it too. One that wasn't recorded is nobody's.
+          ...(await starterFor(run?.inputs.map(({ submissionId }) => submissionId) ?? [])),
           // What the answering bot's chat holds goes with its answer (MIPI-119): read now, as it answered.
           ...((await contextTouched(tx, input.conversationId as ConversationId, untrustedTools))
             ? { tainted: true as const }
@@ -1439,6 +1466,7 @@ export async function reconcileAnswers(
         await send(destination, {
           ...message,
           ...(prefer === undefined ? {} : { ownerReply: prefer }),
+          ...(await starterFor([input.submissionId])),
           ...botAssignmentOf(input),
         });
       }
@@ -1516,7 +1544,11 @@ export async function reconcileAnswers(
   );
   if (botIds.length > 0) {
     const hops = await tx.doc(BotHops);
-    for (const id of botIds) delete hops[id];
+    const starters = await tx.doc(BotWorkStarters);
+    for (const id of botIds) {
+      delete hops[id];
+      delete starters[id];
+    }
   }
   for (const { source, ids } of settledDirect) await source.clearSettled(tx, ids);
   proactive.pending = keptPending;

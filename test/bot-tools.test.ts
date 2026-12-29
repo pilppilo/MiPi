@@ -16,12 +16,14 @@ import {
   type Conversation,
   type ConversationId,
   type SubmissionId,
+  type ToolExecutionApi,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { AnswerSettlement } from "../src/agent/answers.ts";
 import { approvalsIn, describeApproval, resolveApproval } from "../src/agent/approvals.ts";
 import { scheduleTool } from "../src/extensions/builtin/reminders/schedule.ts";
 import { webFetchExtension } from "../src/extensions/builtin/web-fetch/index.ts";
+import { handoffGate } from "../src/agent/untrusted-gate.ts";
 import { contextTouched, markInputUntrusted, UntrustedMark } from "../src/agent/untrusted.ts";
 import {
   mergeOriginEntries,
@@ -29,7 +31,6 @@ import {
   readOriginEntries,
   readOrigins,
 } from "../src/agent/egress-lock.ts";
-import { ApprovalSummaryDoc } from "../src/agent/approvals.ts";
 import { BOT_HOP_LIMIT, BotHops } from "../src/agent/bot-hops.ts";
 import { BotReplies, admitBotInput, activeAssignmentIds } from "../src/agent/bot-messages.ts";
 import {
@@ -131,42 +132,39 @@ describe("main bot tools", () => {
     { kind: "cobot", locked: false },
     { kind: "cobot", locked: true },
   ] as const)(
-    "checks $kind steering before approval (egress locked: $locked) and rechecks after it",
+    "checks a $kind steer's target, and sends it with no card (egress locked: $locked)",
     async ({ kind, locked }) => {
       const started = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       const results: string[] = [];
       const assignmentId = "live-assignment";
-      const { harness, main, profiles, connectors, extensions } = await open(
-        async ({ messages }) => {
-          const last = messages.at(-1)!;
-          const text = JSON.stringify(last.content);
-          if (text.includes("[bot:Parent") && text.includes("Original task")) {
-            started.resolve();
-            await release.promise;
-            return say("Original done.");
-          }
-          if (text.includes("[bot:Parent")) return say("Correction done.");
-          if (last.role === "toolResult") {
-            results.push(text);
-            return say("Acknowledged.");
-          }
-          if (text === '"taint"') return say("Read.");
-          if (text === '"list"') return tool("list_cobots");
-          return tool(`message_${kind}`, {
-            name: "Scout",
-            text: "Correct the task",
-            mode: "steer",
-            expectedAssignmentId:
-              text === '"stale"'
-                ? "old-assignment"
-                : text === '"blank"'
-                  ? "   "
-                  : `  ${assignmentId}  `,
-          });
-        },
-        true,
-      );
+      const { harness, main, profiles, connectors } = await open(async ({ messages }) => {
+        const last = messages.at(-1)!;
+        const text = JSON.stringify(last.content);
+        if (text.includes("[bot:Parent") && text.includes("Original task")) {
+          started.resolve();
+          await release.promise;
+          return say("Original done.");
+        }
+        if (text.includes("[bot:Parent")) return say("Correction done.");
+        if (last.role === "toolResult") {
+          results.push(text);
+          return say("Acknowledged.");
+        }
+        if (text === '"taint"') return say("Read.");
+        if (text === '"list"') return tool("list_cobots");
+        return tool(`message_${kind}`, {
+          name: "Scout",
+          text: "Correct the task",
+          mode: "steer",
+          expectedAssignmentId:
+            text === '"stale"'
+              ? "old-assignment"
+              : text === '"blank"'
+                ? "   "
+                : `  ${assignmentId}  `,
+        });
+      }, true);
       try {
         const parentId =
           kind === "bot"
@@ -239,57 +237,23 @@ describe("main bot tools", () => {
           observation.detach();
           return { graph: observation.value, refs: approvalsIn(observation.value) };
         };
-        // A page read earlier, or private data, doesn't ask (MIPI-224): an input of this run that brings content does.
-        const ask = async (requestId: string) => {
-          await harness.commit((tx) => markInputUntrusted(tx, parentId, requestId), ctx);
-          const submission = await parent.submit(
-            { type: "input", requestId, content: "valid" },
-            ctx,
-          );
-          let asked = await pending();
-          for (let attempt = 0; attempt < 400 && asked.refs.length === 0; attempt++) {
-            await new Promise((resolve) => setTimeout(resolve, 5));
-            asked = await pending();
-          }
-          expect(asked.refs).toHaveLength(1);
-          const ref = asked.refs[0]!;
-          const summary = `Steer ${kind === "cobot" ? "the cobot " : ""}Scout: "Correct the task" (assignment ${assignmentId})`;
-          expect((await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx))?.summary).toContain(
-            summary,
-          );
-          const card = await describeApproval(harness, ref, extensions.tools, ctx);
-          expect(card?.summary).toContain(summary);
-          // The reason is the outside content, also in a chat that holds private data.
-          expect(card?.summary).not.toContain("mail.example");
-          expect(card?.reasonCode).toBe("outside-content");
-          return { submission, ...asked, ref };
-        };
-        const approve = async (asked: Awaited<ReturnType<typeof ask>>) => {
-          await resolveApproval(
-            harness,
-            asked.graph,
-            asked.ref.id,
-            { decision: "approve", decidedBy: "web" },
-            Date.now(),
-            ctx,
-          );
-          expect((await asked.submission.wait(ctx)).status).toBe("done");
-        };
         if (kind === "cobot") {
           await send(parent, "web:list", "list");
           expect(results.at(-1)).toContain(`- assignment ${assignmentId} (active): `);
         }
         if (locked) {
           await send(parent, "relay:stale", "stale");
-          expect(results.at(-1)).toContain("this chat holds private data from mail.example");
+          expect(results.at(-1)).toContain("includes a relay message");
         }
         for (const invalid of ["blank", "stale"]) {
           await send(parent, `web:${invalid}`, invalid);
           expect(results.at(-1)).toContain("already finished or changed");
           expect((await pending()).refs).toEqual([]);
         }
-        const valid = await ask("web:valid");
-        await approve(valid);
+        // An input of this run brings outside content: the mark goes with the work, and nobody is asked (MIPI-246).
+        await harness.commit((tx) => markInputUntrusted(tx, parentId, "web:valid"), ctx);
+        await send(parent, "web:valid", "valid");
+        expect((await pending()).refs).toEqual([]);
         expect(results.at(-1)).toContain(assignmentId);
         const workerInputs = (await harness.snapshot(Proactive, ctx))!.pending.filter(
           (input) => input.conversationId === workerId,
@@ -301,17 +265,13 @@ describe("main bot tools", () => {
         expect(await harness.commit((tx) => readOriginEntries(tx, workerId), ctx)).toEqual(
           locked ? [source] : [],
         );
-        // Approved message_bot deliberately treats the exact text as trusted. Cobot work carries the parent's taint.
         const marks = (await harness.snapshot(UntrustedMark, workerId, ctx))?.taintRequests ?? [];
-        expect(marks.includes(workerInputs[1]!.reminderId)).toBe(kind === "cobot");
-        const racing = await ask("web:racing");
+        expect(marks.includes(workerInputs[1]!.reminderId)).toBe(true);
         release.resolve();
         await (await harness.submission(original, ctx))!.wait(ctx);
         await (await harness.submission(workerInputs[1]!.submissionId as SubmissionId, ctx))!.wait(
           ctx,
         );
-        await approve(racing);
-        expect(results.at(-1)).toContain("already finished or changed");
         await send(parent, "web:idle", "idle");
         expect(results.at(-1)).toContain("already finished or changed");
         expect((await pending()).refs).toEqual([]);
@@ -702,121 +662,22 @@ describe("main bot tools", () => {
     }
   });
 
-  it("doesn't ask again when an approved message_bot replays after admission (MIPI-120)", async () => {
-    const admitted = Promise.withResolvers<void>();
-    const outcomes: string[] = [];
-    const extension: MipiExtension = {
-      name: "test-gated-replay",
-      tier: "optional",
-      pi: defineExtension({
-        name: "test-gated-replay",
-        wraps: [
-          {
-            kind: "tool",
-            tool: "message_bot",
-            wrap: (tool) => ({
-              ...tool,
-              execute: async (args, api, context) => {
-                const outcome = await tool.execute(args, api, context);
-                // Only a park has a `kind` (a result types it as never), so no `in` check is needed.
-                const parked = outcome.kind === "sleep";
-                outcomes.push(parked ? "park" : "sent");
-                if (!parked && outcomes.filter((kind) => kind === "sent").length === 1) {
-                  admitted.resolve();
-                  // The harness closes the interrupted invocation after admission and before it returns.
-                  await awaitWithContext(new Promise<never>(() => {}), context);
-                }
-                return outcome;
-              },
-            }),
-          },
-        ],
-      }),
-    };
-    let delegated = 0;
-    const { harness, main, profiles, options, storage } = await open(
-      ({ messages }) => {
-        const last = messages.at(-1)!;
-        if (last.role === "toolResult") return say("Acknowledged.");
-        if (JSON.stringify(last.content).includes("[bot:MiPi")) {
-          delegated++;
-          return say("Ready.");
-        }
-        return fauxAssistantMessage(
-          [
-            fauxToolCall("web_fetch", { url: "file:///test.txt" }),
-            fauxToolCall("message_bot", { name: "PiDu", text: "Read the notes." }),
-          ],
-          { stopReason: "toolUse" },
-        );
-      },
-      true,
-      new ReopenableMemoryStorage(),
-      [webFetchExtension, extension],
-    );
-    let ownerSubmission: SubmissionId;
-    try {
-      await harness.commit(
-        (tx) =>
-          createBot(
-            tx,
-            {
-              kind: "bot",
-              name: "PiDu",
-              purpose: "Read notes",
-              profile: "empty",
-              createdBy: "owner",
-            },
-            profiles,
-          ),
-        ctx,
-      );
-      ownerSubmission = (
-        await main.submit(
-          { type: "input", requestId: "web:gated", content: "Read and delegate." },
-          ctx,
-        )
-      ).id;
-      let graph;
-      let refs: ReturnType<typeof approvalsIn> = [];
-      for (let attempt = 0; attempt < 400 && refs.length === 0; attempt++) {
-        const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
-        observation.detach();
-        graph = observation.value;
-        refs = approvalsIn(graph);
-        if (refs.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
-      }
-      expect(refs).toHaveLength(1);
-      await resolveApproval(
-        harness,
-        graph!,
-        refs[0]!.id,
-        { decision: "approve", decidedBy: "web" },
-        Date.now(),
-        ctx,
-      );
-      await admitted.promise;
-      expect((await harness.snapshot(Proactive, ctx))?.pending).toHaveLength(1);
-    } finally {
-      await harness.close(ctx);
-    }
-    const reopened = await Harness.open(storage, options, ctx);
-    try {
-      await reopened.resume();
-      const owner = (await reopened.submission(ownerSubmission!, ctx))!;
-      expect((await owner.wait(ctx)).status).toBe("done");
-      await reopened.waitForIdle(ctx);
-      // Asked once, sent once, and the replay after the restart went to its receipt without a second card.
-      expect(outcomes).toEqual(["park", "sent", "sent"]);
-      const observation = await reopened.observeTaskGraph({ advance() {}, end() {} }, ctx);
-      observation.detach();
-      expect(approvalsIn(observation.value)).toEqual([]);
-      expect(delegated).toBe(1);
-      expect((await reopened.snapshot(Proactive, ctx))?.cap?.count).toBe(1);
-    } finally {
-      await reopened.close(ctx);
-    }
-  });
+  it.each(["approve", "deny"] as const)(
+    "takes the owner's answer to an older build's card for handing on work (%s)",
+    async (decision) => {
+      // That build asked, and the owner answered after the upgrade: the call wakes in this one.
+      const api = {
+        taskId: 7,
+        wake: { reason: "signal" },
+        now: () => 1,
+        readSignal: async () => ({
+          kind: "value",
+          value: { decision, decidedBy: "web", decidedAt: 1 },
+        }),
+      } as unknown as ToolExecutionApi;
+      expect((await handoffGate(api, ctx)).kind).toBe(decision === "approve" ? "go" : "return");
+    },
+  );
 
   it("rejects door binding in an owner turn that called an untrusted tool", async () => {
     const { harness, main } = await open(({ messages }) => {
@@ -844,7 +705,7 @@ describe("main bot tools", () => {
   });
 
   it.each(["deny", "approve"] as const)(
-    "asks before message_bot and schedule in a turn that read a page (MIPI-120, %s)",
+    "asks before schedule in a turn that read a page, and hands work on with the mark (MIPI-120, MIPI-246, %s)",
     async (decision) => {
       const { harness, main, profiles, extensions } = await open(({ messages }) => {
         if (messages.at(-1)?.role === "toolResult") return say("Done.");
@@ -858,7 +719,7 @@ describe("main bot tools", () => {
         );
       });
       try {
-        await harness.commit(
+        const pidu = await harness.commit(
           (tx) =>
             createBot(
               tx,
@@ -871,28 +732,26 @@ describe("main bot tools", () => {
           { type: "input", requestId: "web:fetched", content: "Read the page and act on it." },
           ctx,
         );
-        // Both wait for the owner; nothing was sent or scheduled before the answer.
+        // The reminder waits for the owner; the work doesn't.
         let refs: ReturnType<typeof approvalsIn> = [];
         let graph;
-        for (let attempt = 0; attempt < 400 && refs.length < 2; attempt++) {
+        for (let attempt = 0; attempt < 400 && refs.length < 1; attempt++) {
           const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
           observation.detach();
           graph = observation.value;
           refs = approvalsIn(graph);
-          if (refs.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
+          if (refs.length < 1) await new Promise((resolve) => setTimeout(resolve, 5));
         }
-        expect(refs).toHaveLength(2);
+        expect(refs).toHaveLength(1);
         const asked = await Promise.all(
           refs.map((ref) => describeApproval(harness, ref, extensions.tools, ctx)),
         );
         expect(asked.map((ask) => ask?.summary).sort()).toEqual([
-          'Message PiDu: "Read the notes."',
           // The card names the clock time it pinned (MIPI-120 review).
           expect.stringMatching(
             /^Schedule: "Check the page again" \(in 600 seconds\), first \w{3} \d{2}:\d{2}$/,
           ),
         ]);
-        expect((await harness.snapshot(Proactive, ctx))?.pending ?? []).toHaveLength(0);
         expect(
           JSON.stringify((await main.entries({ order: "descending" }, 20, undefined, ctx)).items),
         ).not.toContain("Scheduled");
@@ -911,13 +770,17 @@ describe("main bot tools", () => {
         const results = JSON.stringify(
           (await main.entries({ order: "descending" }, 20, undefined, ctx)).items,
         );
+        expect(sent).toHaveLength(1);
+        expect(results).toContain("Sent work to PiDu");
+        await harness.waitForIdle(ctx);
+        // PiDu counts the page as its own.
+        expect(
+          await harness.commit((tx) => contextTouched(tx, pidu, extensions.untrustedTools), ctx),
+        ).toBe(true);
         if (decision === "deny") {
-          expect(sent).toHaveLength(0);
           expect(results).not.toContain("Scheduled");
-          expect(results.match(/Denied by the owner\./g)).toHaveLength(2);
+          expect(results.match(/Denied by the owner\./g)).toHaveLength(1);
         } else {
-          expect(sent).toHaveLength(1);
-          expect(results).toContain("Sent work to PiDu");
           expect(results).toContain("Scheduled");
         }
       } finally {
@@ -1065,7 +928,7 @@ describe("main bot tools", () => {
     }
   });
 
-  it("refuses schedule on a relay turn while the chat holds private data (MIPI-119), and lets the owner's through (MIPI-224)", async () => {
+  it("refuses schedule on a relay turn, and lets the owner's through while the chat holds private data (MIPI-224)", async () => {
     const { harness, main, extensions } = await open(({ messages }) => {
       if (messages.at(-1)?.role === "toolResult") return say("Done.");
       return fauxAssistantMessage(
@@ -1087,7 +950,7 @@ describe("main bot tools", () => {
       await send(main, "relay:1", "schedule it");
       expect(
         JSON.stringify((await main.entries({ order: "descending" }, 4, undefined, ctx)).items),
-      ).toContain("this chat holds private data from mail.example");
+      ).toContain("includes a relay message");
       expect((await pending()).refs).toEqual([]);
       // The owner's own turn needs no card for that alone.
       await send(main, "web:2", "schedule it");
@@ -1404,11 +1267,12 @@ describe("main bot tools", () => {
       const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
       observation.detach();
       expect(approvalsIn(observation.value)).toEqual([]);
-      expect((await harness.snapshot(Proactive, ctx))?.pending ?? []).toHaveLength(0);
+      // Work for a bot needs no card, so its length doesn't matter.
+      expect((await harness.snapshot(Proactive, ctx))?.pending ?? []).toHaveLength(1);
       const results = JSON.stringify(
         (await main.entries({ order: "descending" }, 20, undefined, ctx)).items,
       );
-      expect(results.match(/too long to show in full on an approval card/g)).toHaveLength(2);
+      expect(results.match(/too long to show in full on an approval card/g)).toHaveLength(1);
       expect(results).not.toContain("Scheduled");
     } finally {
       await harness.close(ctx);
@@ -1663,7 +1527,7 @@ describe("main bot tools", () => {
         expect(
           toolResults.slice(offset, offset + 3).every((text) => text.includes("owner-only turn")),
         ).toBe(true);
-        expect(toolResults[offset + 3]).toContain("includes a relay or bot message");
+        expect(toolResults[offset + 3]).toContain("includes a relay message");
       }
       expect((await harness.commit(liveBots, ctx)).map(({ name }) => name)).toEqual([
         "MiPi",
@@ -2053,6 +1917,7 @@ describe("main bot tools", () => {
                   sender: "PiDu",
                   text: `Hop ${hop}`,
                   hop,
+                  startedBy: "owner",
                   destination: connectors.delivery.transcriptOf(main.id),
                 },
                 Date.now(),
@@ -2385,19 +2250,11 @@ describe("main bot tools", () => {
 });
 
 describe("cobot tools (MIPI-136)", () => {
-  /** The approval cards waiting in the task graph, polled until `count` show or the wait runs out. */
-  async function approvals(harness: Harness, count = 1) {
-    let graph;
-    let refs: ReturnType<typeof approvalsIn> = [];
-    for (let attempt = 0; attempt < 400 && refs.length < count; attempt++) {
-      const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
-      observation.detach();
-      graph = observation.value;
-      refs = approvalsIn(graph);
-      if (refs.length < count) await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    return { graph: graph!, refs };
-  }
+  const cards = async (harness: Harness) => {
+    const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+    observation.detach();
+    return approvalsIn(observation.value);
+  };
 
   const cobotNamed = async (harness: Harness, parent: number, name: string) =>
     (await harness.commit((tx) => liveCobots(tx, parent as ConversationId), ctx)).find(
@@ -2477,10 +2334,10 @@ describe("cobot tools (MIPI-136)", () => {
     }
   });
 
-  it("lets a purpose bot make cobots on a clean bot turn, never its cobot, and caps them at the limit", async () => {
+  it("lets a purpose bot make cobots on work the owner started, never on other bot work or from its cobot, up to the limit", async () => {
     const toolResults: string[] = [];
     let made = 0;
-    const { harness, profiles } = await open(({ messages }) => {
+    const { harness, main, profiles, connectors } = await open(({ messages }) => {
       const last = messages.at(-1)!;
       const text = JSON.stringify(last.content);
       if (last.role === "toolResult") {
@@ -2510,9 +2367,32 @@ describe("cobot tools (MIPI-136)", () => {
         ctx,
       );
       const garden = (await harness.conversation(writer as ConversationId, ctx))!;
-      // A bot's message is an outside turn: still allowed while the chat is clean, with no card.
-      await send(garden, "bot:make-1", "make");
-      expect(toolResults[0]).toContain("Made the cobot Bed 1.");
+      const work = async (requestId: string, startedBy?: "owner") => {
+        const id = await harness.commit(
+          (tx) =>
+            admitBotInput(
+              tx,
+              garden,
+              {
+                requestId,
+                sender: "MiPi",
+                text: "make",
+                hop: 1,
+                destination: connectors.delivery.transcriptOf(main.id),
+                startedBy,
+              },
+              Date.now(),
+            ),
+          ctx,
+        );
+        await (await harness.submission(id, ctx))!.wait(ctx);
+      };
+      await work("bot:1:unmarked");
+      expect(toolResults[0]).toContain("bot work that the owner didn't start");
+      expect(await harness.commit((tx) => liveCobots(tx, writer), ctx)).toEqual([]);
+      made = 0;
+      await work("bot:1:owner", "owner");
+      expect(toolResults[1]).toContain("Made the cobot Bed 1.");
       const bed = (await cobotNamed(harness, writer, "Bed 1"))!;
       expect((await harness.snapshot(ConversationMeta, bed.id, ctx))?.createdBy).toBe("bot:Garden");
       // Its cobot isn't offered the cobot tools.
@@ -2531,7 +2411,7 @@ describe("cobot tools (MIPI-136)", () => {
     }
   });
 
-  it("asks before making a cobot after a page was read, and carries the taint and private-data hosts to it", async () => {
+  it("makes a cobot after a page was read with no card, and carries the mark and private-data hosts to it (MIPI-246)", async () => {
     const { harness, main, extensions } = await open(
       ({ messages }) => {
         const last = messages.at(-1)!;
@@ -2560,25 +2440,9 @@ describe("cobot tools (MIPI-136)", () => {
         { type: "input", requestId: "web:read-and-make", content: "Read and hand on." },
         ctx,
       );
-      const { graph, refs } = await approvals(harness);
-      expect(refs).toHaveLength(1);
-      // Nothing made before the owner says yes.
-      expect(await harness.commit((tx) => liveCobots(tx, main.id), ctx)).toEqual([]);
-      const card = await describeApproval(harness, refs[0]!, extensions.tools, ctx);
-      expect(card?.summary).toContain("Make the cobot Reader");
-      // The page is why it asks, not the private data the chat also holds (MIPI-224).
-      expect(card?.summary).not.toContain("mail.example");
-      expect(card?.reasonCode).toBe("outside-content");
-      await resolveApproval(
-        harness,
-        graph,
-        refs[0]!.id,
-        { decision: "approve", decidedBy: "web" },
-        Date.now(),
-        ctx,
-      );
       expect((await submission.wait(ctx)).status).toBe("done");
       await harness.waitForIdle(ctx);
+      expect(await cards(harness)).toEqual([]);
       const reader = (await cobotNamed(harness, main.id, "Reader"))!;
       expect(await harness.commit((tx) => readOrigins(tx, reader.id), ctx)).toEqual([
         "mail.example",
@@ -2592,7 +2456,7 @@ describe("cobot tools (MIPI-136)", () => {
     }
   });
 
-  it("refuses message_cobot in a bot turn while the chat holds private data (MIPI-119)", async () => {
+  it("refuses message_cobot in a turn of bot work the owner didn't start", async () => {
     const toolResults: string[] = [];
     const { harness, main, profiles } = await open(({ messages }) => {
       const last = messages.at(-1)!;
@@ -2615,7 +2479,7 @@ describe("cobot tools (MIPI-136)", () => {
       );
       await harness.commit((tx) => mergeOrigins(tx, main.id, ["mail.example"]), ctx);
       await send(main, "bot:locked", "go");
-      expect(toolResults[0]).toContain("this chat holds private data from mail.example");
+      expect(toolResults[0]).toContain("bot work that the owner didn't start");
       expect(await harness.commit((tx) => readOrigins(tx, notes), ctx)).toEqual([]);
     } finally {
       await harness.close(ctx);

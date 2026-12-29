@@ -2,12 +2,7 @@ import { MAX_BOT_PURPOSE_CHARACTERS, MAX_PROMPT_CHARACTERS } from "../protocol.t
 import { waitsForApproval } from "./approvals.ts";
 import { archiveBot, archivedWith, isArchived } from "./archive.ts";
 import { BOT_HOP_LIMIT, BOT_REPLY_KIND, maxBotHop } from "./bot-hops.ts";
-import {
-  activeAssignmentsFrom,
-  admitBotInput,
-  AssignmentChanged,
-  inheritedBotReply,
-} from "./bot-messages.ts";
+import { activeAssignmentsFrom, admitBotInput, AssignmentChanged } from "./bot-messages.ts";
 import {
   BOT_NAME_MAX,
   COBOT_LIMIT,
@@ -36,10 +31,11 @@ import {
 import { type Context } from "./pi/context.ts";
 import { bool, obj, oneOf, opt, str } from "./pi/schema.ts";
 import { isProfileName, PICKABLE_PROFILES, type Profiles } from "./profiles.ts";
-import { contextTouched, outsideContentCounts, untrustedToolNames } from "./untrusted.ts";
+import { outsideContentCounts } from "./untrusted.ts";
 import { mergeOriginEntries, originsToCarry, readOriginEntries } from "./egress-lock.ts";
 import { addressSourcesOf, seenToCarry } from "./seen-addresses.ts";
-import { clipForCard, UNTRUSTED_GATE_REASON, untrustedGate } from "./untrusted-gate.ts";
+import { startedBy } from "./origin.ts";
+import { clipForCard, handoffGate } from "./untrusted-gate.ts";
 import {
   beginWorkerControl,
   finishWorkerControl,
@@ -90,7 +86,8 @@ const BotToolReceipt = defineDoc<BotToolReceiptState>({
 });
 
 /**
- * An owner-only turn, a reminder's not included, whose own run read nothing from outside (MIPI-224). What the chat read
+ * An owner-only turn, a reminder's not included, whose own run read nothing from outside (MIPI-224). Work the owner
+ * started live counts as theirs, a marked answer or message as outside content (MIPI-246). What the chat read
  * in an earlier turn doesn't count, so asking again always works.
  */
 async function requireOwner(tx: Tx, api: ToolExecutionApi): Promise<void> {
@@ -434,7 +431,7 @@ function skipText({ why, reason }: NonNullable<BotToolReceiptState["skipped"]>, 
   }
 }
 
-/** Recheck before asking for approval, after the untrusted gate's egress refusal. */
+/** Checked in the gate's commit, after a turn that isn't the owner's is refused. */
 async function staleTarget(
   tx: Tx,
   target: ConversationId | undefined,
@@ -483,9 +480,10 @@ async function openWorkLines(
 
 /**
  * Hands `text` to the bot or cobot `to` as work (MIPI-136 widened it from `message_bot`): admitted there with its hop,
- * its answer expected back here as a follow-up (`BOT_REPLY_KIND`), and the egress lock going with it (MIPI-119): the
- * target holds the hosts this chat holds private data from, and with `tainted` counts the text as untrusted when this
- * chat can still see outside content. Once per call (`isSent`); the caller runs the untrusted-turn gate first. Says
+ * its answer expected back here as a follow-up (`BOT_REPLY_KIND`), and what this turn is going with it: who started it
+ * (MIPI-246), so the target follows the rules it would if they had asked it themselves; the hosts this chat holds private
+ * data from (MIPI-119); and whether this turn read outside content, which the target then counts as its own. Once per
+ * call (`isSent`); the caller runs `handoffGate` first. Says
  * `held` when a gate (spend, pause) holds bot work today, after recording it.
  */
 async function sendBotWork(
@@ -502,7 +500,6 @@ async function sendBotWork(
     readonly sender: (tx: Tx) => Promise<string>;
     readonly isSent: (receipt: BotToolReceiptState) => boolean;
     readonly markSent: (receipt: BotToolReceiptState, to: ConversationId) => void;
-    readonly tainted: boolean;
     /** The tool, for the hold's diagnostic. */
     readonly at: string;
   },
@@ -535,27 +532,22 @@ async function sendBotWork(
       const inputs = await origins.runInputs(tx, api.conversationId);
       const hop = 1 + (await maxBotHop(tx, inputs));
       if (hop > BOT_HOP_LIMIT) throw new Error(`The bot message hop limit is ${BOT_HOP_LIMIT}.`);
-      const ownerReply =
-        (await origins.replyTo(tx, api.conversationId)) ?? (await inheritedBotReply(tx, inputs));
+      const ownerReply = await origins.replyTo(tx, api.conversationId);
       const hold = await botWorkHold(tx, now);
       if (hold !== undefined) {
         if (hold === "run-cap") await tellHeld(tx, delivery, hold, ownerReply, now);
         return { kind: "held", gate: hold };
       }
-      const tainted =
-        work.tainted &&
-        (await contextTouched(
-          tx,
-          api.conversationId,
-          untrustedToolNames(api.registry),
-          api.callId,
-        ));
+      // On the owner's work only what this run read (MIPI-224): a page from an earlier turn marks no bot.
+      const tainted = await outsideContentCounts(tx, api.registry, api.conversationId, inputs);
+      const starter = startedBy(inputs);
       const assignmentId = work.mode === "steer" ? work.expectedAssignmentId : crypto.randomUUID();
       const input = {
         sender,
         text: work.text,
         hop,
         ownerReply,
+        ...(starter === undefined ? {} : { startedBy: starter }),
         destination: {
           kind: BOT_REPLY_KIND,
           conversationId: api.conversationId,
@@ -756,24 +748,6 @@ async function cobotParentName(tx: Tx, id: ConversationId): Promise<string> {
   return meta.name;
 }
 
-/** The cobot tools' card line (MIPI-120): what a page would be asking for, in full. */
-const cobotSummary = (args: Readonly<Record<string, unknown>>, verb: string): string =>
-  `${verb} ${clipForCard(String(args["name"] ?? ""))}: ${JSON.stringify(clipForCard(String(args["text"] ?? args["task"] ?? args["purpose"] ?? "")))}`;
-
-/** A steer or redirect also names the assignment the owner is being asked to amend or replace. */
-const messageSummary = (args: Readonly<Record<string, unknown>>, to: "bot" | "cobot"): string => {
-  const whom = to === "cobot" ? " the cobot" : "";
-  const assignment = clipForCard(String(args["expectedAssignmentId"] ?? "").trim());
-  switch (args["mode"]) {
-    case "steer":
-      return `${cobotSummary(args, `Steer${whom}`)} (assignment ${assignment})`;
-    case "redirect":
-      return `${cobotSummary(args, `Redirect${whom}`)} (replacing assignment ${assignment})`;
-    default:
-      return cobotSummary(args, `Message${whom}`);
-  }
-};
-
 export function botTools(profiles: () => Profiles): readonly ToolRegistration[] {
   return [
     {
@@ -861,18 +835,10 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "message_bot",
       description:
-        "Send work to a purpose bot, or use an assignment's ID to steer it while it runs, or to redirect it. Its answer will arrive later as a follow-up. If this turn read outside content, such as a web page, the owner is asked to confirm first.",
+        "Send work to a purpose bot, or use an assignment's ID to steer it while it runs, or to redirect it. Its answer will arrive later as a follow-up.",
       parameters: messageParameters,
       replay: "safe",
-      // MIPI-120: a turn that read outside content asks before handing work on, so a
-      // page can't pass its instructions to another bot, which would carry them out in a conversation of its own.
-      approval: {
-        kind: "self",
-        describe: (args) => ({
-          summary: messageSummary(args, "bot"),
-          reason: UNTRUSTED_GATE_REASON,
-        }),
-      },
+      // MIPI-246: handing work to the owner's own bot never asks. What the turn read marks the work (`sendBotWork`).
       execute: async (args, api, context) => {
         const { name, text, mode, expectedAssignmentId } = args as WorkerMessage;
         const targetAssignment = expectedAssignmentId?.trim() || undefined;
@@ -894,32 +860,20 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           if (found === api.conversationId) throw new Error("MiPi cannot message itself.");
           return found;
         };
-        // A replay of a message already sent goes on to its receipt without asking again. A fresh call is checked
-        // before it asks, so the owner never approves one that can only fail; a wake reads the answer first.
-        // A fresh call that went straight through uses the target it just checked; an approved one, or a replay, looks
-        // it up again, since the bot may have gone while the card waited (MIPI-120 review).
+        // A replay of a message already sent goes on to its receipt. A fresh call uses the target it just checked; one
+        // woken from an older build's card, or a replay, looks it up again, since the bot may have gone meanwhile.
         const checked = !sent && api.wake === undefined ? await resolveTarget() : undefined;
         if (!sent) {
-          const gate = await untrustedGate(api, context, {
-            external: "allow",
-            arguments: args,
-            stopBeforeAsking: (tx) =>
-              staleTarget(
-                tx,
-                checked as ConversationId | undefined,
-                name,
-                api,
-                mode,
-                targetAssignment,
-              ),
-            summary: async () =>
-              mode === "steer" || mode === "redirect"
-                ? messageSummary(
-                    { name, text, mode, expectedAssignmentId: targetAssignment },
-                    "bot",
-                  )
-                : undefined,
-          });
+          const gate = await handoffGate(api, context, (tx) =>
+            staleTarget(
+              tx,
+              checked as ConversationId | undefined,
+              name,
+              api,
+              mode,
+              targetAssignment,
+            ),
+          );
           if (gate.kind === "return") return gate.value;
         }
         const target = checked ?? (await resolveTarget());
@@ -934,9 +888,6 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           markSent: (receipt, id) => {
             receipt.id = id;
           },
-          // The owner asked for it, or approved this exact text when the run read a page. A page from an earlier turn leaves
-          // no mark either (MIPI-224): the main chat's would otherwise mark every bot it writes to.
-          tainted: false,
           at: "message_bot",
         });
         return messageWorkResult(sentNow, name, mode);
@@ -1014,7 +965,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
       description:
         "Make a cobot: a worker of your own with a name, a purpose (its fixed instructions) and a profile (" +
         PICKABLE_PROFILES.join(" or ") +
-        `). It works for you, with your vault access, until you archive it. Give it a task to start it now; its answer arrives later as a follow-up. At most ${COBOT_LIMIT} live cobots, each with its own name. If this turn read outside content, such as a web page, the owner is asked to confirm first.`,
+        `). It works for you, with your vault access, until you archive it. Give it a task to start it now; its answer arrives later as a follow-up. At most ${COBOT_LIMIT} live cobots, each with its own name.`,
       parameters: obj({
         name: nameField,
         purpose: str({ minLength: 1, maxLength: MAX_BOT_PURPOSE_CHARACTERS }),
@@ -1028,15 +979,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
         ),
       }),
       replay: "safe",
-      // MIPI-136: no owner-only turn (a reminder run may make one), but a turn that read outside content asks first,
-      // as `message_bot` does (MIPI-120): a page can't make a worker that holds this bot's vault access.
-      approval: {
-        kind: "self",
-        describe: (args) => ({
-          summary: cobotSummary(args, "Make the cobot"),
-          reason: UNTRUSTED_GATE_REASON,
-        }),
-      },
+      // MIPI-136: no owner-only turn (a reminder run may make one). As `message_bot`, it never asks (MIPI-246).
       execute: async (args, api, context) => {
         const { name, purpose, profile, task } = args as {
           name: string;
@@ -1064,7 +1007,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
             throw new Error(`The bot message hop limit is ${BOT_HOP_LIMIT}.`);
         };
         if (made === undefined) {
-          // A fresh call is checked before it asks, so the owner never approves one that can only fail.
+          // Before the gate: a name or a hop that can only fail says so.
           if (api.wake === undefined) {
             await api.commit(async (tx) => {
               const checked = await cobotRefusal(tx, api.conversationId, name);
@@ -1072,10 +1015,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
               await hopRefusal(tx);
             }, context);
           }
-          const gate = await untrustedGate(api, context, {
-            external: "allow",
-            arguments: args,
-          });
+          const gate = await handoffGate(api, context);
           if (gate.kind === "return") return gate.value;
         }
         const id =
@@ -1114,7 +1054,6 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           markSent: (receipt) => {
             receipt.sent = true;
           },
-          tainted: true,
           at: "create_cobot",
         });
         switch (sent.kind) {
@@ -1140,16 +1079,9 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "message_cobot",
       description:
-        "Send work to one of your live cobots by name, or use an assignment's ID to steer it while it runs, or to redirect it. Its answer will arrive later as a follow-up. If this turn read outside content, such as a web page, the owner is asked to confirm first.",
+        "Send work to one of your live cobots by name, or use an assignment's ID to steer it while it runs, or to redirect it. Its answer will arrive later as a follow-up.",
       parameters: messageParameters,
       replay: "safe",
-      approval: {
-        kind: "self",
-        describe: (args) => ({
-          summary: messageSummary(args, "cobot"),
-          reason: UNTRUSTED_GATE_REASON,
-        }),
-      },
       execute: async (args, api, context) => {
         const { name, text, mode, expectedAssignmentId } = args as WorkerMessage;
         const targetAssignment = expectedAssignmentId?.trim() || undefined;
@@ -1170,18 +1102,9 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           }, context);
         const checked = !sent && api.wake === undefined ? await resolveTarget() : undefined;
         if (!sent) {
-          const gate = await untrustedGate(api, context, {
-            external: "allow",
-            arguments: args,
-            stopBeforeAsking: (tx) => staleTarget(tx, checked, name, api, mode, targetAssignment),
-            summary: async () =>
-              mode === "steer" || mode === "redirect"
-                ? messageSummary(
-                    { name, text, mode, expectedAssignmentId: targetAssignment },
-                    "cobot",
-                  )
-                : undefined,
-          });
+          const gate = await handoffGate(api, context, (tx) =>
+            staleTarget(tx, checked, name, api, mode, targetAssignment),
+          );
           if (gate.kind === "return") return gate.value;
         }
         const target = checked ?? (await resolveTarget());
@@ -1196,7 +1119,6 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           markSent: (receipt, id) => {
             receipt.id = id;
           },
-          tainted: true,
           at: "message_cobot",
         });
         return messageWorkResult(sentNow, name, mode);

@@ -45,7 +45,7 @@ import {
   parentRequestPrefix,
   workParent,
 } from "./bot-messages.ts";
-import { BOT_REPLY_KIND } from "./bot-hops.ts";
+import { BOT_REPLY_KIND, type StartedBy } from "./bot-hops.ts";
 import type { DeliveryDestination } from "./delivery.ts";
 import type { PrivateOriginEntry } from "./egress-lock.ts";
 import { isPaused } from "./gates.ts";
@@ -92,6 +92,7 @@ export type WorkerReplacement = {
     destination: DeliveryDestination;
     hop: number;
     ownerReply?: DeliveryDestination;
+    startedBy?: StartedBy;
     privateOrigins?: string[];
     privateOriginSources?: PrivateOriginEntry[];
     seenAddresses?: string[];

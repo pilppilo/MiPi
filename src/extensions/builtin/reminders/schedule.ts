@@ -333,7 +333,6 @@ export const scheduleTool: ToolRegistration = {
       // again later. A recurring successor (above) copies its stored source instruction, which the model can't change,
       // so it needs no new answer.
       const gate = await untrustedGate(api, context, {
-        external: "allow",
         arguments: args,
         // Only when it asks: the timing the card shows, kept for the answer (MIPI-120 review).
         beforeAsking: async (tx) => {

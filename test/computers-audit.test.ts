@@ -19,6 +19,7 @@ import { type ConversationId, Harness } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { describe, expect, it, vi } from "vitest";
 import { approvalsIn, DEFAULT_APPROVAL_TTL_MS, resolveApproval } from "../src/agent/approvals.ts";
+import { BotWorkStarters } from "../src/agent/bot-hops.ts";
 import { createBot, createCobot, ensureBots, switchToolGroups } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { NOOP_DIAG } from "../src/agent/diag.ts";
@@ -160,7 +161,17 @@ async function open(sql: SqlStorage) {
       },
     ]);
     const chat = (await opened.conversation(id, ctx))!;
-    return chat.submit({ type: "input", content: "go", requestId: `${door}:${++sequence}` }, ctx);
+    // `bot-web` and `bot-sched`: work one of the owner's bots passed on, by who started it (MIPI-246).
+    const [prefix, starter] = door.split("-");
+    const requestId = `${prefix}:${++sequence}`;
+    const submitted = await opened.commit(async (tx) => {
+      const admitted = await chat.admit(tx, { type: "input", content: "go", requestId });
+      if (starter !== undefined) {
+        (await tx.doc(BotWorkStarters))[admitted] = starter === "web" ? "owner" : "owner-automated";
+      }
+      return admitted;
+    }, ctx);
+    return (await opened.submission(submitted, ctx))!;
   };
   /** One turn that makes one call, and whether it failed; `whileAsked` runs while its card waits. */
   const call = async (
@@ -288,6 +299,40 @@ describe("what the tools leave in the activity list", () => {
       ]);
     }));
 
+  it("follows the owner's rules on work another bot passed on, and refuses a reminder's (MIPI-246)", () =>
+    using(async (agent) => {
+      const read: [string, Args] = ["read", { path: "a.txt" }];
+      const run: [string, Args] = ["bash", { command: "npm test" }];
+      // As when asked directly: reading runs, a command asks the PC's own card. A cobot follows its bot's switch.
+      for (const id of [agent.bot, agent.cobot]) {
+        const direct = await agent.call(...read, { id });
+        expect(await agent.call(...read, { id, door: "bot-web" })).toBe(direct);
+        let asked = false;
+        await agent.call(...run, {
+          id,
+          door: "bot-web",
+          whileAsked: async () => {
+            await agent.asked();
+            asked = true;
+            await agent.decide("deny");
+          },
+        });
+        expect(asked).toBe(true);
+      }
+      agent.news();
+      // No card for a reminder's, or for work nobody the owner's started: these end by themselves.
+      for (const door of ["bot-sched", "bot", "relay"]) {
+        expect(await agent.call(...run, { door })).toBe(true);
+        expect(agent.news()).toEqual([
+          expect.stringContaining("Not on the owner's own turn: bash: npm test"),
+        ]);
+      }
+      // The setup tools stay with MiPi and purpose bots.
+      expect(await agent.call("computer_setup", {}, { id: agent.cobot, door: "bot-web" })).toBe(
+        true,
+      );
+    }));
+
   it("lists a no and an unanswered card on the PC they named, and no call", () =>
     using(async (agent) => {
       await agent.call("bash", { command: "ls" }, { whileAsked: () => agent.decide("deny") });
@@ -348,7 +393,7 @@ describe("what the tools leave in the activity list", () => {
       );
       joined.mockRestore();
       expect(refused).toEqual([
-        `${held}the owner's computers are used only on the owner's own turns, never from a reminder, a wake, the relay or another bot.`,
+        `${held}the owner's computers are used only on the owner's own turns, never from a reminder, a wake or the relay, also through another bot.`,
       ]);
       expect(agent.runtime.pc.ops).toEqual([]);
     }));

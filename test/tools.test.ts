@@ -54,7 +54,10 @@ describe("custom tools", () => {
       );
 
       const before = Date.now();
-      const submission = await root.submit({ type: "input", content: "Remind me" }, context);
+      const submission = await root.submit(
+        { type: "input", requestId: "web:1", content: "Remind me" },
+        context,
+      );
       await submission.wait(context);
 
       const tasks = (await harness.inspect(context)).tasks

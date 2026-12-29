@@ -25,7 +25,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { messageOrigin } from "../src/lib/message-origin.ts";
 import { AnswerSettlement } from "../src/agent/answers.ts";
-import { BOT_REPLY_KIND } from "../src/agent/bot-hops.ts";
+import { BOT_REPLY_KIND, BotWorkStarters } from "../src/agent/bot-hops.ts";
 import {
   activeAssignmentIds,
   activeAssignmentsFrom,
@@ -36,7 +36,7 @@ import {
 import { createBot, createCobot, ensureBots, liveBots, liveCobots } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { archiveBot } from "../src/agent/archive.ts";
-import { approvalsIn, describeApproval, resolveApproval } from "../src/agent/approvals.ts";
+import { approvalsIn } from "../src/agent/approvals.ts";
 import { Bots } from "../src/agent/conversations.ts";
 import { settleWithdrawn, takeQueuedInputs } from "../src/agent/pi/durable.ts";
 import { mergeOriginEntries, readOriginEntries } from "../src/agent/egress-lock.ts";
@@ -989,10 +989,10 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
     }
   });
 
-  it("asks before a Redirect when the run brought outside content, and carries it and the private-data hosts to the replacement", async () => {
+  it("redirects with no card when the run brought outside content, and carries the mark, who started it and the private-data hosts to the replacement", async () => {
     const started = Promise.withResolvers<void>();
     const results: string[] = [];
-    const { harness, main, profiles, extensions } = await open(async ({ messages }, options) => {
+    const { harness, main, profiles } = await open(async ({ messages }, options) => {
       const text = lastText(messages);
       if (text.includes("[bot:MiPi") && text.includes("assignment A")) {
         started.resolve();
@@ -1057,28 +1057,8 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
         { type: "input", requestId: "web:redirect", content: "redirect" },
         ctx,
       );
-      let asked = await pending();
-      for (let attempt = 0; attempt < 400 && asked.refs.length === 0; attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        asked = await pending();
-      }
-      expect(asked.refs).toHaveLength(1);
-      const card = await describeApproval(harness, asked.refs[0]!, extensions.tools, ctx);
-      expect(card?.summary).toContain(
-        'Redirect the cobot Scout: "replacement work" (replacing assignment A)',
-      );
-      expect(card?.summary).not.toContain("mail.example");
-      // Nothing is cancelled while the card waits.
-      expect((await harness.snapshot(LiveDoc, workerId, ctx))?.run?.inputs).toContain(a);
-      await resolveApproval(
-        harness,
-        asked.graph,
-        asked.refs[0]!.id,
-        { decision: "approve", decidedBy: "web" },
-        Date.now(),
-        ctx,
-      );
       expect((await submission.wait(ctx)).status).toBe("done");
+      expect((await pending()).refs).toEqual([]);
       expect(results.at(-1)).toContain("Redirected Scout to the new work.");
       expect(await settled(harness, a)).toMatchObject({ reason: "aborted" });
       const replacement = (await workerPending(harness, workerId)).find(
@@ -1089,6 +1069,10 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
       expect(await harness.commit((tx) => readOriginEntries(tx, workerId), ctx)).toEqual([source]);
       expect((await harness.snapshot(UntrustedMark, workerId, ctx))?.taintRequests).toContain(
         replacement.reminderId,
+      );
+      // Stored for the replacement, whose own run may use what the owner's work may (MIPI-246).
+      expect((await harness.snapshot(BotWorkStarters, ctx))?.[replacement.submissionId]).toBe(
+        "owner",
       );
       expect((await settled(harness, replacement.submissionId)).status).toBe("done");
     } finally {

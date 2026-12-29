@@ -5,7 +5,12 @@
  * Core owns the scheme, `<prefix>:<rest>`, but names no prefix: each door, and the reminders, registers its own
  * (`OriginRegistration`) with what it means and, where the id alone can't say, where a reply to it goes. An extension
  * reads origin through the agent's connectors (`connectors.ts`) and never parses an id itself.
+ *
+ * Work one of the owner's bots hands another is the exception (MIPI-246): the id only says that a bot sent it. Who
+ * started it is stored when it is admitted (`BotWorkStarters`), and `runInputs` returns that, so work the owner asked for
+ * follows the same rules whichever bot does it, and no feature needs a rule of its own for it.
  */
+import { BOT_ORIGIN, BotWorkStarters, type StartedBy, starterOf } from "./bot-hops.ts";
 import { type ConversationId, LiveDoc, type SubmissionId, type Tx } from "./pi/durable.ts";
 import type { DeliveryDestination } from "./delivery.ts";
 
@@ -27,8 +32,9 @@ export interface OriginRegistration {
   readonly automated: boolean;
   /**
    * Who stands behind the input. `owner`: the owner typed it. `owner-automated`: the owner set it up and it runs
-   * without them (a reminder, a sign-in's return, MIPI-154). `external`: anyone else (the relay, another bot). Absent
-   * reads as external wherever it matters: only an explicit registration lets an input count as the owner's own.
+   * without them (a reminder, a sign-in's return, MIPI-154). `external`: anyone else (the relay; another bot, unless its
+   * work has a stored starter, MIPI-246). Absent reads as external wherever it matters: only an explicit registration
+   * lets an input count as the owner's own.
    */
   readonly authority?: "owner" | "owner-automated" | "external";
   /**
@@ -63,6 +69,17 @@ export const ownersOwn = (authority: RunInput["authority"]): boolean =>
 /** Whether a run is the owner's. Fails closed (MIPI-224): one with no inputs, or one of unknown origin, isn't. */
 export const ownersRun = (inputs: readonly RunInput[]): boolean =>
   inputs.length > 0 && inputs.every(({ authority }) => ownersOwn(authority));
+
+/**
+ * Who started a run, for the work it hands on and the answer it gives (MIPI-246): the weakest of its inputs. Undefined
+ * for a run that isn't the owner's.
+ */
+export const startedBy = (inputs: readonly RunInput[]): StartedBy | undefined =>
+  !ownersRun(inputs)
+    ? undefined
+    : inputs.every(({ authority }) => authority === "owner")
+      ? "owner"
+      : "owner-automated";
 
 const PREFIX = /^[a-z]+$/;
 
@@ -123,15 +140,27 @@ export class Origins {
 
   /** The inputs the running turn answers (Pi Durable's `pi.live`), in order. Queued ones don't count yet. */
   async runInputs(tx: Tx, conversationId: ConversationId): Promise<readonly RunInput[]> {
-    const placed = (await tx.doc(LiveDoc, conversationId)).run?.inputs ?? [];
+    return this.inputsOf(tx, (await tx.doc(LiveDoc, conversationId)).run?.inputs ?? []);
+  }
+
+  /**
+   * These inputs with who stands behind each. Bot work counts as whoever started it (MIPI-246): the owner's own, live,
+   * isn't automated either, so it is treated as their message to that bot would be. `originOf` stays the raw origin.
+   */
+  async inputsOf(tx: Tx, submissionIds: readonly number[]): Promise<readonly RunInput[]> {
     const inputs: RunInput[] = [];
-    for (const id of placed) {
+    for (const id of submissionIds) {
       const requestId = (await tx.submission(id as SubmissionId))?.requestId;
-      const authority = this.#registration(requestId)?.authority;
+      const origin = this.originOf(requestId);
+      const starter =
+        origin.source === BOT_ORIGIN.source
+          ? starterOf((await tx.doc(BotWorkStarters))[id])
+          : undefined;
+      const authority = starter ?? this.#registration(requestId)?.authority;
       inputs.push({
         submissionId: id,
         ...(requestId === undefined ? {} : { requestId }),
-        origin: this.originOf(requestId),
+        origin: starter === "owner" ? { ...origin, automated: false } : origin,
         ...(authority === undefined ? {} : { authority }),
       });
     }
@@ -151,7 +180,18 @@ export class Origins {
     );
   }
 
-  /** Whether the running turn answers only automated inputs (a reminder's own run). False with none. */
+  /**
+   * Whether nobody typed any of the running turn's inputs in its own chat: a reminder, or work a bot passed on, also when
+   * the owner started that one (MIPI-246). They may be looking at another chat, so its card alerts them. False with none.
+   */
+  async runUnattended(tx: Tx, conversationId: ConversationId): Promise<boolean> {
+    const inputs = await this.runInputs(tx, conversationId);
+    return inputs.length > 0 && inputs.every(({ requestId }) => this.originOf(requestId).automated);
+  }
+
+  /**
+   * Whether the running turn answers only automated inputs: a reminder's own run, or work one handed on. False with none.
+   */
   async runAutomatedOnly(tx: Tx, conversationId: ConversationId): Promise<boolean> {
     const inputs = await this.runInputs(tx, conversationId);
     return inputs.length > 0 && inputs.every(({ origin }) => origin.automated);

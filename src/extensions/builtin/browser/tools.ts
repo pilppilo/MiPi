@@ -170,8 +170,9 @@ async function readyBrowser(
 }
 
 /**
- * Why this call may not use the browser, or undefined. Only an owner's own turn may (the web app, Telegram): a relay
- * or bot message, a reminder, a plug's wake or a turn with no input is refused, as `requireOwner` refuses them. The
+ * Why this call may not use the browser, or undefined. Only an owner's own turn may (the web app, Telegram), or work one
+ * of their bots passed on from it (MIPI-246): the relay's, a reminder's, a plug's wake or a turn with no input is
+ * refused, as `requireOwner` refuses them. The
  * browser is shared with the owner's Live View, so even reading it is the owner's.
  */
 async function ownerRefusal(
@@ -182,7 +183,7 @@ async function ownerRefusal(
   return api.commit(async (tx) => {
     const inputs = await connectorsOf(api.registry).origins.runInputs(tx, api.conversationId);
     return inputs.length === 0 || inputs.some(({ authority }) => authority !== "owner")
-      ? `Not ${action}: only the owner's own message can use the browser, not a relayed, bot or scheduled one.`
+      ? `Not ${action}: only work the owner asked for in a message can use the browser, not a relayed or scheduled one.`
       : undefined;
   }, context);
 }

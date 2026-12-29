@@ -134,7 +134,7 @@ export function trustNote(
     suggested === undefined || suggested === trust
       ? ""
       : ` For this service, MiPi suggests ${trustLabel(suggested)}.`;
-  return `Data trust decides what an Ask first card warns about, and what a turn started by another bot or the relay may send. A tool you set to Allow runs on your own turns and reminders whatever you choose here. Vault logins and secrets stay with their own site.${hint}`;
+  return `Data trust decides what an Ask first card warns about, and what a turn the relay started may send. A tool you set to Allow runs on your own turns and reminders whatever you choose here. Vault logins and secrets stay with their own site.${hint}`;
 }
 
 const TOOL_CHOICES: readonly { value: ToolPermission; label: string; detail: string }[] = [
@@ -1144,7 +1144,7 @@ function PlugForm({
           <section aria-label="Confirm data trust">
             <Notice tone="danger" role="alert">
               {shownTrust === "mine" && trustOf(trustBefore ?? {}) !== "mine"
-                ? `Set ${name || "this plug"} as your service? Ask first cards then stop warning when data from your other services goes to it, and work from another bot or the relay may ask to send that data instead of being refused.`
+                ? `Set ${name || "this plug"} as your service? Ask first cards then stop warning when data from your other services goes to it, and work from the relay may ask to send that data instead of being refused.`
                 : `Let ${name || "this plug"}'s new tools run without asking? On your own turns and reminders, anything private in the chat may then go to them, also what the bot read on your computer.`}
             </Notice>
             <Group
