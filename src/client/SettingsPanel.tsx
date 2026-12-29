@@ -536,6 +536,7 @@ export function SettingsPanel({
                       archived={archivedEntries(conversations).length}
                       onPick={pick}
                     />
+                    <ProfileSettings models={models} disabled={disabled} />
                   </Page>,
                   ...(open === undefined ? [] : [sectionPage]),
                 ]}
@@ -759,14 +760,7 @@ export function GeneralSection({
   return (
     <Page title="General">
       <AppCard status={status} />
-      {models?.options?.ownerProfile && (
-        <OwnerGroup
-          key={JSON.stringify(models.options.ownerProfile)}
-          {...models.options.ownerProfile}
-          disabled={disabled}
-          onSave={models.actions.updateSettings}
-        />
-      )}
+      {!phone && <ProfileSettings models={models} disabled={disabled} />}
       <Group caption="Appearance" footnote={THEME_NOTE("device")}>
         {phone ? (
           <ThemeChoiceRow />
@@ -953,6 +947,25 @@ function ArchivedSection({
 
 const archivedTime = (at: number | undefined): string =>
   at === undefined ? "" : `Archived ${new Date(at).toLocaleString()}`;
+
+/** General lives on the settings root on phones. */
+function ProfileSettings({
+  models,
+  disabled,
+}: {
+  readonly models: ModelsProps | undefined;
+  readonly disabled: boolean;
+}) {
+  const profile = models?.options?.ownerProfile;
+  return models && profile ? (
+    <OwnerGroup
+      key={JSON.stringify(profile)}
+      {...profile}
+      disabled={disabled}
+      onSave={models.actions.updateSettings}
+    />
+  ) : null;
+}
 
 function OwnerGroup({
   ownerName,
