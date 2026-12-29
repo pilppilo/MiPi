@@ -359,7 +359,10 @@ export async function admitBotInput(
   return submissionId;
 }
 
-/** Deliver pending replies, or return the next time their caps permit another try. */
+/**
+ * Deliver pending replies, or return the next time their caps permit another try. A held one never keeps the rest from
+ * being looked at: one that a Stop dropped still has its changes to tell (MIPI-246).
+ */
 export async function deliverBotReplies(
   harness: Harness,
   pending: readonly BotReply[],
@@ -368,6 +371,7 @@ export async function deliverBotReplies(
   /** Whether the owner is looking at MiPi now, as `reconcileAnswers` takes it. */
   watched: () => boolean = () => true,
 ): Promise<number | undefined> {
+  let due: number | undefined;
   for (const reply of pending) {
     const conversation = await harness.conversation(
       reply.target as ConversationId,
@@ -444,7 +448,7 @@ export async function deliverBotReplies(
       }
       return undefined;
     }, BACKGROUND_CONTEXT);
-    if (next !== undefined) return next;
+    if (next !== undefined) due = Math.min(due ?? Infinity, next);
   }
-  return undefined;
+  return due;
 }

@@ -8,6 +8,8 @@ import { describe, expect, it } from "vitest";
 import { abortConversation } from "../src/agent/pi/durable.ts";
 import { BotReplies } from "../src/agent/bot-messages.ts";
 import { expectProactive, Proactive } from "../src/agent/proactive.ts";
+import { bumpWorkerEpoch } from "../src/agent/worker-epochs.ts";
+import { replyWaitingFor } from "../src/agent/worker-control.ts";
 import { RunChanges } from "../src/agent/run-changes.ts";
 import { readChangeEntry } from "../src/lib/change-line.ts";
 import { RUN_CHANGES_KIND } from "../src/protocol.ts";
@@ -15,25 +17,39 @@ import { CHAT, change, hand, type TwoBots, twoBots } from "./helpers/two-bots.ts
 
 const TELEGRAM = { kind: "telegram", chatId: CHAT };
 
-/** A reminder of MiPi's comes due, as the reminders admit it. */
-async function remind(agent: TwoBots, text: string, where: "telegram" | "web") {
-  const chat = await agent.chat(agent.mipi);
+/** A reminder of a chat's comes due, as the reminders admit it. */
+async function admitReminder(
+  agent: TwoBots,
+  text: string,
+  where: "telegram" | "web",
+  id: ConversationId = agent.mipi,
+) {
+  const chat = await agent.chat(id);
   const requestId = `sched:${text}`;
   await agent.harness.commit(async (tx) => {
-    const submissionId = await chat.admit(tx, { type: "input", requestId, content: text });
+    const submissionId = await chat.admit(tx, {
+      type: "input",
+      requestId,
+      content: text,
+      whenBusy: "steer",
+    });
     await expectProactive(
       tx,
       {
         submissionId,
         sourceId: requestId,
         instruction: text,
-        conversationId: agent.mipi,
-        destination:
-          where === "telegram" ? TELEGRAM : { kind: "web", conversationId: Number(agent.mipi) },
+        conversationId: id,
+        destination: where === "telegram" ? TELEGRAM : { kind: "web", conversationId: Number(id) },
       },
       Date.now(),
     );
   }, ctx);
+}
+
+/** The same for MiPi, and waits for all it leads to. */
+async function remind(agent: TwoBots, text: string, where: "telegram" | "web") {
+  await admitReminder(agent, text, where);
   await agent.settle();
 }
 
@@ -161,6 +177,154 @@ describe("cloudy answers", () => {
         expect(await agent.said(agent.mipi)).not.toContain("cloudy cleaned it up.");
         await expectOnce(agent, false);
         expect(alone(await agent.telegram())).toHaveLength(1);
+      },
+    ));
+});
+
+describe("a Stop while cloudy's answer is held", () => {
+  it.each(["switched off", "at its cap"])(
+    "tells it at once, with bot work %s and another held answer before it",
+    (how) =>
+      twoBots(
+        {
+          "check it": [[hand("CLEAN")], "NO_SEND"],
+          CLEAN: [[change("Cloudflare")], "TIDIED"],
+          "stop cloudy": [[["stop_bot_run", { name: "cloudy", all: true }]], "Stopped."],
+        },
+        async (agent) => {
+          agent.hooks.onAnswer = async (text) => {
+            if (text !== "TIDIED") return;
+            await agent.harness.commit(async (tx) => {
+              const state = await tx.doc(Proactive);
+              state.limit = how === "switched off" ? 0 : state.cap!.count;
+            }, ctx);
+          };
+          await expect(remind(agent, "check it", "telegram")).rejects.toThrow("never finished");
+          const held = {
+            id: "held",
+            target: Number(agent.mipi),
+            name: "Garden",
+            text: "Later.",
+            hop: 1,
+          };
+          await agent.harness.commit(async (tx) => {
+            const replies = await tx.doc(BotReplies);
+            replies.pending = [held, ...replies.pending];
+          }, ctx);
+          // Nothing in the test looks again: the Stop itself has to make MiPi do it.
+          const chat = await agent.chat(agent.mipi);
+          await chat.submit({ type: "input", requestId: "web:stop", content: "stop cloudy" }, ctx);
+          await expect.poll(async () => alone(await agent.telegram()).length).toBe(1);
+          const left = (await agent.harness.snapshot(BotReplies, ctx))!.pending;
+          expect(left.map(({ id }) => id)).toEqual(["held"]);
+          expect(await lines(agent, agent.mipi)).toEqual([{ ...CLOUDFLARE, answered: false }]);
+        },
+      ),
+  );
+
+  it("doesn't count the dropped answer as open work", () =>
+    twoBots({}, async (agent) => {
+      await agent.harness.commit(async (tx) => {
+        await bumpWorkerEpoch(tx, agent.cloudy, agent.mipi);
+        (await tx.doc(BotReplies)).pending = [
+          {
+            id: "dropped",
+            target: Number(agent.mipi),
+            name: "cloudy",
+            text: "Old.",
+            hop: 1,
+            from: Number(agent.cloudy),
+            assignmentEpoch: 0,
+            changes: [
+              { call: 1, service: "Cloudflare", tool: "x", outcome: "changed", by: "cloudy" },
+            ],
+          },
+        ];
+        expect(await replyWaitingFor(tx, agent.mipi)).toBe(false);
+      }, ctx);
+    }));
+});
+
+describe("runs that several chats share", () => {
+  it("never puts the owner's line in the notice MiPi gets, and tells it once", () =>
+    twoBots(
+      {
+        "ask cloudy": [[hand("CLEAN")], "Asked."],
+        CLEAN: [[change("Careful")], "Done."],
+        "tidy up": [[change("Cloudflare")], ...Array.from({ length: 8 }, () => "FAIL")],
+        "The bot": ["I'll tell you."],
+      },
+      async (agent) => {
+        await agent.addPlug("Careful", agent.cloudy, "ask");
+        await agent.say("ask cloudy");
+        await agent.card();
+        // Cloudy's own reminder joins the run that works for MiPi.
+        await admitReminder(agent, "tidy up", "telegram", agent.cloudy);
+        await agent.decide("approve");
+        const { items } = await (
+          await agent.chat(agent.mipi)
+        ).entries({ order: "ascending" }, 400, undefined, ctx);
+        const read = JSON.stringify(items.map(({ model }) => model));
+        expect(read).toContain("The bot couldn't answer");
+        expect(read).not.toMatch(/change made|changes made/);
+        const told = (await agent.telegram()).map(({ text }) => text).join("\n");
+        expect(told.match(/1 change made in Cloudflare/g)).toHaveLength(1);
+        expect(await lines(agent, agent.mipi)).toEqual([]);
+        expect(await lines(agent, agent.cloudy)).toHaveLength(1);
+      },
+    ));
+
+  it("tells each change where its own reminder was set, also when both are settled together", () =>
+    twoBots(
+      {
+        "from telegram": [[hand("ALPHA")], "NO_SEND"],
+        "from the web": [[hand("BETA")], "NO_SEND"],
+        ALPHA: [[change("Cloudflare", "alpha")], "NO_SEND"],
+        BETA: [[change("Second", "beta")], "NO_SEND"],
+      },
+      async (agent) => {
+        await agent.addPlug("Second", agent.cloudy);
+        agent.stopSettling();
+        await admitReminder(agent, "from telegram", "telegram");
+        await agent.harness.waitForIdle(ctx);
+        await admitReminder(agent, "from the web", "web");
+        await agent.harness.waitForIdle(ctx);
+        expect(agent.changed).toHaveLength(2);
+        await agent.restart();
+        await agent.settle();
+        expect((await agent.telegram()).map(({ text }) => text)).toEqual([
+          "cloudy made 1 change in Cloudflare.",
+        ]);
+        expect((await lines(agent, agent.mipi)).map(({ made }) => made)).toEqual([
+          ["Cloudflare 1"],
+          ["Second 1"],
+        ]);
+      },
+    ));
+
+  it("splits what two failed runs changed the same way", () =>
+    twoBots(
+      {
+        "from telegram": [[hand("ALPHA")], "NO_SEND"],
+        "from the web": [[hand("BETA")], "NO_SEND"],
+        ALPHA: [[change("Cloudflare", "alpha")], ...Array.from({ length: 8 }, () => "FAIL")],
+        BETA: [[change("Second", "beta")], ...Array.from({ length: 8 }, () => "FAIL")],
+        "The bot": ["NO_SEND"],
+      },
+      async (agent) => {
+        await agent.addPlug("Second", agent.cloudy);
+        agent.stopSettling();
+        await admitReminder(agent, "from telegram", "telegram");
+        await agent.harness.waitForIdle(ctx);
+        await admitReminder(agent, "from the web", "web");
+        await agent.harness.waitForIdle(ctx);
+        await agent.restart();
+        await agent.settle();
+        expect(alone(await agent.telegram())).toHaveLength(1);
+        expect((await lines(agent, agent.mipi)).map(({ made }) => made)).toEqual([
+          ["Cloudflare 1"],
+          ["Second 1"],
+        ]);
       },
     ));
 });

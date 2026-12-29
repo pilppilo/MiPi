@@ -126,6 +126,13 @@ async function open(sql: SqlStorage, script: Script) {
         throw new Error(message, { cause: error });
       },
     });
+    // As the Durable Object wires it (`WakeSources.observe`).
+    harness.observeCommits({
+      advance: (publication) => {
+        if (answers.observes(publication)) answers.refresh();
+      },
+      end() {},
+    });
     return { harness, answers };
   };
   let live = await start();
@@ -323,6 +330,10 @@ async function open(sql: SqlStorage, script: Script) {
           text: chunks.map((chunk) => chunk.text).join(""),
         }),
       );
+    },
+    /** Stops judging answers until the next `restart`, as an object that goes down before it could. */
+    stopSettling() {
+      live.answers.close();
     },
     /** Closes the harness and opens another on the same data, as a restart does. */
     async restart() {

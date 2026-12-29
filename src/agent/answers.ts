@@ -17,6 +17,7 @@ import { KeyedSerialQueue } from "../lib/serial.ts";
 import { BotReplies, deliverBotReplies } from "./bot-messages.ts";
 import { HEARTBEAT_MS } from "./alarm.ts";
 import type { AddressSources } from "./seen-addresses.ts";
+import { WORKER_EPOCHS_KIND } from "./worker-epochs.ts";
 import type { DiagInput } from "./diag.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -47,6 +48,8 @@ export class AnswerSettlement implements WakeSource {
   readonly #watched = new Set<number>();
   #wake: SourceWake = { active: false };
   #replyDue: number | undefined;
+  /** A worker's work was stopped or redirected since the last look at the waiting replies. */
+  #superseded = false;
   #closed = false;
   #refreshing = false;
   #refreshAgain = false;
@@ -66,8 +69,19 @@ export class AnswerSettlement implements WakeSource {
     return this.reconcile();
   }
 
-  /** A commit that changed the reminders' pending inputs or a door's may have added one to watch. */
+  /**
+   * A commit that changed the reminders' pending inputs or a door's may have added one to watch. A Stop or Redirect of a
+   * worker (its epoch moved) may have dropped a reply that waits, also with no time set to look at it again.
+   */
   observes(publication: CommitChanges): boolean {
+    if (
+      publication.changes.some(
+        ({ type, record }) => type === "document" && record?.kind === WORKER_EPOCHS_KIND,
+      )
+    ) {
+      this.#superseded = true;
+      return true;
+    }
     return publication.changes.some(
       (change) =>
         change.type === "document" &&
@@ -102,6 +116,10 @@ export class AnswerSettlement implements WakeSource {
           const waiting = await this.#waiting();
           if (this.#closed) return;
           for (const id of waiting) this.#watch(id);
+          if (this.#superseded) {
+            this.#superseded = false;
+            await this.#queue.run("reconcile", () => this.#reconcile(true));
+          }
         } while (this.#refreshAgain && !this.#closed);
       } catch (error) {
         if (!this.#closed) this.#options.report("Refreshing the answer settlement failed", error);
@@ -134,8 +152,8 @@ export class AnswerSettlement implements WakeSource {
     return this.#queue.run("reconcile", () => this.#reconcile());
   }
 
-  /** One reconcile, inside the queue. */
-  async #reconcile(): Promise<void> {
+  /** One reconcile, inside the queue. `lookAtReplies`: look at the waiting replies too, whatever they are held until. */
+  async #reconcile(lookAtReplies = false): Promise<void> {
     if (this.#closed) return;
     const now = this.#now();
     let events: DiagInput[] = [];
@@ -156,7 +174,7 @@ export class AnswerSettlement implements WakeSource {
     for (const event of events) this.#options.connectors.diag.emit(event);
     if (this.#closed) return;
     if (queued) this.#options.onQueued?.();
-    if (queued || this.#replyDue === undefined || this.#replyDue <= now) {
+    if (queued || lookAtReplies || this.#replyDue === undefined || this.#replyDue <= now) {
       const replies = (await this.#options.harness.snapshot(BotReplies, context))?.pending ?? [];
       if (this.#closed) return;
       if (replies.length === 0) {

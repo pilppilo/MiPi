@@ -1139,16 +1139,18 @@ export async function reconcileAnswers(
     return starter === undefined ? {} : { startedBy: starter };
   };
   /**
-   * What a run changed in work handed over by another bot (MIPI-246), and the input whose answer takes it along: one a
-   * reminder started, since that is who it is for. Undefined when it changed nothing, or an input of the owner's own chat
-   * was in the run, which tells it.
+   * What was changed in work handed over by other bots (MIPI-246), by the way back to the owner: the asking chat and the
+   * chat the owner asked from. A change goes the way of an input that was in its run, one a reminder started before any
+   * other, since that is who it is for. Not one an input of the owner's own chat was in the run for, which tells it.
    */
-  const handedChanges = async (
-    items: readonly Settled[],
-  ): Promise<
-    | { readonly input: ProactiveState["pending"][number]; readonly changes: CarriedChange[] }
-    | undefined
-  > => {
+  type HandedChanges = {
+    readonly input: ProactiveState["pending"][number];
+    readonly changes: CarriedChange[];
+  };
+  const routeOf = ({ destination, ownerReply }: ProactiveState["pending"][number]): string =>
+    `${delivery.identity(destination)}${ownerReply === undefined ? "" : `:${delivery.identity(ownerReply)}`}`;
+  const handedChanges = async (items: readonly Settled[]): Promise<Map<string, HandedChanges>> => {
+    const routes = new Map<string, HandedChanges>();
     const inputs = items.flatMap((item) => (item.source === "proactive" ? [item.input] : []));
     const ours = new Set(inputs.filter(forOwner).map(({ submissionId }) => submissionId));
     const handed = inputs.filter((input) => !forOwner(input));
@@ -1157,38 +1159,39 @@ export async function reconcileAnswers(
       (change) =>
         change.inputs.some((id) => ids.has(id)) && !change.inputs.some((id) => ours.has(id)),
     );
-    if (theirs.length === 0) return undefined;
-    const took = handed.filter(({ submissionId }) =>
-      theirs.some((change) => change.inputs.includes(submissionId)),
-    );
+    if (theirs.length === 0) return routes;
     const starters = await tx.doc(BotWorkStarters);
-    const input =
-      took.find(({ submissionId }) => starters[submissionId] === "owner-automated") ?? took[0]!;
-    const name = await nameOf(input.conversationId);
-    return {
-      input,
-      changes: theirs.map(({ call, service, tool, action, outcome, by }) => ({
+    for (const { call, service, tool, action, outcome, by, inputs: ran } of theirs) {
+      const took = handed.filter(({ submissionId }) => ran.includes(submissionId));
+      const input =
+        took.find(({ submissionId }) => starters[submissionId] === "owner-automated") ?? took[0]!;
+      const route = routeOf(input);
+      const change: CarriedChange = {
         call,
         service,
         tool,
         outcome,
-        by: by ?? name,
+        by: by ?? (await nameOf(input.conversationId)),
         ...(action === undefined ? {} : { action }),
-      })),
-    };
+      };
+      const known = routes.get(route);
+      if (known === undefined) routes.set(route, { input, changes: [change] });
+      else known.changes.push(change);
+    }
+    return routes;
   };
   /** Tells what was changed for another bot whose answer won't bring it to the owner. */
-  const tellHanded = async (handed: Awaited<ReturnType<typeof handedChanges>>) => {
-    if (handed === undefined) return;
-    const { input, changes } = handed;
-    const entry = await tellCarried(
-      tx,
-      delivery,
-      { chat: Number(input.destination.conversationId), ownerReply: input.ownerReply, changes },
-      watched,
-      now,
-    );
-    if (entry !== undefined) entries.push(entry);
+  const tellHanded = async (handed: ReadonlyMap<string, HandedChanges>) => {
+    for (const { input, changes } of handed.values()) {
+      const entry = await tellCarried(
+        tx,
+        delivery,
+        { chat: Number(input.destination.conversationId), ownerReply: input.ownerReply, changes },
+        watched,
+        now,
+      );
+      if (entry !== undefined) entries.push(entry);
+    }
   };
   /** The other live assignments of the same worker and parent that one answer covers: a run can answer several together. */
   const alsoAnswered = async (
@@ -1310,8 +1313,8 @@ export async function reconcileAnswers(
     // A run that `RoundBudget` ended has its last tool calls as its answer: there is nothing to put a line under.
     const cut = group.some(({ input }) => stopOf.has(input.submissionId));
     const changed = await changedBy(group, cut ? undefined : answer);
-    // Taken along by the first answer that goes back on the same way; told here when none does.
-    let handed = await handedChanges(group);
+    // Taken along by the first answer that goes back the same way; told here when none does.
+    const handed = await handedChanges(group);
     for (const item of group) {
       if (item.source !== "direct") continue;
       const destination = pushable(item.input.destination);
@@ -1386,12 +1389,8 @@ export async function reconcileAnswers(
           input.ownerReply === undefined ? "" : `:${delivery.identity(input.ownerReply)}`;
         if (answered.has(identity + route)) continue;
         answered.add(identity + route);
-        const takes =
-          handed !== undefined &&
-          delivery.identity(handed.input.destination) === identity &&
-          (handed.input.ownerReply === undefined
-            ? input.ownerReply === undefined
-            : route === `:${delivery.identity(handed.input.ownerReply)}`);
+        const takes = handed.get(identity + route);
+        handed.delete(identity + route);
         const tools = [...new Set(errors.map(({ tool }) => tool))].join(", ");
         const notice =
           errors.length > 0
@@ -1414,10 +1413,9 @@ export async function reconcileAnswers(
             : {}),
           ...(await originsToCarry(tx, input.conversationId as ConversationId)),
           ...(await seenToCarry(tx, input.conversationId as ConversationId, addressSources, text)),
-          ...(takes ? { changes: handed!.changes } : {}),
+          ...(takes === undefined ? {} : { changes: takes.changes }),
           ...botAssignmentOf(input, await alsoAnswered(input, group)),
         });
-        if (takes) handed = undefined;
         continue;
       }
       if (!reminderOnly) {
@@ -1497,8 +1495,13 @@ export async function reconcileAnswers(
   const toldUnanswered = new Set<string>();
   for (const item of unanswered) {
     const its = cutShort.get(item.input.conversationId)?.changed;
-    // Only an input of the run that changed something: another may have waited behind it.
-    const changed = its?.inputs.has(item.input.submissionId) === true ? its : undefined;
+    // Only an input of the run that changed something: another may have waited behind it. Never work for another bot
+    // that shared the run: that bot's notice is no place for the owner's line.
+    const changed =
+      (item.source === "direct" || forOwner(item.input)) &&
+      its?.inputs.has(item.input.submissionId) === true
+        ? its
+        : undefined;
     if (
       item.source === "proactive" &&
       isBot(item.input) &&
