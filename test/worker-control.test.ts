@@ -23,6 +23,7 @@ import {
   type SubmissionId,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
+import { messageOrigin } from "../src/lib/message-origin.ts";
 import { AnswerSettlement } from "../src/agent/answers.ts";
 import { BOT_REPLY_KIND } from "../src/agent/bot-hops.ts";
 import {
@@ -407,6 +408,20 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
         await harness.waitForIdle(ctx);
         expect(delivered).toHaveLength(1);
         expect(delivered[0]).toContain("Replacement done.");
+        // Each message says who sent it, the Redirect's new work and the reply too (MIPI-253).
+        const sendersIn = async (id: number) => {
+          const chat = (await harness.conversation(id as ConversationId, ctx))!;
+          const { items } = await chat.entries({ order: "ascending" }, 100, undefined, ctx);
+          return items.flatMap(({ kind: entryKind, data }) => {
+            const origin = messageOrigin({ data, text: "" });
+            return origin === undefined ? [] : [[entryKind, origin.type, origin.parts[0]!.from]];
+          });
+        };
+        const work = ["pi.user", "work", { name: "MiPi", conversationId: main.id }];
+        expect(await sendersIn(workerId)).toEqual([work, work, work]);
+        expect(await sendersIn(main.id)).toEqual([
+          ["pi.user", "reply", { name: "Scout", conversationId: workerId }],
+        ]);
         answers.close();
       } finally {
         started.resolve();

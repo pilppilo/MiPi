@@ -15,6 +15,12 @@ import {
 } from "./lib/personality.ts";
 import { assertValidOp, MODEL_THINKING_LEVELS, type Op } from "./agent/pi/shared.ts";
 import type { BrowserRequest } from "./lib/browser.ts";
+import {
+  type MessageOrigin,
+  messageOrigin,
+  type MessageSender,
+  originText,
+} from "./lib/message-origin.ts";
 import type {
   BlockedReason,
   CompactionPolicy,
@@ -272,9 +278,13 @@ export interface QueuedInput {
   readonly imageCount?: number;
   readonly submissionId: number;
   readonly mode: "steer" | "followUp";
-  /** Without its stamp (COD-248). */
+  /** What the owner reads: without its stamp (COD-248), and another sender's without the tags meant for the model. */
   readonly text: string;
+  /** The text as stored, without its stamp, where the owner reads something else. */
+  readonly rawText?: string;
   readonly stamp?: Stamp;
+  /** Who sent it, when it isn't the owner (MIPI-253). */
+  readonly origin?: MessageOrigin;
   /**
    * The owner can take it back or send it now (MIPI-71): not kept through a Stop, so from the web. A hint for the view;
    * the agent checks the input's origin itself.
@@ -292,11 +302,15 @@ export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInp
     const { text, stamp } = parseStamp(
       userInputText(parts?.filter((p) => p.type === "text") ?? item.content),
     );
+    const origin = messageOrigin({ data: item.entry?.data, speaker: stamp?.speaker, text });
+    const shown = origin === undefined ? text : originText(origin);
     items.push({
       submissionId: item.id,
       ...(imageCount ? { imageCount } : {}),
       mode: item.mode,
-      text,
+      text: shown,
+      ...(shown === text ? {} : { rawText: text }),
+      ...(origin === undefined ? {} : { origin }),
       ...(stamp === undefined ? {} : { stamp }),
       withdrawable: item.onAbort !== "keep",
     });
@@ -1448,6 +1462,8 @@ export interface HistorySearchHit {
   readonly conversationId: number;
   readonly entryId: number;
   readonly role: "user" | "assistant";
+  /** Who sent a user message that isn't the owner's (MIPI-253). An older agent never says. */
+  readonly sender?: MessageSender;
   /** The text around the match, `…` where it was cut. */
   readonly snippet: string;
   /** The match inside `snippet`, in UTF-16 code units, for the highlight. */
@@ -3029,6 +3045,18 @@ const naturalOf = (value: unknown, label: string): number => {
   return value;
 };
 
+function parseSender(value: unknown): MessageSender {
+  if (!isRecord(value) || typeof value.name !== "string") {
+    throw new Error("Search sender is invalid");
+  }
+  return {
+    name: value.name,
+    ...(value.conversationId === undefined
+      ? {}
+      : { conversationId: naturalOf(value.conversationId, "Search sender's conversation") }),
+  };
+}
+
 function parseHistoryHit(value: unknown): HistorySearchHit {
   if (!isRecord(value)) throw new Error("Search match is invalid");
   if (value.role !== "user" && value.role !== "assistant")
@@ -3052,6 +3080,7 @@ function parseHistoryHit(value: unknown): HistorySearchHit {
     snippet: value.snippet,
     matchStart,
     matchLength,
+    ...(value.sender === undefined ? {} : { sender: parseSender(value.sender) }),
     ...(value.timestamp === undefined ? {} : { timestamp: value.timestamp as number }),
   };
 }

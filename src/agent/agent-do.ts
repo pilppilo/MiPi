@@ -3273,6 +3273,7 @@ export class MipiAgent extends DurableObject<Env> {
             scope: command.includeArchived === true ? OWNER_ALL_SCOPE : OWNER_SCOPE,
             maxMatches: MAX_HISTORY_MATCHES,
             maxEntriesScanned: HISTORY_SEARCH_SCAN_LIMIT,
+            asShown: true,
           },
         );
         this.#send(socket, {

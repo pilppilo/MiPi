@@ -13,6 +13,7 @@ import {
   type Harness,
   type Tx,
 } from "./pi/durable.ts";
+import { sentBy } from "./message-sender.ts";
 import { expectProactive, Proactive } from "./proactive.ts";
 import type { RunInput } from "./origin.ts";
 import { BOT_ORIGIN } from "./bot-hops.ts";
@@ -269,10 +270,16 @@ export async function admitBotInput(
   );
   await mergeSeen(tx, conversation.id, input.seenAddresses);
   if (input.tainted === true) await markInputUntrusted(tx, conversation.id, requestId);
+  const isReply = input.assignmentId === null;
+  const from = isReply ? input.answerFrom?.worker : workParent(requestId);
   const submissionId = await admitChecked(conversation, tx, {
     type: "input",
     requestId,
     content: botInput(sender, text, zone, now),
+    entry: sentBy({
+      type: isReply ? "reply" : "work",
+      parts: [{ from: { name: sender, ...(from === undefined ? {} : { conversationId: from }) } }],
+    }),
     whenBusy: steering ? "steer" : "followUp",
     ...(steering ? { whenIdle: "reject" as const } : {}),
     // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).

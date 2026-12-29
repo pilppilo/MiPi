@@ -515,11 +515,12 @@
     animation: phone-send 0.45s var(--spring);
   }
   .transcript-message,
-  .transcript-message--assistant .markdown {
+  :is(.transcript-message--assistant, .transcript-message--from) .markdown {
     font-size: 17px;
     line-height: 1.5;
   }
-  .transcript-message--user {
+  .transcript-message--user,
+  .transcript-message--from {
     max-inline-size: 82%;
     padding: 10px 16px;
     border-radius: 22px;

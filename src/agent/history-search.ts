@@ -26,6 +26,7 @@ import {
 } from "./pi/durable.ts";
 import { Bots } from "./conversations.ts";
 import { listVisible, type VisibilityScope } from "./visibility.ts";
+import { messageOrigin, type MessageSender } from "../lib/message-origin.ts";
 import { parseStamp } from "../protocol.ts";
 
 /** Entries read per conversation per round. */
@@ -46,6 +47,8 @@ export type HistoryMatch = {
   readonly matchLength: number;
   /** When the message was written (ms since the epoch), when the message says. */
   readonly timestamp?: number;
+  /** Who sent a user message that isn't the owner's. Only with `asShown`. */
+  readonly sender?: MessageSender;
 };
 
 export type HistorySearchResult = {
@@ -64,6 +67,11 @@ export interface HistorySearchOptions {
   readonly maxEntriesScanned?: number;
   /** A turn whose assistant called any of these tools is skipped whole. */
   readonly skipToolCalls?: ReadonlySet<string>;
+  /**
+   * Another sender's message is matched as the owner reads it in the chat, and its match names the sender (MIPI-253).
+   * Unset: as the model read it, without the stamp.
+   */
+  readonly asShown?: boolean;
 }
 
 /** A message's text: its text parts joined, nothing from a tool result. */
@@ -104,14 +112,22 @@ const literal = (text: string): RegExp =>
 /**
  * The entry's match for `pattern`, or undefined. A user entry is searched without its time stamp. The match is found
  * in the text itself, never in a lowercased copy: lowercasing can change a string's length (`İ` becomes two code
- * units), which would put the highlight in the wrong place.
+ * units), which would put the highlight in the wrong place. Of several messages in one entry (`asShown`), the first that
+ * matches counts.
  */
-function matchOf(entry: EntryRecord, pattern: RegExp): HistoryMatch | undefined {
+function matchOf(entry: EntryRecord, pattern: RegExp, asShown: boolean): HistoryMatch | undefined {
   const role = UserEntry.is(entry) ? "user" : AssistantEntry.is(entry) ? "assistant" : undefined;
   if (role === undefined) return undefined;
   const message = entry.model?.[0];
   const raw = messageText(message);
-  const text = role === "user" ? parseStamp(raw).text : raw;
+  const { text: unstamped, stamp } = role === "user" ? parseStamp(raw) : { text: raw };
+  const origin =
+    asShown && role === "user"
+      ? messageOrigin({ data: entry.data, speaker: stamp?.speaker, text: unstamped })
+      : undefined;
+  const part = origin?.parts.find((each) => pattern.test(each.text));
+  if (origin !== undefined && part === undefined) return undefined;
+  const text = part?.text ?? unstamped;
   const found = pattern.exec(text);
   if (found === null) return undefined;
   const index = found.index;
@@ -122,6 +138,7 @@ function matchOf(entry: EntryRecord, pattern: RegExp): HistoryMatch | undefined 
     entryId: entry.id,
     role,
     ...snippetOf(text, index, found[0].length),
+    ...(part === undefined ? {} : { sender: part.from }),
     ...(typeof timestamp === "number" && Number.isFinite(timestamp) ? { timestamp } : {}),
   };
 }
@@ -150,7 +167,7 @@ export async function searchConversations(
   const needle = term.trim();
   if (needle.length === 0) throw new Error("Search term must contain text");
   const pattern = literal(needle);
-  const { scope, maxMatches, maxEntriesScanned, skipToolCalls } = options;
+  const { scope, maxMatches, maxEntriesScanned, skipToolCalls, asShown = false } = options;
 
   const order = await api.commit(async (tx) => {
     const mainId = (await tx.doc(Bots)).mainId;
@@ -190,7 +207,7 @@ export async function searchConversations(
             conversationId: entry.conversationId,
             user: UserEntry.is(entry),
             skip: skipToolCalls !== undefined && callsAny(entry, skipToolCalls),
-            match: matchOf(entry, pattern),
+            match: matchOf(entry, pattern, asShown),
           })),
         context,
       );

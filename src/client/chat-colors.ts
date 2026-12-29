@@ -15,28 +15,47 @@ type Marks = ReadonlyMap<number, BotLook>;
 export const mipiHue = (conversations: readonly ConversationSummary[], marks: Marks): number =>
   marks.get(conversations.find(({ kind }) => kind === "main")?.id ?? -1)?.hue ?? JADE;
 
+/** The purpose bot a chat belongs to, or undefined for MiPi's. A cobot's chat, and a helper's, follow the bot they work for. */
+function botOf(
+  conversations: readonly ConversationSummary[],
+  id: number | undefined,
+): ConversationSummary | undefined {
+  const byId = new Map(conversations.map((summary) => [summary.id, summary]));
+  const seen = new Set<number>();
+  let summary = id === undefined ? undefined : byId.get(id);
+  while (summary !== undefined && !seen.has(summary.id)) {
+    if (summary.kind === "bot") return summary;
+    seen.add(summary.id);
+    const worksFor: number | undefined = summary.owner?.conversationId ?? summary.bot;
+    summary = worksFor === undefined ? undefined : byId.get(worksFor);
+  }
+  return undefined;
+}
+
 /**
- * A chat's hue: its bot's, unless the owner gave that bot's chat MiPi's color. A cobot's chat, and a helper's, follow
- * the bot they work for. A side chat, or a chat that belongs to no bot, has MiPi's.
+ * A chat's hue: its bot's, unless the owner gave that bot's chat MiPi's color. A side chat, or a chat that belongs to no
+ * bot, has MiPi's.
  */
 export function chatHue(
   conversations: readonly ConversationSummary[],
   marks: Marks,
   id: number | undefined,
 ): number {
-  const byId = new Map(conversations.map((summary) => [summary.id, summary]));
-  const seen = new Set<number>();
-  let summary = id === undefined ? undefined : byId.get(id);
-  while (summary !== undefined && !seen.has(summary.id)) {
-    if (summary.kind === "bot") {
-      const look = marks.get(summary.id) ?? defaultLook(summary);
-      return look.chatColor === "mipi" ? mipiHue(conversations, marks) : look.hue;
-    }
-    seen.add(summary.id);
-    const worksFor: number | undefined = summary.owner?.conversationId ?? summary.bot;
-    summary = worksFor === undefined ? undefined : byId.get(worksFor);
-  }
-  return mipiHue(conversations, marks);
+  const bot = botOf(conversations, id);
+  const look = bot === undefined ? undefined : (marks.get(bot.id) ?? defaultLook(bot));
+  return look === undefined || look.chatColor === "mipi" ? mipiHue(conversations, marks) : look.hue;
+}
+
+/** The hue of a bot's messages in another chat (MIPI-253): always its own, whatever color its chat has. */
+export function senderHue(
+  conversations: readonly ConversationSummary[],
+  marks: Marks,
+  id: number,
+): number {
+  const bot = botOf(conversations, id);
+  return bot === undefined
+    ? mipiHue(conversations, marks)
+    : (marks.get(bot.id) ?? defaultLook(bot)).hue;
 }
 
 const colorVariables = (hue: number): Readonly<Record<`--bot-${string}`, string>> => {
