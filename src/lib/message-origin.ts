@@ -139,6 +139,28 @@ export function messageOrigin({
   );
 }
 
+/**
+ * What a tool's result says in its details when the call sent a message to another chat, for the chat to show the message
+ * in place of the step (MIPI-253). Only once it was really admitted there.
+ */
+export const sentDetails = (to: MessageSender) => ({
+  mipi: {
+    sentTo: {
+      name: to.name,
+      ...(to.conversationId === undefined ? {} : { conversationId: to.conversationId }),
+    },
+  },
+});
+
+/** Who a call's message went to, by its result's stored details; undefined where they don't say. */
+export function sentTo(details: unknown): MessageSender | undefined {
+  const mipi = isRecord(details) ? details["mipi"] : undefined;
+  const to = isRecord(mipi) ? mipi["sentTo"] : undefined;
+  if (!isMessageSender(to)) return undefined;
+  const { name, conversationId } = to;
+  return { name, ...(conversationId === undefined ? {} : { conversationId }) };
+}
+
 /** Everything the owner reads of a message, as one text. */
 export const originText = ({ parts }: MessageOrigin): string =>
   parts.map(({ text }) => text).join("\n\n");

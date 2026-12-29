@@ -2403,9 +2403,16 @@ li:has(> .transcript-message--assistant .message-actions) + li > .reminder-detai
   margin-block-start: 0.75rem;
 }
 
-.message-sender {
+.message-names {
+  display: flex;
   max-inline-size: 80%;
+  align-items: baseline;
+  gap: 0.25rem;
   margin: 0 0 0.25rem 0.25rem;
+}
+
+.message-sender {
+  min-inline-size: 0;
   padding: 0;
   border-radius: 0.25rem;
   background: none;
