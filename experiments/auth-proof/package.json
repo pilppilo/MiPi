@@ -1,0 +1,14 @@
+{
+  "name": "mdist-auth-proof",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@better-auth/passkey": "1.7.32",
+    "@simplewebauthn/browser": "14.2.0",
+    "better-auth": "1.7.32",
+    "drizzle-orm": "0.45.4",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261201.0-beta",
+    "playwright-core": "1.66.1"
+  }
+}
