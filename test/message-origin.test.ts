@@ -4,7 +4,12 @@ import { botInput } from "../src/agent/bot-messages.ts";
 import { stampInput } from "../src/agent/stamp.ts";
 import { conversationSnapshot } from "../src/client/session/session-state.ts";
 import { relayContent } from "../src/doors/relay/relay.ts";
-import { messageOrigin, type MessageOrigin } from "../src/lib/message-origin.ts";
+import {
+  messageOrigin,
+  type MessageOrigin,
+  sentDetails,
+  sentTo,
+} from "../src/lib/message-origin.ts";
 import { type InboxState, queuedInputs, type TranscriptView } from "../src/protocol.ts";
 
 const ZONE = "America/Chicago";
@@ -35,6 +40,26 @@ function read(content: string, data?: unknown) {
   expect(pick(queued!)).toEqual(pick(placed!));
   return pick(placed!);
 }
+
+describe("where a call's message went", () => {
+  it("reads back what the result says, and nothing from any other shape", () => {
+    for (const to of [from, { name: "Scout" }]) {
+      expect(sentTo(JSON.parse(JSON.stringify(sentDetails(to))))).toEqual(to);
+    }
+    for (const details of [
+      undefined,
+      null,
+      "sent",
+      { service: "Plane" },
+      { mipi: [] },
+      { mipi: { sentTo: "Scout" } },
+      { mipi: { sentTo: { name: " ", conversationId: 7 } } },
+      { mipi: { sentTo: { name: "Scout", conversationId: 0 } } },
+    ]) {
+      expect(sentTo(details)).toBeUndefined();
+    }
+  });
+});
 
 describe("who sent a message", () => {
   const work = botInput("Scout", "Look **here**", ZONE, AT);
