@@ -1,5 +1,5 @@
 import { knownZone } from "../lib/when.ts";
-import { normalizeUsername, MAX_USERNAME_CHARACTERS } from "../lib/identity.ts";
+import { isReservedName, normalizeUsername, MAX_USERNAME_CHARACTERS } from "../lib/identity.ts";
 import {
   type RefObject,
   useEffect,
@@ -989,6 +989,8 @@ function OwnerGroup({
       Array.from(name.trim().normalize("NFKC")).length > MAX_USERNAME_CHARACTERS
     )
       return setError("Use a display name of 1–40 characters.");
+    if (isReservedName(normalizeUsername(name)))
+      return setError("MiPi uses that name for another sender. Choose another.");
     if (!knownZone(zone.trim())) return setError("Enter a time zone such as Europe/London.");
     setBusy(true);
     try {

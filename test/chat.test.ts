@@ -32,6 +32,7 @@ import { ProviderLimits } from "../src/agent/limits.ts";
 import { BotReplies } from "../src/agent/bot-messages.ts";
 import { Proactive } from "../src/agent/proactive.ts";
 import { Spend } from "../src/agent/spend.ts";
+import { AgentSettings } from "../src/agent/settings.ts";
 import { capDay } from "../src/lib/cap-day.ts";
 import { MEMORY_IDLE_MS } from "../src/extensions/builtin/memory/memory-pass.ts";
 import worker from "../src/worker/index.ts";
@@ -395,6 +396,24 @@ describe("chat application", () => {
       aliceMessages.untilView(main, (view) => submittedTexts(view).includes(bobText)),
       bobMessages.untilView(main, (view) => submittedTexts(view).includes(bobText)),
     ]);
+
+    // The earlier name is stored, so what was sent under it still counts as the owner's.
+    const settings = await runInDurableObject(
+      env.AGENT.getByName(sessionId),
+      async (_instance, state) => {
+        const reader = await Harness.open(
+          await openDurableObjectSqliteStorage(state.storage),
+          { ...createHarnessOptions(), readOnly: true },
+          BACKGROUND_CONTEXT,
+        );
+        try {
+          return await reader.snapshot(AgentSettings, BACKGROUND_CONTEXT);
+        } finally {
+          await reader.close(BACKGROUND_CONTEXT);
+        }
+      },
+    );
+    expect(settings).toMatchObject({ ownerName: "Sam", pastOwnerNames: ["Owner"] });
 
     aliceSocket.close(1000, "test complete");
     bobSocket.close(1000, "test complete");

@@ -66,12 +66,12 @@ async function anyEntrySince(
 }
 
 /** The owner's own message, by its stamp: never a reminder's, the relay's or another bot's. */
-function isOwnersMessage(entry: EntryRecord, owner: string): boolean {
+function isOwnersMessage(entry: EntryRecord, names: readonly string[]): boolean {
   if (!UserEntry.is(entry)) return false;
   const message = entry.model?.[0];
-  return (
-    message?.role === "user" && parseStamp(userInputText(message.content)).stamp?.speaker === owner
-  );
+  if (message?.role !== "user") return false;
+  const speaker = parseStamp(userInputText(message.content)).stamp?.speaker;
+  return speaker !== undefined && names.includes(speaker);
 }
 
 /**
@@ -94,12 +94,12 @@ export const plainResetSince = (
 export class ConversationSummaries {
   readonly docKinds: ReadonlySet<string>;
   readonly #sources: readonly ConversationSummarySource[];
-  /** The owner's name as their messages are stamped (`ownerName`). */
-  readonly #owner: () => string;
+  /** The names the owner's messages are stamped with (`ownerNames`). */
+  readonly #owners: () => readonly string[];
 
   constructor(
     sources: readonly ConversationSummarySource[] = [],
-    owner: string | (() => string) = "",
+    owners: () => readonly string[] = () => [],
   ) {
     const names = new Set<string>();
     for (const { name } of sources) {
@@ -107,7 +107,7 @@ export class ConversationSummaries {
       names.add(name);
     }
     this.#sources = sources;
-    this.#owner = typeof owner === "string" ? () => owner : owner;
+    this.#owners = owners;
     this.docKinds = new Set(sources.flatMap(({ docKinds }) => docKinds));
   }
 
@@ -128,7 +128,7 @@ export class ConversationSummaries {
           tx,
           conversationId,
           after,
-          (entry) => ResetEntry.is(entry) || isOwnersMessage(entry, this.#owner()),
+          (entry) => ResetEntry.is(entry) || isOwnersMessage(entry, this.#owners()),
         ),
     };
     for (const source of this.#sources) {

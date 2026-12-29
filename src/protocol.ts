@@ -1,4 +1,4 @@
-import { MAX_USERNAME_CHARACTERS, normalizeUsername } from "./lib/identity.ts";
+import { isReservedName, MAX_USERNAME_CHARACTERS, normalizeUsername } from "./lib/identity.ts";
 import { knownZone } from "./lib/when.ts";
 import { type Attachment, MAX_FILES, MAX_UPLOAD, decodedLength } from "./lib/chat-images.ts";
 import {
@@ -3360,6 +3360,9 @@ export function parseClientCommand(message: string): ClientCommand {
     case "settings.update": {
       const ownerProfile =
         value.ownerProfile === undefined ? undefined : parseOwnerProfile(value.ownerProfile);
+      if (ownerProfile !== undefined && isReservedName(ownerProfile.ownerName)) {
+        throw new InvalidClientCommand("MiPi uses that name for another sender. Choose another.");
+      }
       const defaultModel = parseOptionalOverride(value.defaultModel, parseModelRef);
       const defaultThinkingLevel = parseOptionalOverride(
         value.defaultThinkingLevel,

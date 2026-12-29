@@ -3,6 +3,8 @@ import { agentObjectId, ownerName } from "../src/lib/identity.ts";
 import { afterNextMidnight, capDay } from "../src/lib/cap-day.ts";
 import { parseClientCommand, parseUsageReadout } from "../src/protocol.ts";
 import { stampInput } from "../src/agent/stamp.ts";
+import { type AgentDefaults, ownerNames, renameOwner } from "../src/agent/settings.ts";
+import { RELAY_SPEAKER } from "../src/doors/relay/relay.ts";
 
 describe("installation and owner profile", () => {
   it("preserves existing storage keys, separately from display names", () => {
@@ -26,7 +28,21 @@ describe("installation and owner profile", () => {
       ownerProfile: { ownerName: "Sam Li", timeZone: "Asia/Tokyo" },
     });
     for (const name of ["[]", " ", "a".repeat(41)]) expect(() => update(name, "UTC")).toThrow();
+    // Another sender's stamp: the owner may not take it, or that sender's messages would count as theirs.
+    for (const name of [RELAY_SPEAKER, "system", "plug sign-in", "bot:PiDu"])
+      expect(() => update(name, "UTC")).toThrow(/another sender/);
     for (const zone of ["", "Invalid/Place", "+05:30"]) expect(() => update("Sam", zone)).toThrow();
+  });
+  it("remembers every earlier name once, starting with the legacy binding's", () => {
+    const settings: AgentDefaults = {};
+    expect(ownerNames(settings, "jerome")).toEqual(["jerome"]);
+    renameOwner(settings, "jerome", "jerome");
+    expect(settings).toEqual({ ownerName: "jerome" });
+    renameOwner(settings, "jerome", "Sam");
+    renameOwner(settings, "Sam", "jerome");
+    renameOwner(settings, "jerome", "Sam");
+    expect(settings.pastOwnerNames).toEqual(["jerome", "Sam"]);
+    expect(new Set(ownerNames(settings, undefined))).toEqual(new Set(["Sam", "jerome"]));
   });
   it("keeps older usage readouts valid and rejects empty zones", () => {
     const base = { day: "2026-03-29", spent: 0, runs: { cap: 1, used: 0 }, providers: [] };

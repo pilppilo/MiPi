@@ -98,6 +98,7 @@ import {
   configureModel,
   DEFAULT_THINKING_LEVEL,
   type AgentDefaults,
+  renameOwner,
   withOwnHost,
   withOwnOrigin,
 } from "./settings.ts";
@@ -3781,7 +3782,11 @@ export class MipiAgent extends DurableObject<Env> {
           const committed = await this.#harness.commit(async (tx): Promise<AgentDefaults> => {
             const settings = await tx.doc(AgentSettings);
             if (command.ownerProfile !== undefined) {
-              settings.ownerName = command.ownerProfile.ownerName;
+              renameOwner(
+                settings,
+                ownerName(settings.ownerName ?? this.env.MIPI_OWNER),
+                command.ownerProfile.ownerName,
+              );
               if (ownerTimeZone(settings.timeZone) !== command.ownerProfile.timeZone) {
                 await refreshCapClock(tx, command.ownerProfile.timeZone);
               }
@@ -3796,6 +3801,8 @@ export class MipiAgent extends DurableObject<Env> {
             else if (compaction !== undefined) settings.compaction = { ...compaction };
             return {
               ownerName: settings.ownerName,
+              pastOwnerNames:
+                settings.pastOwnerNames === undefined ? undefined : [...settings.pastOwnerNames],
               timeZone: settings.timeZone,
               defaultModel:
                 settings.defaultModel === undefined ? undefined : { ...settings.defaultModel },

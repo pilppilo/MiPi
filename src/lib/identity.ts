@@ -10,6 +10,14 @@ export function normalizeUsername(value: string): string {
   return Array.from(normalized).slice(0, MAX_USERNAME_CHARACTERS).join("");
 }
 
+/** Names other senders' messages are stamped with. An owner called one of these would vouch for that sender. */
+const RESERVED_NAMES: ReadonlySet<string> = new Set(["system", "pidu", "plug sign-in"]);
+
+export function isReservedName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return RESERVED_NAMES.has(lower) || lower.startsWith("bot:");
+}
+
 export const ownerName = (owner: string | undefined): string =>
   normalizeUsername(owner ?? "") || "Owner";
 

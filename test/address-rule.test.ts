@@ -19,6 +19,7 @@ import { approvalsIn } from "../src/agent/approvals.ts";
 import { createBot } from "../src/agent/bots.ts";
 import { botInput } from "../src/agent/bot-messages.ts";
 import { composeMipi } from "../src/agent/composition.ts";
+import { type AgentDefaults, renameOwner } from "../src/agent/settings.ts";
 import { mergeOrigins } from "../src/agent/egress-lock.ts";
 import type { MipiExtension } from "../src/agent/extensions.ts";
 import { obj, str } from "../src/agent/pi/schema.ts";
@@ -356,7 +357,10 @@ const standIns: MipiExtension = {
 };
 
 /** Pages by address; anything else is a 404. `opened` holds every address that left MiPi. */
-async function open(pages: Record<string, string> = {}) {
+async function open(
+  pages: Record<string, string> = {},
+  modelDefaults: () => Readonly<AgentDefaults> = () => ({}),
+) {
   const opened: string[] = [];
   const faux = fauxProvider();
   const models = createModels();
@@ -380,6 +384,7 @@ async function open(pages: Record<string, string> = {}) {
     model: { provider: "faux", modelId: "faux-1" },
     extensions: [...extensions, standIns],
     readEnv: (name) => (name === "MIPI_OWNER" ? "jerome" : undefined),
+    modelDefaults,
     profiles: {
       ...PROFILE_TABLE,
       default: {
@@ -588,6 +593,29 @@ describe("what a chat has seen", () => {
       expect(await seen(id, "https://before.example/x")).toEqual([false]);
       await turn(id, owner("https://after.example/x"));
       expect(await seen(id, "https://after.example/x")).toEqual([true]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("still counts what the owner sent under an earlier name (MDIST-6)", async () => {
+    let defaults: AgentDefaults = {};
+    const { bot, harness, seen, turn } = await open({}, () => defaults);
+    try {
+      const id = await bot("Reader");
+      await turn(id, owner("https://before.example/x"));
+      await turn(id, stampInput("Stranger", "https://stranger.example/x", undefined));
+      renameOwner(defaults, "jerome", "Sam");
+      defaults = { ...defaults };
+      await turn(id, stampInput("Sam", "https://after.example/x", undefined));
+      expect(
+        await seen(
+          id,
+          "https://before.example/x",
+          "https://after.example/x",
+          "https://stranger.example/x",
+        ),
+      ).toEqual([true, true, false]);
     } finally {
       await harness.close(ctx);
     }
