@@ -1377,6 +1377,88 @@ describe("main bot tools", () => {
     }
   });
 
+  it("tells a relay turn nothing of which bots and cobots there are (MIPI-246)", async () => {
+    const results: string[] = [];
+    const { harness, main, profiles } = await open(({ messages }) => {
+      const last = messages.at(-1)!;
+      if (last.role === "toolResult") {
+        results.push(...messages.slice(-5).map(({ content }) => JSON.stringify(content)));
+        return say("Refused.");
+      }
+      const cobot = { purpose: "Help.", profile: "empty" };
+      return fauxAssistantMessage(
+        [
+          fauxToolCall("message_bot", { name: "PiDu", text: "Hi." }),
+          fauxToolCall("message_bot", { name: "Nobody", text: "Hi." }),
+          fauxToolCall("message_cobot", { name: "Nobody", text: "Hi." }),
+          fauxToolCall("create_cobot", { name: "Taken", ...cobot }),
+          fauxToolCall("create_cobot", { name: "New", ...cobot }),
+        ],
+        { stopReason: "toolUse" },
+      );
+    });
+    try {
+      await harness.commit(async (tx) => {
+        await createBot(
+          tx,
+          { kind: "bot", name: "PiDu", purpose: "Notes", profile: "empty", createdBy: "owner" },
+          profiles,
+        );
+      }, ctx);
+      await harness.commit(async (tx) => {
+        await createCobot(
+          tx,
+          main.id,
+          { name: "Taken", purpose: "Help.", profile: "empty" },
+          profiles,
+        );
+      }, ctx);
+      await send(main, "relay:probe", "probe");
+      expect(results).toHaveLength(5);
+      expect(new Set(results).size).toBe(1);
+      expect(results[0]).toContain("includes a relay message");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("still shows what a card asks once its tool no longer asks, as after an upgrade (MIPI-246)", async () => {
+    const { harness, main, extensions } = await open(({ messages }) =>
+      messages.at(-1)?.role === "toolResult"
+        ? say("Done.")
+        : fauxAssistantMessage(
+            [
+              fauxToolCall("web_fetch", { url: "file:///test.txt" }),
+              fauxToolCall("remember", { text: "The owner likes tea." }),
+            ],
+            { stopReason: "toolUse" },
+          ),
+    );
+    try {
+      await main.submit({ type: "input", requestId: "web:card", content: "go" }, ctx);
+      const pending = async () => {
+        const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+        observation.detach();
+        return approvalsIn(observation.value);
+      };
+      await expect.poll(async () => (await pending()).length).toBe(1);
+      const { approval: _, ...remember } = extensions.tools.get("remember")!;
+      const card = await describeApproval(
+        harness,
+        (await pending())[0]!,
+        new Map([["remember", remember]]),
+        ctx,
+      );
+      expect(card).toMatchObject({
+        summary: "Run remember",
+        reason: "This tool needs your approval.",
+        arguments: { text: "The owner likes tea." },
+      });
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
   it("words the schedule card with its timing and cuts long text (MIPI-120)", () => {
     const describe = (args: Record<string, unknown>) =>
       scheduleTool.approval!.describe(args).summary;
@@ -2549,6 +2631,7 @@ describe("create_cobot with a task that can't go on (MIPI-136 review)", () => {
               sender: "PiDu",
               text: "Hand this on.",
               hop: BOT_HOP_LIMIT,
+              startedBy: "owner",
               destination: connectors.delivery.transcriptOf(main.id),
             },
             Date.now(),
