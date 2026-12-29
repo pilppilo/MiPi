@@ -1,0 +1,16 @@
+{
+  "name": "mipi-design",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "storybook": "storybook dev --host 127.0.0.1 -p 6006 --disable-telemetry",
+    "build": "storybook build -o dist --disable-telemetry"
+  },
+  "devDependencies": {
+    "@storybook/react-vite": "11.1.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "storybook": "11.1.2",
+    "vite": "8.4.1"
+  }
+}
