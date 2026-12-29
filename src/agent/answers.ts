@@ -172,6 +172,7 @@ export class AnswerSettlement implements WakeSource {
         replies,
         this.#options.connectors.delivery,
         now,
+        this.#options.watched,
       );
       await this.#setReplyDue(next === Infinity ? undefined : next);
     }

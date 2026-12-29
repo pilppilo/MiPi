@@ -57,6 +57,8 @@ const textOf = (message: Message) =>
 async function open(sql: SqlStorage, script: Script) {
   /** What reached a service: `<plug> <arguments>`. */
   const changed: string[] = [];
+  /** What a test does just before a bot gives an answer of the script. */
+  const hooks: { onAnswer?: (text: string) => Promise<void> } = {};
   const fetched: string[] = [];
   const vault = new Vault(sql, {
     fetch: async (request) => {
@@ -83,7 +85,7 @@ async function open(sql: SqlStorage, script: Script) {
   await vault.open({ current: env.MIPI_VAULT_KEY, previous: undefined });
 
   const faux = fauxProvider();
-  const answer = ({ messages }: { messages: Message[] }) => {
+  const answer = async ({ messages }: { messages: Message[] }) => {
     // The newest message the script knows; a steer without a script of its own leaves the work as it was.
     const at = messages.findLastIndex(
       (message) =>
@@ -94,6 +96,7 @@ async function open(sql: SqlStorage, script: Script) {
     const rounds = messages.slice(at).filter(({ role }) => role === "assistant").length;
     const step = script[key]![rounds] ?? "Done.";
     if (step === "FAIL") throw new Error("The model broke");
+    if (typeof step === "string") await hooks.onAnswer?.(step);
     return typeof step === "string"
       ? fauxAssistantMessage([fauxText(step)])
       : fauxAssistantMessage(
@@ -232,6 +235,7 @@ async function open(sql: SqlStorage, script: Script) {
     script,
     vault,
     changed,
+    hooks,
     fetched,
     mipi,
     cloudy,

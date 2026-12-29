@@ -533,7 +533,13 @@ async function prepareControl(
     cancelled(work.inbox.get(id) ?? []),
   );
   const replies = await tx.doc(BotReplies);
-  replies.pending = replies.pending.filter(({ id }) => !cancelled(work.replies.get(id) ?? []));
+  // One that says what the worker changed for a reminder stays, on the old epoch: delivery drops it and tells the owner.
+  const dropped = new Set(
+    replies.pending.flatMap(({ id }) => (cancelled(work.replies.get(id) ?? []) ? [id] : [])),
+  );
+  replies.pending = replies.pending.filter(
+    ({ id, changes }) => !dropped.has(id) || (changes ?? []).length > 0,
+  );
 
   // The epoch moves on, and the parent's other work with it: only the target's stamps are left behind.
   const before = await workerEpoch(tx, worker, parent);
@@ -544,6 +550,7 @@ async function prepareControl(
     if (!cancelled([input.assignmentId ?? ""])) input.assignmentEpoch = epoch;
   }
   for (const reply of replies.pending) {
+    if (dropped.has(reply.id)) continue;
     if (reply.from === worker && reply.target === parent && reply.assignmentEpoch === before) {
       reply.assignmentEpoch = epoch;
     }
@@ -570,7 +577,7 @@ async function prepareControl(
     aborts.length === 0
       ? undefined
       : (await tx.scanEntries({ conversationId: worker, order: "descending" }, 1)).items[0];
-  const dropped = inState(["finished"], true);
+  const finishedWork = inState(["finished"], true);
   const continuing = inState(["running", "queued"], false);
   const record: WorkerControlRecord = {
     requestId: request.requestId,
@@ -582,7 +589,7 @@ async function prepareControl(
     aborts,
     ...(newest === undefined ? {} : { abortedAfter: Number(newest.id) }),
     superseded: inState(["running", "queued"], true),
-    ...(dropped.length === 0 ? {} : { dropped }),
+    ...(finishedWork.length === 0 ? {} : { dropped: finishedWork }),
     ...(continuing.length === 0 ? {} : { continuing }),
     withdrawn: withdrawn.length,
     ...(aborts.length === 0 || work.others === 0 ? {} : { othersEnded: work.others }),
