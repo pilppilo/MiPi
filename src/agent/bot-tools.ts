@@ -41,7 +41,7 @@ import { outsideContentCounts } from "./untrusted.ts";
 import { mergeOriginEntries, originsToCarry, readOriginEntries } from "./egress-lock.ts";
 import { addressSourcesOf, seenToCarry } from "./seen-addresses.ts";
 import { startedBy } from "./origin.ts";
-import { clipForCard, handoffGate } from "./untrusted-gate.ts";
+import { clipForCard, handoffGate, type UntrustedGate } from "./untrusted-gate.ts";
 import {
   beginWorkerControl,
   finishWorkerControl,
@@ -766,6 +766,35 @@ async function cobotParentName(tx: Tx, id: ConversationId): Promise<string> {
   return meta.name;
 }
 
+/**
+ * Whom a message goes to, once the turn may hand work on (`handoffGate`). The target is looked up only after a turn that
+ * isn't the owner's is refused, in the same commit, so such a turn learns nothing of which bots there are.
+ */
+async function handOver(
+  api: ToolExecutionApi,
+  context: Context,
+  message: {
+    /** A replay of a message already sent: it goes on to its receipt. */
+    readonly sent: boolean;
+    readonly findTarget: (tx: Tx) => Promise<ConversationId>;
+    readonly stale: (
+      tx: Tx,
+      target: ConversationId,
+    ) => Promise<ReturnType<typeof result> | undefined>;
+  },
+): Promise<
+  | { readonly kind: "go"; readonly target: ConversationId }
+  | Extract<UntrustedGate, { readonly kind: "return" }>
+> {
+  if (!message.sent) {
+    const gate = await handoffGate(api, context, async (tx) =>
+      message.stale(tx, await message.findTarget(tx)),
+    );
+    if (gate.kind === "return") return gate;
+  }
+  return { kind: "go", target: await api.commit((tx) => message.findTarget(tx), context) };
+}
+
 export function botTools(profiles: () => Profiles): readonly ToolRegistration[] {
   return [
     {
@@ -868,35 +897,23 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           context,
         );
         // The bot to send to, refused when there is none or it is this one.
-        const resolveTarget = async () => {
-          const found = await api.commit(async (tx) => {
-            await mainName(tx, api.conversationId);
-            const receipt = await tx.doc(BotToolReceipt, api.taskId);
-            return receipt.id ?? (await findLiveBot(tx, name))?.id;
-          }, context);
+        const findTarget = async (tx: Tx): Promise<ConversationId> => {
+          await mainName(tx, api.conversationId);
+          const receipt = await tx.doc(BotToolReceipt, api.taskId);
+          const found = receipt.id ?? (await findLiveBot(tx, name))?.id;
           if (found === undefined) throw new Error(`There is no live bot named ${name}.`);
           if (found === api.conversationId) throw new Error("MiPi cannot message itself.");
-          return found;
+          return found as ConversationId;
         };
-        // A replay of a message already sent goes on to its receipt. A fresh call uses the target it just checked; one
-        // woken from an older build's card, or a replay, looks it up again, since the bot may have gone meanwhile.
-        const checked = !sent && api.wake === undefined ? await resolveTarget() : undefined;
-        if (!sent) {
-          const gate = await handoffGate(api, context, (tx) =>
-            staleTarget(
-              tx,
-              checked as ConversationId | undefined,
-              name,
-              api,
-              mode,
-              targetAssignment,
-            ),
-          );
-          if (gate.kind === "return") return gate.value;
-        }
-        const target = checked ?? (await resolveTarget());
+        const handed = await handOver(api, context, {
+          sent,
+          findTarget,
+          stale: (tx, target) => staleTarget(tx, target, name, api, mode, targetAssignment),
+        });
+        if (handed.kind === "return") return handed.value;
+        const { target } = handed;
         const sentNow = await sendBotWork(api, context, {
-          to: target as ConversationId,
+          to: target,
           gone: `The bot ${name} is no longer active.`,
           text,
           mode,
@@ -1025,15 +1042,13 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
             throw new Error(`The bot message hop limit is ${BOT_HOP_LIMIT}.`);
         };
         if (made === undefined) {
-          // Before the gate: a name or a hop that can only fail says so.
-          if (api.wake === undefined) {
-            await api.commit(async (tx) => {
-              const checked = await cobotRefusal(tx, api.conversationId, name);
-              if (checked.kind === "refused") throw new Error(checked.reason);
-              await hopRefusal(tx);
-            }, context);
-          }
-          const gate = await handoffGate(api, context);
+          // Checked only once the turn may hand work on, so any other learns nothing of which cobots there are.
+          const gate = await handoffGate(api, context, async (tx) => {
+            const checked = await cobotRefusal(tx, api.conversationId, name);
+            if (checked.kind === "refused") throw new Error(checked.reason);
+            await hopRefusal(tx);
+            return undefined;
+          });
           if (gate.kind === "return") return gate.value;
         }
         const id =
@@ -1112,21 +1127,19 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           context,
         );
         // The caller's own live cobot of that name: never another bot's, never a side chat.
-        const resolveTarget = async () =>
-          api.commit(async (tx) => {
-            const parentName = await cobotParentName(tx, api.conversationId);
-            const receipt = await tx.doc(BotToolReceipt, api.taskId);
-            if (receipt.id !== undefined) return receipt.id as ConversationId;
-            return foundCobot(await findLiveCobot(tx, api.conversationId, name), parentName, name);
-          }, context);
-        const checked = !sent && api.wake === undefined ? await resolveTarget() : undefined;
-        if (!sent) {
-          const gate = await handoffGate(api, context, (tx) =>
-            staleTarget(tx, checked, name, api, mode, targetAssignment),
-          );
-          if (gate.kind === "return") return gate.value;
-        }
-        const target = checked ?? (await resolveTarget());
+        const findTarget = async (tx: Tx): Promise<ConversationId> => {
+          const parentName = await cobotParentName(tx, api.conversationId);
+          const receipt = await tx.doc(BotToolReceipt, api.taskId);
+          if (receipt.id !== undefined) return receipt.id as ConversationId;
+          return foundCobot(await findLiveCobot(tx, api.conversationId, name), parentName, name);
+        };
+        const handed = await handOver(api, context, {
+          sent,
+          findTarget,
+          stale: (tx, target) => staleTarget(tx, target, name, api, mode, targetAssignment),
+        });
+        if (handed.kind === "return") return handed.value;
+        const { target } = handed;
         const sentNow = await sendBotWork(api, context, {
           to: target,
           gone: `The cobot ${name} is no longer active.`,

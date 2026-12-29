@@ -145,7 +145,7 @@ only reads, which asks only under **Ask every time**. That Allow
 counts as your approval of the plug's address, so a secret that lists no sites doesn't ask for it as a new site first. A plug call that only reads doesn't either:
 you approved that address when you connected the plug. Any other use
 asks in a turn that came from a
-reminder or the relay, also through another bot, or in a chat where MiPi can still see untrusted content: a web page, or the
+reminder, also through another bot, or from the relay, or in a chat where MiPi can still see untrusted content: a web page, or the
 response to an earlier secret request, read in this turn or an earlier one. In a bot's chat, MiPi's own included, that doesn't end:
 compaction doesn't clear it, since the summary is written from that content. A new side chat (`/new`) starts without it,
 but can't use the Vault. So with
@@ -247,7 +247,7 @@ It asks you first before:
   already holds.
 
 Reminders, memory and work for a bot don't ask for private data alone when you ask for them yourself (MIPI-224): the
-sites go along with the work, as below. In a turn that came from the relay, also through another bot, they are refused.
+sites go along with the work, as below. In a turn that came from the relay they are refused.
 Work you ask one bot to pass to another counts as yours (MIPI-246): the Vault treats it as if you had asked that bot.
 
 Reminders and memory do ask when **the same turn** read outside content, such as a web page, a search or a plug's answer. Making a bot,
@@ -272,7 +272,7 @@ say so in that field's format, set that tool to **Block**.
 
 A bot can ask for a missing API key or token. Open the request in Chat or Workbench and enter the value in the masked
 field. The card warns you when the chat read outside content, such as a web page, before asking, or when the request
-came from a reminder or the relay, also through another bot. Review the requesting bot, site, methods and header before saving. Telegram points you to MiPi on the web.
+came from a reminder, also through another bot, or from the relay. Review the requesting bot, site, methods and header before saving. Telegram points you to MiPi on the web.
 Always enter the value in the card, never in chat.
 
 - **Save and continue** stores the secret and gives the waiting bot its ID. It is set to **Ask on first use**, and saving
@@ -300,7 +300,7 @@ to MiPi on the web; never send a password in Telegram.
 - Either way, signing in is your approval for the bot's first read on that site, as long as it reads no outside
   content (such as a web page) in between. Every later read asks, since a page it read could try to steer it, and so
   does every change (`POST` and other writes). If the card warns you (the chat read outside content before asking, or
-  the request came from a reminder or the relay, also through another bot), signing in approves no read: the first read asks too.
+  the request came from a reminder, also through another bot, or from the relay), signing in approves no read: the first read asks too.
   You can untick any change the bot asked for. Once the bot read data with a login, sending it anywhere else asks
   you first (see [When a chat holds private data](#when-a-chat-holds-private-data)).
 - **Allowed read paths (MIPI-119):** the bot can name up to 8 paths it needs, such as `/inbox` or `/messages/*` (a path

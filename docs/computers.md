@@ -128,7 +128,7 @@ Settings → Computers → **Bots that may use them**: one switch per bot, MiPi 
 
 ### What bots can do
 
-With its switch on, a bot has eleven tools. Each works only on your own turns, or on work you asked another bot to pass on (never from a reminder, a wake or the relay, also through another bot), only while Computers is on (`computer_setup` also says when it is off), and the ones that reach a PC only while it is online; otherwise it says why.
+With its switch on, a bot has eleven tools. Each works only on your own turns, or on work you asked another bot to pass on (never from the relay, or from a reminder or a wake, also through another bot), only while Computers is on (`computer_setup` also says when it is off), and the ones that reach a PC only while it is online; otherwise it says why.
 
 | Tool                  | What it does                                                                                                                                             |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
