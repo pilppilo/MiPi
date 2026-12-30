@@ -1,6 +1,6 @@
 // Local experiment only. The installer delivers a one-use ticket through a private
 // channel. This object stores only its digest and trades it for a short-lived cookie.
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { betterAuth } from "better-auth/minimal";
 import { passkey } from "@better-auth/passkey";
 import { origin } from "./auth.mjs";
@@ -8,21 +8,37 @@ import { models, PREFIX } from "./owner.mjs";
 
 const digest = (s) => createHash("sha256").update(s).digest("hex");
 const random = () => randomBytes(24).toString("base64url");
+/** Whether a secret someone sent has the stored digest. No stored digest: never. */
+const matches = (sent, stored) =>
+  typeof stored === "string" &&
+  timingSafeEqual(Buffer.from(digest(sent ?? "")), Buffer.from(stored));
+// The setup cookie's own time, counted from the exchange and not from when the ticket was made.
+const GRANT_MS = 300_000;
 const cookieName = "__Host-setup";
 const options = "/api/auth/passkey/generate-register-options";
 const verify = "/api/auth/passkey/verify-registration";
 const refuse = (status = 403) => new Response(null, { status });
 
-export function lifecycle({ ctx, query, database, secret, ticketHash, expires, clock, fail }) {
+export function lifecycle({
+  ctx,
+  query,
+  database,
+  secret,
+  ticketHash,
+  expires,
+  clock,
+  fail,
+  oneAtATime,
+}) {
   const table = (name) => PREFIX + name;
   const state = table("lifecycle");
   const codes = table("codes");
   const keys = table("passkey");
   query(
-    `CREATE TABLE IF NOT EXISTS ${state} (id INTEGER PRIMARY KEY, ticket TEXT, grantHash TEXT, expires INTEGER, credential TEXT)`,
+    `CREATE TABLE IF NOT EXISTS ${state} (id INTEGER PRIMARY KEY, ticket TEXT, grantHash TEXT, expires INTEGER, credential TEXT, grantExpires INTEGER)`,
   );
   query(`CREATE TABLE IF NOT EXISTS ${codes} (digest TEXT PRIMARY KEY)`);
-  query(`INSERT OR IGNORE INTO ${state} VALUES(1, ?, NULL, ?, NULL)`, ticketHash, expires);
+  query(`INSERT OR IGNORE INTO ${state} VALUES(1, ?, NULL, ?, NULL, NULL)`, ticketHash, expires);
   const current = () => query(`SELECT * FROM ${state} WHERE id = 1`)[0];
   const atomic = (fn) => ctx.storage.transactionSync(fn);
   // Remove incomplete enrollment before accepting an assertion, including after a crash.
@@ -69,20 +85,23 @@ export function lifecycle({ ctx, query, database, secret, ticketHash, expires, c
     const row = current();
     const owned = Boolean(row.credential);
     if (route === "POST /handoff") {
-      if (
-        owned ||
-        !row.ticket ||
-        row.expires <= clock() ||
-        digest(request.headers.get("x-ticket") ?? "") !== row.ticket
-      )
+      if (owned || row.expires <= clock() || !matches(request.headers.get("x-ticket"), row.ticket))
         return refuse();
       const grant = random();
-      query(`UPDATE ${state} SET ticket = NULL, grantHash = ?`, digest(grant));
+      query(
+        `UPDATE ${state} SET ticket = NULL, grantHash = ?, grantExpires = ?`,
+        digest(grant),
+        clock() + GRANT_MS,
+      );
       return new Response(null, {
         status: 204,
         headers: {
           "set-cookie":
-            cookieName + "=" + grant + "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=300",
+            cookieName +
+            "=" +
+            grant +
+            "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=" +
+            GRANT_MS / 1000,
           "cache-control": "no-store",
         },
       });
@@ -111,10 +130,12 @@ export function lifecycle({ ctx, query, database, secret, ticketHash, expires, c
       ?.split(/; */)
       .find((s) => s.startsWith(cookieName + "="))
       ?.slice(cookieName.length + 1);
-    const authorized = () =>
-      owned
-        ? Boolean(query(`SELECT 1 FROM ${codes} WHERE digest = ?`, code)[0])
-        : row.expires > clock() && row.grantHash === digest(grant ?? "");
+    // Asked again after the passkey is verified, so it reads what is stored then: another request may have won.
+    const authorized = () => {
+      const now = current();
+      if (owned) return Boolean(query(`SELECT 1 FROM ${codes} WHERE digest = ?`, code)[0]);
+      return !now.credential && now.grantExpires > clock() && matches(grant, now.grantHash);
+    };
     if (!authorized() || (await session(request.headers))) return refuse();
     if (request.method === "GET") return auth.handler(request);
     const body = await request.json();
@@ -144,7 +165,7 @@ export function lifecycle({ ctx, query, database, secret, ticketHash, expires, c
   let busy = false;
   return {
     async fetch(request) {
-      if (busy) return refuse(429);
+      if (oneAtATime() && busy) return refuse(429);
       busy = true;
       try {
         return await handle(request);

@@ -1,4 +1,5 @@
 import { lifecycle } from "./lifecycle.mjs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { DurableObject } from "cloudflare:workers";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { drizzle } from "drizzle-orm/durable-sqlite";
@@ -24,7 +25,9 @@ function open(ctx, env, setup = false) {
             : text(name);
     schema[table] = sqliteTable(table, columns);
   }
-  const lab = { stopAt: null };
+  // Each request's own lab headers, so requests at the same time can't change each other's.
+  const lab = new AsyncLocalStorage();
+  let waiting;
   const config = {
     database: drizzleAdapter(drizzle(ctx.storage), {
       provider: "sqlite",
@@ -36,7 +39,16 @@ function open(ctx, env, setup = false) {
     installer: env.INSTALLER,
     limits: JSON.parse(env.LIMITS),
     fail: async (point) => {
-      if (lab.stopAt !== point) return;
+      const headers = lab.getStore();
+      if (headers.get("x-lab-meet") === point) {
+        // The first request here waits for the second, so both are past every earlier check.
+        if (waiting === undefined) await new Promise((resolve) => (waiting = resolve));
+        else {
+          waiting();
+          waiting = undefined;
+        }
+      }
+      if (headers.get("x-lab-stop") !== point) return;
       // What was written so far is on disk, then the object is gone: a crash at this point.
       await ctx.storage.sync();
       ctx.abort("Stopped by the lab");
@@ -44,19 +56,17 @@ function open(ctx, env, setup = false) {
     },
   };
   if (setup) {
-    let expired = false;
     const flow = lifecycle({
       ...config,
       ctx,
       ticketHash: env.TICKET_HASH,
       expires: env.EXPIRES,
-      clock: () => (expired ? env.EXPIRES : Date.now()),
+      clock: () => Date.now() + Number(lab.getStore()?.get("x-lab-later") ?? 0),
+      oneAtATime: () => !lab.getStore().has("x-lab-meet"),
     });
     return {
       handle(request) {
-        lab.stopAt = request.headers.get("x-lab-stop");
-        expired = request.headers.has("x-lab-expired");
-        return flow.fetch(request);
+        return lab.run(request.headers, () => flow.fetch(request));
       },
     };
   }
@@ -64,8 +74,7 @@ function open(ctx, env, setup = false) {
   return {
     isOwner: auth.isOwner,
     handle(request) {
-      lab.stopAt = request.headers.get("x-lab-stop");
-      return auth.handle(request);
+      return lab.run(request.headers, () => auth.handle(request));
     },
   };
 }

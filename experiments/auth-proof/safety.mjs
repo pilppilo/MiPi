@@ -406,19 +406,20 @@ test("every Better Auth table carries the prefix MiPi's export leaves out", () =
 });
 
 // ---- 4. Passkey-only setup and recovery ----
-test("installer ticket, passkey-only claim, lost response and recovery race", async () => {
-  const lab = await installation();
+/** The passkey-only flow of `lifecycle.mjs`, as a client. */
+function passkeyFlow(lab) {
   const { send } = lab.at("lifecycle");
   const handoff = (value, headers = {}) =>
     send("/handoff", { method: "POST", headers: { origin, "x-ticket": value, ...headers } });
-  const codes = (cookie) => send("/codes", { method: "POST", headers: { origin, cookie } });
+  const codes = (cookie, headers = {}) =>
+    send("/codes", { method: "POST", headers: { origin, cookie, ...headers } });
   const enrollment = async (phone, headers) => {
     const offer = await send("/api/auth/passkey/generate-register-options", {
       headers: { origin, ...headers },
     });
     assert.equal(offer.status, 200, await offer.clone().text());
     const body = JSON.stringify({ response: phone.register(await offer.json()) });
-    return (stop = "") =>
+    return (stop = "", lab = {}) =>
       send("/api/auth/passkey/verify-registration", {
         method: "POST",
         body,
@@ -428,6 +429,7 @@ test("installer ticket, passkey-only claim, lost response and recovery race", as
           ...headers,
           cookie: [headers.cookie, cookieOf(offer)].filter(Boolean).join("; "),
           "x-lab-stop": stop,
+          ...lab,
         },
       });
   };
@@ -442,8 +444,14 @@ test("installer ticket, passkey-only claim, lost response and recovery race", as
       body: JSON.stringify({ response: phone.sign(await ask.json()) }),
     });
   };
+  return { send, handoff, codes, enrollment, login };
+}
+
+test("installer ticket, passkey-only claim, lost response and recovery race", async () => {
+  const lab = await installation();
+  const { send, handoff, codes, enrollment, login } = passkeyFlow(lab);
   assert.equal((await handoff("unknown")).status, 403);
-  assert.equal((await handoff(ticket, { "x-lab-expired": "1" })).status, 403);
+  assert.equal((await handoff(ticket, { "x-lab-later": "300001" })).status, 403);
   assert.equal((await handoff(ticket, { origin: "https://wrong.test" })).status, 403);
   const browser = {
     location: { href: setupLink(ticket) },
@@ -469,7 +477,7 @@ test("installer ticket, passkey-only claim, lost response and recovery race", as
   const setup = { cookie: cookieOf(exchanged) };
   await lab.restart();
   assert.equal((await handoff(ticket)).status, 403);
-  for (const headers of [{}, { ...setup, "x-lab-expired": "1" }])
+  for (const headers of [{}, { ...setup, "x-lab-later": "300001" }])
     assert.equal(
       (
         await send("/api/auth/passkey/generate-register-options", {
@@ -530,5 +538,69 @@ test("installer ticket, passkey-only claim, lost response and recovery race", as
   assert.equal((await codes(cookieOf(fresh))).status, 403);
   assert.ok((await login(phones[winner])).status >= 400);
   assert.equal((await login(finalPhone)).status, 200);
+  await lab.stop();
+});
+
+const together = { "x-lab-meet": "credential" };
+
+test("two passkey claims verified at the same time, without the lab's lock, make one owner", async () => {
+  const lab = await installation();
+  const { handoff, enrollment, login } = passkeyFlow(lab);
+  const setup = { cookie: cookieOf(await handoff(ticket)) };
+  const phones = [device("owner.test"), device("owner.test")];
+  const finish = [await enrollment(phones[0], setup), await enrollment(phones[1], setup)];
+  const statuses = (await Promise.all(finish.map((done) => done("", together)))).map(
+    (r) => r.status,
+  );
+  assert.deepEqual(statuses.toSorted(), [204, 403]);
+  await lab.restart();
+  const winner = statuses.indexOf(204);
+  assert.equal((await login(phones[winner])).status, 200);
+  assert.ok((await login(phones[1 - winner])).status >= 400);
+  await lab.stop();
+});
+
+test("one recovery code verified twice at the same time, without the lab's lock, works once", async () => {
+  const lab = await installation();
+  const { handoff, codes, enrollment, login } = passkeyFlow(lab);
+  const lost = device("owner.test");
+  const claim = await enrollment(lost, { cookie: cookieOf(await handoff(ticket)) });
+  assert.equal((await claim()).status, 204);
+  const cookie = cookieOf(await login(lost));
+  const [code] = await (await codes(cookie)).json();
+  const phones = [device("owner.test"), device("owner.test")];
+  const finish = [];
+  for (const phone of phones) finish.push(await enrollment(phone, { "x-recovery": code }));
+  const statuses = (await Promise.all(finish.map((done) => done("", together)))).map(
+    (r) => r.status,
+  );
+  assert.deepEqual(statuses.toSorted(), [204, 403]);
+  await lab.restart();
+  const winner = statuses.indexOf(204);
+  assert.equal((await login(phones[winner])).status, 200);
+  assert.ok((await login(phones[1 - winner])).status >= 400);
+  assert.ok((await login(lost)).status >= 400);
+  assert.equal((await codes(cookie)).status, 403);
+  await lab.stop();
+});
+
+test("a ticket used just before it expires still leaves time to finish setup", async () => {
+  const lab = await installation();
+  const { send, handoff, codes, enrollment, login } = passkeyFlow(lab);
+  const later = (ms) => ({ "x-lab-later": String(ms) });
+  const setup = { cookie: cookieOf(await handoff(ticket, later(290_000))) };
+  const offer = (ms) =>
+    send("/api/auth/passkey/generate-register-options", {
+      headers: { origin, ...setup, ...later(ms) },
+    });
+  assert.equal((await offer(310_000)).status, 200);
+  assert.equal((await offer(600_000)).status, 403);
+  const phone = device("owner.test");
+  const claim = await enrollment(phone, { ...setup, ...later(310_000) });
+  assert.equal((await claim()).status, 204);
+  // New recovery codes need a sign-in from the last five minutes, not only a live session.
+  const cookie = cookieOf(await login(phone));
+  assert.equal((await codes(cookie, later(300_001))).status, 403);
+  assert.equal((await codes(cookie)).status, 200);
   await lab.stop();
 });

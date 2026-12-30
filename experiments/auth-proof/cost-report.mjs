@@ -81,9 +81,10 @@ export function report(samples, events, { tableOnly = false } = {}) {
   for (const step of new Set(samples.map((sample) => sample.step))) {
     const mine = samples.filter((sample) => sample.step === step);
     const seen = (events ?? []).filter((event) => event.step === step);
-    // The object's own cost where there is one; the thin Worker in front is in the saved file.
-    const inner = seen.filter(({ place }) => place === "object");
-    const shown = inner.length > 0 ? inner : seen;
+    // Only "worker …" steps do their work in the Worker. For the rest its events say nothing about the object's cost,
+    // so without an event from the object there is no number. The Worker's events stay in the saved file.
+    const place = step.startsWith("worker ") ? "worker" : "object";
+    const shown = seen.filter((event) => event.place === place);
     const cpu = shown.map((event) => event.cpu).filter((value) => typeof value === "number");
     rows.push([
       step,

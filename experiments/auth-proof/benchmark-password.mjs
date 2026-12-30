@@ -17,7 +17,7 @@ export const benchmarkPassword = {
   },
   async verify({ hash, password }) {
     const [salt, encoded] = hash.split(":");
-    const expected = Buffer.from(encoded, "hex");
+    const expected = Buffer.from(encoded ?? "", "hex");
     return expected.length === 64 && timingSafeEqual(expected, await derive(password, salt));
   },
 };

@@ -14,6 +14,7 @@ import { passkey } from "@better-auth/passkey";
 import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { origin } from "./auth.mjs";
+import { profile } from "./benchmark-password.mjs";
 import { device } from "./device.mjs";
 import { eventsFrom, report } from "./cost-report.mjs";
 
@@ -291,11 +292,9 @@ try {
     if (passed !== ROUNDS) process.exitCode = 1;
   }
   if (events !== undefined) {
+    const { N, r, p } = profile;
     const file = join(here, "cost-owasp-results.json");
-    writeFileSync(
-      file,
-      JSON.stringify({ scrypt: { N: 32768, r: 8, p: 3 }, samples: kept, events }, null, 2),
-    );
+    writeFileSync(file, JSON.stringify({ scrypt: { N, r, p }, samples: kept, events }, null, 2));
     console.log(`\nSaved ${file}: steps, times and outcomes only.`);
   }
 } catch (error) {
