@@ -9,9 +9,10 @@ import { limiter, models, PREFIX, readBody } from "./owner.mjs";
 
 const digest = (s) => createHash("sha256").update(s).digest("hex");
 const random = () => randomBytes(24).toString("base64url");
-/** Whether a secret someone sent has the stored digest. No stored digest: never. */
+/** Whether a secret someone sent has the stored digest. No stored digest, or one that isn't SHA-256 in hex: never. */
 const matches = (sent, stored) =>
   typeof stored === "string" &&
+  /^[0-9a-f]{64}$/.test(stored) &&
   timingSafeEqual(Buffer.from(digest(sent ?? "")), Buffer.from(stored));
 // The setup cookie's own time, counted from the exchange and not from when the ticket was made.
 const GRANT_MS = 300_000;
@@ -288,6 +289,8 @@ export function lifecycle({
 
   function listDevices(session) {
     const current = signedInWith(session);
+    // Another device may have removed this one since its session was looked up.
+    if (current === undefined) return refuse();
     const rows = query(
       `SELECT credentialID AS id, name, createdAt AS added FROM ${keys} WHERE credentialID IN (SELECT credential FROM ${devices}) ORDER BY createdAt, rowid`,
     );

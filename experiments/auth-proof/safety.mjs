@@ -61,6 +61,10 @@ async function installation(limits = LOOSE) {
   let provisioned = { ticket, expires: Date.now() + 300000 };
   let mf, base;
   const start = async () => {
+    const hash =
+      "digest" in provisioned
+        ? provisioned.digest
+        : createHash("sha256").update(provisioned.ticket).digest("hex");
     mf = new Miniflare(
       convertV4MiniflareOptions({
         cf: false,
@@ -75,7 +79,7 @@ async function installation(limits = LOOSE) {
           SHARED: { className: "SharedAgent", useSQLite: true },
         },
         bindings: {
-          TICKET_HASH: createHash("sha256").update(provisioned.ticket).digest("hex"),
+          ...(hash === undefined ? {} : { TICKET_HASH: hash }),
           EXPIRES: provisioned.expires,
           DDL: ddl,
           SECRET: secret,
@@ -421,6 +425,24 @@ test("one password is checked at a time, and a slow sender holds nothing", async
   await lab.stop();
 });
 
+test("only paths under /api/auth/ reach the password check", async () => {
+  const lab = await installation();
+  const at = lab.at("separate");
+  assert.equal((await at.claim()).status, 200);
+  for (const path of ["/api/XXXX/sign-in/email", "/api/authsign-in/email", "/api/auth"]) {
+    const refused = await at.send(path, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ email: owner.email, password: owner.password }),
+    });
+    assert.equal(refused.status, 404, path);
+    // MiPi's own answer: the request never got as far as Better Auth or the one password check at a time.
+    assert.match(await refused.text(), /NOT_FOUND/, path);
+  }
+  assert.equal((await at.signIn()).status, 200);
+  await lab.stop();
+});
+
 test("every Better Auth table carries the prefix MiPi's export leaves out", () => {
   const made = [...ddl.matchAll(/create table "([^"]+)"/gi)].map(([, name]) => name);
   assert.deepEqual(made.toSorted(), MODEL_TABLES.toSorted());
@@ -472,7 +494,8 @@ function passkeyFlow(lab) {
     assert.equal(asked.status, 200);
     return answer(phone, asked, headers);
   };
-  const listed = (cookie) => send("/devices", { headers: { origin, cookie } });
+  const listed = (cookie, headers = {}) =>
+    send("/devices", { headers: { origin, cookie, ...headers } });
   const remove = (cookie, id, headers = {}) =>
     send(`/devices/${id}`, { method: "DELETE", headers: { origin, cookie, ...headers } });
   /** Sets up the first passkey and signs in with it. */
@@ -683,6 +706,19 @@ test("a new installer ticket replaces one whose exchange got lost, until there i
   await lab.restart(late);
   assert.equal((await handoff(late.ticket)).status, 403);
   assert.equal((await login(phone)).status, 200);
+  await lab.stop();
+});
+
+test("a ticket digest that is missing or malformed lets nobody in, and a good one still works after", async () => {
+  const lab = await installation();
+  const { handoff } = passkeyFlow(lab);
+  for (const digest of ["", "short", undefined]) {
+    await lab.restart({ digest, expires: Date.now() + 300_000 });
+    for (const value of [ticket, "", "short"])
+      assert.equal((await handoff(value)).status, 403, `${digest} / ${value}`);
+  }
+  await lab.restart({ ticket, expires: Date.now() + 300_000 });
+  assert.equal((await handoff(ticket)).status, 204);
   await lab.stop();
 });
 
@@ -1004,6 +1040,24 @@ test("removing a device beats a sign-in or an enrollment it has under way", asyn
     ["session", 1],
   ])
     assert.equal(lab.stored(`SELECT count(*) AS n FROM ${PREFIX}${table}`)[0].n, rows, table);
+});
+
+test("a device removed while it asks for the list doesn't get it", async () => {
+  const lab = await installation();
+  const { enrollment, login, listed, remove, claimed } = passkeyFlow(lab);
+  const [keep, lost] = [device("owner.test"), device("owner.test")];
+  const cookie = await claimed(keep);
+  assert.equal((await (await enrollment(lost, { cookie }))()).status, 204);
+  const theirs = cookieOf(await login(lost));
+  const { id } = (await (await listed(cookie)).json()).find((d) => !d.current);
+  // The lost device's session has been looked up when the other one removes it.
+  const asking = listed(theirs, { "x-lab-meet": "session" });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal((await remove(cookie, id, { "x-lab-meet": "removed" })).status, 200);
+  const answer = await asking;
+  assert.equal(answer.status, 403);
+  assert.equal(await answer.text(), "");
+  await lab.stop();
 });
 
 test("two devices removing each other at the same time leave one that works", async () => {

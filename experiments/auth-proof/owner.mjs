@@ -27,6 +27,7 @@ export const passkeys = () =>
     schema: { passkey: named("passkey") },
   });
 
+const BASE = "/api/auth";
 const CLAIM = "/sign-up/email";
 /** Each of these runs the password hash, which holds the object's only thread. */
 const HASHES = new Set([CLAIM, "/sign-in/email"]);
@@ -158,7 +159,10 @@ export function ownerAuth({ database, query, secret, installer, limits, fail = a
   let hashing = false;
   return {
     async handle(request) {
-      const path = new URL(request.url).pathname.slice("/api/auth".length);
+      const url = new URL(request.url);
+      if (url.origin !== origin || !url.pathname.startsWith(BASE + "/"))
+        return no(404, "NOT_FOUND");
+      const path = url.pathname.slice(BASE.length);
       const claims = request.method === "POST" && path === CLAIM;
       if (!claims && !ALLOWED.has(`${request.method} ${path}`)) return no(404, "NOT_FOUND");
       if (request.method !== "GET" && request.headers.get("origin") !== origin)
