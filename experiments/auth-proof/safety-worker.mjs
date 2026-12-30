@@ -41,7 +41,8 @@ function open(ctx, env, setup = false) {
     fail: async (point) => {
       const headers = lab.getStore();
       if (headers.get("x-lab-meet") === point) {
-        // The first request here waits for the second, so both are past every earlier check.
+        // The first request here waits for the second, so both are past every earlier check. The second may name
+        // another point: then the first goes on once the second got that far.
         if (waiting === undefined) await new Promise((resolve) => (waiting = resolve));
         else {
           waiting();
@@ -62,7 +63,6 @@ function open(ctx, env, setup = false) {
       ticketHash: env.TICKET_HASH,
       expires: env.EXPIRES,
       clock: () => Date.now() + Number(lab.getStore()?.get("x-lab-later") ?? 0),
-      oneAtATime: () => !lab.getStore().has("x-lab-meet"),
     });
     return {
       handle(request) {
