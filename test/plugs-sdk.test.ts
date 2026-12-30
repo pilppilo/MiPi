@@ -240,6 +240,37 @@ describe("what the client gets wrong for MiPi", () => {
     });
   });
 
+  it("asks a newest-protocol server what it can do once, unless it stops answering", async () => {
+    let next: "bad list" | "ask" | "rpc error" | "down" | "fine" = "bad list";
+    const server = newer(() => ({
+      resultType: "complete",
+      tools: [
+        next === "bad list" ? { name: "bad" } : { name: "a", inputSchema: { type: "object" } },
+      ],
+      ttlMs: 0,
+      cacheScope: "private",
+    }));
+    const post: McpPost = async (body, headers) => {
+      const rpc = JSON.parse(body) as Rpc;
+      if (rpc.method === "server/discover") return server.post(body, headers);
+      if (next === "ask") return { kind: "ask" };
+      if (next === "rpc error") return json(rpc, { error: { code: -32602, message: "no" } });
+      if (next === "down") return status(400);
+      return server.post(body, headers);
+    };
+    const probes = () => server.seen.filter((method) => method === "server/discover").length;
+    forgetSession("once");
+    for (next of ["bad list", "ask", "rpc error", "fine"] as const) {
+      await mcpRequest("once", URL_, post, "tools/list", undefined);
+      expect([next, probes()]).toEqual([next, 1]);
+    }
+    next = "down";
+    await mcpRequest("once", URL_, post, "tools/list", undefined);
+    next = "fine";
+    await mcpRequest("once", URL_, post, "tools/list", undefined);
+    expect(probes()).toBe(2);
+  });
+
   it("never takes an answer the client refuses for a tool that didn't run", async () => {
     const server = newer(() => ({ resultType: "surprise", words: "SECRET server words" }));
     forgetSession("odd");
@@ -300,6 +331,24 @@ describe("what the client gets wrong for MiPi", () => {
     });
     try {
       expect(await probeAuth(URL_, [])).toEqual({ kind: "public" });
+      // Asked the newer way only: it had already turned `initialize` away.
+      expect(server.seen).toEqual(["initialize", "server/discover"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("a site that isn't an MCP server", () => {
+  it("is refused after one request each way", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (_input: string, init?: RequestInit) => {
+      asked.push((JSON.parse(String(init?.body)) as Rpc).method);
+      return new Response("", { status: 404 });
+    });
+    try {
+      expect(await probeAuth(URL_, [])).toMatchObject({ kind: "refused" });
+      expect(asked).toEqual(["initialize", "server/discover"]);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -337,6 +386,48 @@ describe("signing in on the official client", () => {
     expect(await signIn({ issuer: undefined })).toMatchObject({ discovered: { issuer: AS } });
     expect(await signIn({ issuer: `${AS}/` })).toMatchObject({ discovered: { issuer: `${AS}/` } });
     expect(await signIn({ response_types_supported: undefined })).toMatchObject({ kind: "found" });
+  });
+
+  it("takes an issuer named with a slash that the server writes without one, also under a path", async () => {
+    for (const path of ["", "/tenant"]) {
+      const found = await discover(URL_, [], async (input) => {
+        const url = new URL(input);
+        if (url.pathname === "/mcp") return new Response("", { status: 401 });
+        if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+          return Response.json({ resource: URL_, authorization_servers: [`${AS}${path}/`] });
+        }
+        return url.pathname === `/.well-known/oauth-authorization-server${path}`
+          ? Response.json({
+              issuer: `${AS}${path}`,
+              authorization_endpoint: `${AS}/authorize`,
+              token_endpoint: `${AS}/token`,
+              code_challenge_methods_supported: ["S256"],
+            })
+          : new Response("", { status: 404 });
+      });
+      expect(found).toMatchObject({ kind: "found", discovered: { issuer: `${AS}${path}` } });
+    }
+  });
+
+  it("looks past a guessed address that redirects or answers with a page, to the site's own", async () => {
+    const root = "https://mcp.sdk.example";
+    for (const guess of [
+      () => Response.redirect(`${root}/home`, 302),
+      () => new Response("<html></html>", { headers: { "Content-Type": "text/html" } }),
+    ]) {
+      const found = await signIn({}, (url) =>
+        url.pathname === "/.well-known/oauth-protected-resource/mcp"
+          ? guess()
+          : url.pathname === "/.well-known/oauth-protected-resource"
+            ? Response.json({
+                resource: root,
+                authorization_servers: [AS],
+                scopes_supported: ["x"],
+              })
+            : undefined,
+      );
+      expect(found).toMatchObject({ kind: "found", discovered: { resource: root, scope: "x" } });
+    }
   });
 
   it("refuses another issuer, PKCE it doesn't list, broken metadata, and a redirect on the same site", async () => {
@@ -380,6 +471,11 @@ describe("signing in on the official client", () => {
     );
     return { outcome, scopes: asked.map((one) => one["scope"]) };
   };
+  it("refuses to register at an address that isn't one, instead of failing", async () => {
+    expect(await register("not an address", BACK, [], async () => made())).toMatchObject({
+      kind: "refused",
+    });
+  });
   const made = () => Response.json({ client_id: "c-1" }, { status: 201 });
   const answered = (code: number) => () => Response.json({ error: "no" }, { status: code });
 

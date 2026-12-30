@@ -120,19 +120,23 @@ export async function discover(
   let resource = plug.toString();
   let issuer = plug.origin;
   let supported: readonly string[] | undefined;
-  // The address the plug named, then the well-known ones: a pointer that answers with nothing is no worse than none.
-  for (const pointer of pointed === undefined ? [undefined] : [pointed, undefined]) {
-    // Whether any metadata came at all: metadata MiPi can't use is refused, never taken for none.
+  // The address the plug named, then the well-known ones, each on its own: a guess that redirects or answers with a web
+  // page is no metadata, and the next one may have it.
+  const wellKnown = `${plug.origin}/.well-known/oauth-protected-resource`;
+  const path = trimmed(plug.pathname);
+  const guesses = path === "" ? [wellKnown] : [`${wellKnown}${path}`, wellKnown];
+  for (const address of pointed === undefined ? guesses : [pointed, ...guesses]) {
+    // Whether metadata came at all: metadata MiPi can't use is refused, never taken for none.
     let published = false;
     try {
       const metadata = await discoverOAuthProtectedResourceMetadata(
         plugUrl,
-        pointer === undefined ? {} : { resourceMetadataUrl: pointer },
-        async (input, init) => {
-          const response = await fetch(input, init);
-          if (response.ok) published = true;
-          return response;
-        },
+        { resourceMetadataUrl: address },
+        async (input, init) =>
+          filled(await fetch(input, init), (answer) => {
+            published = true;
+            return answer;
+          }),
       );
       if (!resourceCovers(metadata.resource, plugUrl)) {
         return refused("the service's sign-in metadata is for another address than this plug's");
@@ -145,7 +149,7 @@ export async function discover(
       break;
     } catch (error) {
       // The address the plug itself named must answer; a well-known guess may just not be there.
-      if (pointer !== undefined && error instanceof FetchRefused) return refused(error.message);
+      if (address === pointed && error instanceof FetchRefused) return refused(error.message);
       if (published) return refused("the service's sign-in metadata isn't something MiPi can read");
     }
   }

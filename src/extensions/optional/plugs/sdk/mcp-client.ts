@@ -194,19 +194,22 @@ class Wire {
   }
 }
 
+/** How a client finds the protocol: asks for the newest and falls back, only the newest, or only the older handshake. */
+type Mode = "auto" | "legacy" | { readonly pin: string };
+
 /** Runs `use` with a client of its own, closed when it ends. */
 async function withClient<T>(
   url: string,
   wire: Wire,
   use: (client: Client, transport: StreamableHTTPClientTransport) => Promise<T>,
-  negotiate: boolean,
+  mode: Mode,
 ): Promise<T> {
   const client = new Client(
     { name: "MiPi", version: MIPI_VERSION },
     {
       capabilities: {},
       supportedProtocolVersions: [...PROTOCOL_VERSIONS],
-      versionNegotiation: { mode: negotiate ? "auto" : "legacy" },
+      versionNegotiation: { mode },
     },
   );
   const transport = new StreamableHTTPClientTransport(new URL(url), {
@@ -288,6 +291,7 @@ async function shakeHands(
   url: string,
   post: McpPost,
   extra: Readonly<Record<string, string>>,
+  mode: Mode = "auto",
 ): Promise<Opened> {
   const wire = new Wire(post, extra);
   try {
@@ -313,16 +317,16 @@ async function shakeHands(
             : { kind: "discovered", protocolVersion, discover };
         return { kind: "open", kept } as const;
       },
-      true,
+      mode,
     );
   } catch {
     return failure(wire);
   }
 }
 
-/** Whether a server shakes hands with MiPi on any version it speaks, unsigned. Keeps nothing. */
-export const speaksMcp = async (url: string, post: McpPost): Promise<boolean> =>
-  (await shakeHands(url, post, {})).kind === "open";
+/** Whether a server that turned `initialize` away speaks the newest protocol, asked unsigned. Keeps nothing. */
+export const speaksNewest = async (url: string, post: McpPost): Promise<boolean> =>
+  (await shakeHands(url, post, {}, { pin: PROTOCOL_VERSIONS[0] })).kind === "open";
 
 /**
  * A plug's handshake: the kept one, the one another call is making now, or a new one. One that another call started is
@@ -419,7 +423,7 @@ export async function mcpRequest(
             },
           );
         },
-        false,
+        "legacy",
       );
       return { kind: "result", result, protocolVersion: kept.protocolVersion };
     } catch (error) {
@@ -436,8 +440,6 @@ export async function mcpRequest(
         if (sessions.get(key) === kept) sessions.delete(key);
         continue;
       }
-      // What the server can do may have changed: ask again next time. (A 2025 server says so with its 404.)
-      if (kept.kind === "discovered" && sessions.get(key) === kept) sessions.delete(key);
       const found = wire.last?.found;
       // On 2026-07-28 the client refuses a whole result for one part it finds malformed. MiPi checks tools and results
       // itself, one at a time, so it takes the result as it came, as with an older server.
@@ -453,6 +455,17 @@ export async function mcpRequest(
           result: found.message["result"],
           protocolVersion: kept.protocolVersion,
         };
+      }
+      // What the server can do may have changed: ask again next time. (A 2025 server says so with its 404.) Not when the
+      // Vault asked first, nor on the server's own error to a call: neither says anything about that.
+      const answered = found?.kind === "message" && found.message["error"] !== undefined;
+      if (
+        kept.kind === "discovered" &&
+        reply?.kind !== "ask" &&
+        !answered &&
+        sessions.get(key) === kept
+      ) {
+        sessions.delete(key);
       }
       return failure(wire);
     }

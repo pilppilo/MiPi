@@ -23,7 +23,7 @@ import {
   type Pending,
   type PendingWake,
 } from "./oauth.ts";
-import { forgetSession, speaksMcp } from "./sdk/mcp-client.ts";
+import { forgetSession, speaksNewest } from "./sdk/mcp-client.ts";
 import { authorizeUrl, discover, register } from "./sdk/oauth-client.ts";
 import {
   type CachedTool,
@@ -432,7 +432,7 @@ export async function probeAuth(url: string, ownHosts: readonly string[]): Promi
       : { kind: "key", status: reply.status };
   }
   // A server of MCP 2026-07-28 alone has no `initialize`, and may turn it away in any of the ways below.
-  const newer = () => speaksMcp(url, publicPost(url, ownHosts));
+  const newer = () => speaksNewest(url, publicPost(url, ownHosts));
   if (reply.status === 404 || reply.status === 405) {
     if (await newer()) return { kind: "public" };
     return {
