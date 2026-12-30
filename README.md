@@ -83,4 +83,6 @@ Seeded from [`earendil-works/pi-durable-cloudflare`](https://github.com/earendil
 
 Plans follow two todo tools: the repair of a list sent as text is adapted from [`@juicesharp/rpiv-todo`](https://www.npmjs.com/package/@juicesharp/rpiv-todo/v/2.16.0) 2.16.0 (MIT, `LICENSES/rpiv-todo.txt`), and the whole-list design, its statuses and its count line from [`anomalyco/opencode`](https://github.com/anomalyco/opencode) @ `371df75` (MIT, `LICENSES/opencode.txt`).
 
+Part of the development bench (`bench/verdict.ts`) is adapted from Roam in [`earendil-works/pi`](https://github.com/earendil-works/pi) @ `6549fef` (MIT, `LICENSES/pi.txt`).
+
 The "MiPi" lettering in the logo is outlined from [Onest](https://github.com/googlefonts/onest) (SIL Open Font License 1.1). No font file is included.

@@ -1,0 +1,63 @@
+# MiPi Bench
+
+Answers one question: did a change make MiPi slower, bigger or chattier? It runs two commits side by side on your machine, with a scripted model, no network and no key (MIPI-263).
+
+It compares builds on one machine. It doesn't predict how fast MiPi is in production, and it doesn't grade answers: that is what `eval:asking`, `eval:plans` and `eval:proactive` do.
+
+## Use it
+
+Close other programs first. Everything works the same on Linux, macOS and Windows, but see [what is untested](#not-covered).
+
+```
+pnpm install
+pnpm bench doctor
+pnpm bench verify
+pnpm bench compare --base origin/main --head my-branch
+```
+
+| Command                | What it does                                                                                                                                          | Exit                                                |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `doctor`               | Checks Node, pnpm, git, tar, workerd, uncommitted changes and load                                                                                    | 0, or 1 for a problem                               |
+| `verify`               | Runs every control, with nothing to choose, and measures this machine's noise floor. Do it once per machine, and after a Node, Wrangler or Pi upgrade | 0 when every control behaved, else 1                |
+| `quick`                | 6 rounds against `origin/main`. Diagnostic: numbers, never a verdict                                                                                  | 0, or 1 when invalid                                |
+| `compare --base <ref>` | 10 rounds and a verdict. `--head` (default `HEAD`), `--case`, `--rounds` (even, from 6), `--out`                                                      | 0 no regression, 1 regressed or invalid, 2 withheld |
+
+Only commits are measured, never uncommitted changes. Reports go to `.bench/results/` as JSON with every raw sample, and as Markdown to paste into a pull request or a Plane comment. Nothing in CI runs or enforces the bench.
+
+## What it says
+
+- **no regression**: every deciding time stayed within the tolerance, or got better.
+- **regressed**: the whole interval of a deciding time is past the tolerance.
+- **withheld**: the interval crosses the tolerance. It is not known, and that is an answer. Run it again on an idle machine, or choose more rounds before you start.
+- **invalid**: a turn didn't do what its case says, so its speed means nothing. The report names the round, the turn and what was wrong.
+
+Two warm turn times decide: from the question to the stored answer, and to the first model request. The rest is shown.
+
+## How it measures
+
+1. Both commits are unpacked into the system's temporary folder, installed from their own lockfiles and built, before anything is timed. Your `dist/` and `.wrangler/` stay as they are.
+2. Each round runs both arms, AB then BA in turn. Each run is a fresh Node process and a fresh workerd with MiPi's production build. Both arms run on the bench's own Wrangler and workerd; the report notes a commit that pins another workerd, because that part of its change isn't measured.
+3. The owner makes a purpose bot, Garden, over the real web socket and asks it questions. The first turn is kept apart, 5 warmup turns are dropped, 20 warm turns are measured. Then come 5 turns with a 200 ms pause in the answer, to see its first text, and 20 session checks that don't wake the agent.
+4. Times are taken outside the Worker, because a Worker's clock stands still during CPU work.
+5. Every turn, warmup included, must have exactly its case's answer, number of model requests and tool calls, with no refused tool, approval card or other outbound request. Every request of both arms must offer the same tools in the same order.
+6. Per round, the head's median less the base's gives one difference. The verdict reads an interval off those differences that covers their true median at least 95% of the time. It assumes only that the rounds are independent.
+
+The cases are in `cases.ts`: `garden-plain` (one model request) and `garden-tool` (one read-only tool, two model requests). Words come from a fixed seed. To add one, add its steps there; what a turn must look like follows from them.
+
+**A change that adds, removes or renames a tool, or makes another model request, is invalid on purpose.** The two builds don't do the same work, so a faster or slower turn isn't a speed change. Worker size and request bytes are still in the report.
+
+## Noise
+
+A warm turn may differ by 5 ms without counting. That is provisional. `verify` compares identical builds and records how far apart they were in `.bench/noise.json`; when that is more than 5 ms, it becomes this machine's tolerance. It is fixed before a comparison, and another CPU, Node or workerd needs its own.
+
+## Controls
+
+`verify` must see all of these: three identical pairs (never faster, slower or invalid), a 50 ms wait (regressed, and shown as 45 to 75 ms), one more model request, a missing answer, the answer to the turn before, the right answer with a sentence added, and tool calls moved from one turn to the next (all invalid, for that reason).
+
+## Not covered
+
+- CPU time, memory, storage rows, P99, reconnects and idle periods. Reports list them, never as zero.
+- Deployed Cloudflare, real networks and live providers. Those need the owner's approval first.
+- macOS has not been run.
+
+Code taken from Pi is in [UPSTREAM.md](UPSTREAM.md).
