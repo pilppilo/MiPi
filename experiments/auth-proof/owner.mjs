@@ -48,7 +48,7 @@ const no = (status, code, retryAfter) =>
   );
 
 /** The body, read before anything is reserved, so a slow sender holds nothing. Undefined when it is too large. */
-async function readBody(request) {
+export async function readBody(request) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request.body ?? []) {
@@ -60,24 +60,15 @@ async function readBody(request) {
 }
 
 /**
- * `query(sql, ...values)` is synchronous and returns rows: with no await between a check and its write, nothing else
- * in the object can come between them. `fail(point)` is the lab's way to stop at a point in the claim.
+ * Counts what is allowed per key and window, in storage, so a restart changes nothing. A refused attempt writes nothing.
+ * `take` answers for all its buckets at once: one that is full refuses them all.
  */
-export function ownerAuth({ database, query, secret, installer, limits, fail = async () => {} }) {
-  query(
-    `CREATE TABLE IF NOT EXISTS ${OWNER} (id INTEGER PRIMARY KEY CHECK (id = 1), user TEXT NOT NULL)`,
-  );
+export function limiter(query, clock = Date.now) {
   query(
     `CREATE TABLE IF NOT EXISTS ${LIMITS} (key TEXT PRIMARY KEY, count INTEGER NOT NULL, ends INTEGER NOT NULL)`,
   );
-  const owner = () => query(`SELECT user FROM ${OWNER}`)[0]?.user;
-
-  /** Better Auth calls this before it handles a request. A refused attempt writes nothing. */
-  function consume(key, rule) {
-    const now = Date.now();
-    const buckets = [{ key, ...rule }];
-    if (HASHES.has(key.slice(key.lastIndexOf("|") + 1)))
-      buckets.push({ key: "installation", ...limits.installation });
+  return function take(buckets) {
+    const now = clock();
     for (const bucket of buckets) {
       const row = query(`SELECT count, ends FROM ${LIMITS} WHERE key = ?`, bucket.key)[0];
       if (row !== undefined && row.ends > now && row.count >= bucket.max)
@@ -91,6 +82,26 @@ export function ownerAuth({ database, query, secret, installer, limits, fail = a
         now + bucket.window * 1000,
       );
     return { allowed: true, retryAfter: null };
+  };
+}
+
+/**
+ * `query(sql, ...values)` is synchronous and returns rows: with no await between a check and its write, nothing else
+ * in the object can come between them. `fail(point)` is the lab's way to stop at a point in the claim.
+ */
+export function ownerAuth({ database, query, secret, installer, limits, fail = async () => {} }) {
+  query(
+    `CREATE TABLE IF NOT EXISTS ${OWNER} (id INTEGER PRIMARY KEY CHECK (id = 1), user TEXT NOT NULL)`,
+  );
+  const take = limiter(query);
+  const owner = () => query(`SELECT user FROM ${OWNER}`)[0]?.user;
+
+  /** Better Auth calls this before it handles a request. */
+  function consume(key, rule) {
+    const buckets = [{ key, ...rule }];
+    if (HASHES.has(key.slice(key.lastIndexOf("|") + 1)))
+      buckets.push({ key: "installation", ...limits.installation });
+    return take(buckets);
   }
 
   const auth = (disableSignUp) =>
