@@ -722,6 +722,78 @@ test("a ticket digest that is missing or malformed lets nobody in, and a good on
   await lab.stop();
 });
 
+test("a start without a usable ticket digest leaves a setup under way alone", async () => {
+  const lab = await installation();
+  const { send, handoff, enrollment, login } = passkeyFlow(lab);
+  const setup = { cookie: cookieOf(await handoff(ticket)) };
+  const phone = device("owner.test");
+  const finish = await enrollment(phone, setup);
+  for (const digest of [undefined, "", "short", "A".repeat(64)]) {
+    await lab.restart({ digest, expires: Date.now() + 300_000 });
+    const offer = await send("/api/auth/passkey/generate-register-options", {
+      headers: { origin, ...setup },
+    });
+    assert.equal(offer.status, 200, String(digest));
+  }
+  // The challenge from before the restarts still counts too.
+  assert.equal((await finish()).status, 204);
+  assert.equal((await login(phone)).status, 200);
+  await lab.stop();
+  assert.equal(lab.stored(`SELECT * FROM ${PREFIX}tickets`).length, 1);
+});
+
+test("a start without a usable ticket digest leaves an unused ticket good", async () => {
+  const lab = await installation();
+  const { handoff } = passkeyFlow(lab);
+  // The object reads its ticket at its first request.
+  assert.equal((await handoff("unknown")).status, 403);
+  for (const digest of [undefined, "", "short"]) {
+    await lab.restart({ digest, expires: Date.now() + 300_000 });
+    assert.equal((await handoff("unknown")).status, 403);
+  }
+  assert.equal((await handoff(ticket)).status, 204);
+  await lab.stop();
+});
+
+test("a ticket without a usable expiry lets nobody in, cancels nothing and isn't used up", async () => {
+  const lab = await installation();
+  const { send, handoff } = passkeyFlow(lab);
+  const setup = { cookie: cookieOf(await handoff(ticket)) };
+  const next = crypto.randomUUID();
+  for (const expires of ["soon", "", null]) {
+    await lab.restart({ ticket: next, expires });
+    assert.equal((await handoff(next)).status, 403, String(expires));
+    const offer = await send("/api/auth/passkey/generate-register-options", {
+      headers: { origin, ...setup },
+    });
+    assert.equal(offer.status, 200, String(expires));
+  }
+  await lab.restart({ ticket: next, expires: Date.now() + 300_000 });
+  assert.equal((await handoff(next)).status, 204);
+  await lab.stop();
+});
+
+test("an object that never had a usable ticket digest refuses setup without an error", async () => {
+  for (const digest of [undefined, "", "short"]) {
+    const lab = await installation();
+    // The object first starts at its first request, so it has only ever seen this digest.
+    await lab.restart({ digest, expires: Date.now() + 300_000 });
+    const { send, handoff } = passkeyFlow(lab);
+    assert.equal((await handoff(ticket)).status, 403, String(digest));
+    const cookie = "__Host-setup=made-up";
+    for (const path of ["generate-register-options", "verify-registration"]) {
+      const method = path.startsWith("generate") ? "GET" : "POST";
+      const response = await send(`/api/auth/passkey/${path}`, {
+        method,
+        headers: { origin, cookie },
+      });
+      assert.equal(response.status, 403, `${digest} / ${path}`);
+    }
+    await lab.stop();
+    assert.equal(lab.stored(`SELECT * FROM ${PREFIX}tickets`).length, 0);
+  }
+});
+
 // ---- 6. Limits on strangers ----
 test("a network is one IPv4 address or one IPv6 /64", () => {
   assert.equal(network("203.0.113.7"), "203.0.113.7");

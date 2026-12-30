@@ -9,11 +9,10 @@ import { limiter, models, PREFIX, readBody } from "./owner.mjs";
 
 const digest = (s) => createHash("sha256").update(s).digest("hex");
 const random = () => randomBytes(24).toString("base64url");
+const isDigest = (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 /** Whether a secret someone sent has the stored digest. No stored digest, or one that isn't SHA-256 in hex: never. */
 const matches = (sent, stored) =>
-  typeof stored === "string" &&
-  /^[0-9a-f]{64}$/.test(stored) &&
-  timingSafeEqual(Buffer.from(digest(sent ?? "")), Buffer.from(stored));
+  isDigest(stored) && timingSafeEqual(Buffer.from(digest(sent ?? "")), Buffer.from(stored));
 // The setup cookie's own time, counted from the exchange and not from when the ticket was made.
 const GRANT_MS = 300_000;
 /** Changing how the owner gets in needs a sign-in this recent, not only a live session. */
@@ -96,6 +95,8 @@ export function lifecycle({
     query(`DELETE FROM ${signIns} WHERE session NOT IN (SELECT id FROM ${sessions})`);
     if (owned()) return;
     query(`DELETE FROM ${table("user")}`);
+    // Without a well-formed digest and a time it ends, it is no ticket, so it cancels nothing: a setup under way goes on.
+    if (!isDigest(ticketHash) || !Number.isFinite(expires)) return;
     // The installer provisions a replacement the same way as the first ticket, never over the network. A ticket not
     // seen before cancels the earlier one and the setup cookie it was traded for.
     if (query(`INSERT OR IGNORE INTO ${tickets} VALUES (?) RETURNING 1`, ticketHash).length === 0)
@@ -149,9 +150,11 @@ export function lifecycle({
   }
 
   function exchange(request) {
+    // No row until a first usable ticket was provisioned.
     const row = query(`SELECT * FROM ${state}`)[0];
-    if (owned() || row.expires <= clock() || !matches(request.headers.get("x-ticket"), row.ticket))
-      return refuse();
+    // Asks whether time is left, not whether it ran out: an expiry that isn't a number must refuse.
+    if (owned() || row === undefined || !(row.expires > clock())) return refuse();
+    if (!matches(request.headers.get("x-ticket"), row.ticket)) return refuse();
     const grant = random();
     query(
       `UPDATE ${state} SET ticket = NULL, grantHash = ?, grantExpires = ?`,
@@ -228,7 +231,8 @@ export function lifecycle({
       ?.slice(cookieName.length + 1);
     const holds = () => {
       const row = query(`SELECT * FROM ${state}`)[0];
-      return !owned() && row.grantExpires > clock() && matches(grant, row.grantHash);
+      if (owned() || row === undefined) return false;
+      return row.grantExpires > clock() && matches(grant, row.grantHash);
     };
     return holds() ? { kind: "setup", holds } : undefined;
   }
