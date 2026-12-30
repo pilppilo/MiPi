@@ -313,7 +313,7 @@ async function runStart(
  * Whether outside content counts against what the running turn asks to do (MIPI-224: reminders, memory, bots and work
  * for them). On the owner's own run, only what that run brought in: a call to an untrusted tool or its result, or an
  * input marked untrusted (`markInputUntrusted`). A chat that is never reset would otherwise be marked for good by one
- * page. Any other run, the relay's or another bot's, is judged by everything the chat can still see.
+ * page. Any other run, the relay's or one of bot work the owner didn't start, is judged by everything the chat can still see.
  *
  * `inputs`: the run's own (`Origins.runInputs`).
  */

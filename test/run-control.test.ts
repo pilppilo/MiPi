@@ -936,7 +936,7 @@ describe("the gates on a steered run (MIPI-71)", () => {
       const steered = await web(chat, "send it on later", "steer");
       round.release();
       await expectJoined(first, steered);
-      expect(await lastResult(chat)).toContain("can't pass it on");
+      expect(await lastResult(chat)).toContain("includes a relay message");
       expect((await approvals(harness)).refs).toEqual([]);
       expect(await reminders(harness)).toEqual([]);
     });

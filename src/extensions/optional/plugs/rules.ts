@@ -217,7 +217,7 @@ const hostsIn = (entries: readonly PrivateOriginEntry[]): string[] =>
  * naming the held data the destination may not take where there is some: data going to an outside or public plug, or
  * data from a source that can't be shared (a Vault item, an outside plug, one no longer the owner's) going to one of
  * the owner's services. On an external turn (the relay,
- * another bot, or anything not registered as the owner's) with no private data, the tool's setting stands, but Allow
+ * also through a bot, or anything not registered as the owner's) with no private data, the tool's setting stands, but Allow
  * still asks while the chat can see outside content (MIPI-201): a page one bot read could otherwise write through
  * another's allowed plug. With only data the owner's service may take, it asks; with anything else it is refused.
  *
