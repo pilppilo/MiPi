@@ -14,6 +14,7 @@ import { passkey } from "@better-auth/passkey";
 import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { origin } from "./auth.mjs";
+import { profile } from "./benchmark-password.mjs";
 import { device } from "./device.mjs";
 import { eventsFrom, report } from "./cost-report.mjs";
 
@@ -278,10 +279,22 @@ try {
   const code = await bundle();
   const events = account === undefined ? await local(code) : await deployed(code);
   const kept = samples.filter(({ step }) => step !== "warm-up");
-  console.log(report(kept, events));
+  console.log(report(kept, events, { tableOnly: true }));
+  // CPU logs are sampled. Check every HTTP outcome independently of the controls.
+  for (const [step, status] of [
+    ["sign-in", 200],
+    ["wrong password", 401],
+    ["session check", 200],
+    ["passkey sign-in", 200],
+  ]) {
+    const passed = kept.filter((s) => s.step === step && s.status === status).length;
+    console.log(step, passed, "of", ROUNDS, "expected responses");
+    if (passed !== ROUNDS) process.exitCode = 1;
+  }
   if (events !== undefined) {
-    const file = join(here, "cost-results.json");
-    writeFileSync(file, JSON.stringify({ samples: kept, events }, null, 2));
+    const { N, r, p } = profile;
+    const file = join(here, "cost-owasp-results.json");
+    writeFileSync(file, JSON.stringify({ scrypt: { N, r, p }, samples: kept, events }, null, 2));
     console.log(`\nSaved ${file}: steps, times and outcomes only.`);
   }
 } catch (error) {

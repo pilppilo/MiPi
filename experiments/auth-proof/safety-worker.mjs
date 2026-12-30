@@ -1,3 +1,5 @@
+import { lifecycle } from "./lifecycle.mjs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { DurableObject } from "cloudflare:workers";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { drizzle } from "drizzle-orm/durable-sqlite";
@@ -7,7 +9,7 @@ import { origin } from "./auth.mjs";
 import { MODEL_TABLES, ownerAuth } from "./owner.mjs";
 
 /** The owner policy on an object's own storage. */
-function open(ctx, env) {
+function open(ctx, env, setup = false) {
   const query = (sql, ...values) => ctx.storage.sql.exec(sql, ...values).toArray();
   if (query("SELECT 1 FROM sqlite_master WHERE name = ?", MODEL_TABLES[0]).length === 0)
     ctx.storage.transactionSync(() => query(env.DDL));
@@ -23,8 +25,10 @@ function open(ctx, env) {
             : text(name);
     schema[table] = sqliteTable(table, columns);
   }
-  const lab = { stopAt: null };
-  const auth = ownerAuth({
+  // Each request's own lab headers, so requests at the same time can't change each other's.
+  const lab = new AsyncLocalStorage();
+  let waiting;
+  const config = {
     database: drizzleAdapter(drizzle(ctx.storage), {
       provider: "sqlite",
       schema,
@@ -35,23 +39,54 @@ function open(ctx, env) {
     installer: env.INSTALLER,
     limits: JSON.parse(env.LIMITS),
     fail: async (point) => {
-      if (lab.stopAt !== point) return;
+      const headers = lab.getStore();
+      if (headers.get("x-lab-meet") === point) {
+        // The first request here waits for the second, so both are past every earlier check.
+        if (waiting === undefined) await new Promise((resolve) => (waiting = resolve));
+        else {
+          waiting();
+          waiting = undefined;
+        }
+      }
+      if (headers.get("x-lab-stop") !== point) return;
       // What was written so far is on disk, then the object is gone: a crash at this point.
       await ctx.storage.sync();
       ctx.abort("Stopped by the lab");
       await new Promise(() => {});
     },
-  });
+  };
+  if (setup) {
+    const flow = lifecycle({
+      ...config,
+      ctx,
+      ticketHash: env.TICKET_HASH,
+      expires: env.EXPIRES,
+      clock: () => Date.now() + Number(lab.getStore()?.get("x-lab-later") ?? 0),
+      oneAtATime: () => !lab.getStore().has("x-lab-meet"),
+    });
+    return {
+      handle(request) {
+        return lab.run(request.headers, () => flow.fetch(request));
+      },
+    };
+  }
+  const auth = ownerAuth(config);
   return {
     isOwner: auth.isOwner,
     handle(request) {
-      lab.stopAt = request.headers.get("x-lab-stop");
-      return auth.handle(request);
+      return lab.run(request.headers, () => auth.handle(request));
     },
   };
 }
 
 /** Sign-in in an object of its own. */
+export class Lifecycle extends DurableObject {
+  #flow = open(this.ctx, this.env, true);
+  fetch(request) {
+    return this.#flow.handle(request);
+  }
+}
+
 export class OwnerAuth extends DurableObject {
   #auth = open(this.ctx, this.env);
   fetch(request) {
@@ -99,6 +134,10 @@ const ADMIN = new Set([
 export default {
   async fetch(request, env) {
     const [, layout, ...rest] = new URL(request.url).pathname.split("/");
+    if (layout === "lifecycle")
+      return await env.FLOW.getByName("owner")
+        .fetch(new Request(origin + "/" + rest.join("/"), request))
+        .catch(() => new Response(null, { status: 500 }));
     const shared = layout === "shared";
     const agent = (shared ? env.SHARED : env.AGENT).getByName("owner");
     const auth = shared ? agent : env.AUTH.getByName("owner");

@@ -45,3 +45,12 @@ test("shows the object's own CPU, not the thin Worker's in front", () => {
     /sign-in +200×1 +80 +62 +62 +ok×1/,
   );
 });
+
+test("gives no CPU for work in the object when only the Worker in front was logged", () => {
+  const events = eventsFrom(
+    log(event("session check", "worker", "ok", 0), event("worker none", "worker", "ok", 0)),
+  );
+  const samples = ["session check", "worker none"].map((step) => ({ step, status: 200, wall: 35 }));
+  assert.match(report(samples, events), /session check +200×1 +35 +\? +\? +-\n/);
+  assert.match(report(samples, events), /worker none +200×1 +35 +0 +0 +ok×1/);
+});
