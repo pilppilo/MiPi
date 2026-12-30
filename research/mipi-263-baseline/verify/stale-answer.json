@@ -1,0 +1,6162 @@
+{
+ "schema": "mipi-bench/1",
+ "runId": "c486321d-cdfe-4b19-90d4-22a78fc8e92e",
+ "kind": "verify",
+ "startedAt": "2026-12-30T23:07:33.538Z",
+ "finishedAt": "2026-12-30T23:07:47.926Z",
+ "protocol": {
+  "warmupTurns": 5,
+  "measuredTurns": 20,
+  "streamedTurns": 5,
+  "streamGapMs": 200,
+  "sessionChecks": 20,
+  "rounds": 2,
+  "order": "AB, BA alternating",
+  "case": "garden-plain",
+  "seed": 1,
+  "headFault": {
+   "kind": "stale-answer"
+  }
+ },
+ "harness": {
+  "commit": "11cd031903b609c049be52db5e0a81d15ad67ab6",
+  "dirty": false
+ },
+ "environment": {
+  "node": "22.24.0",
+  "platform": "linux",
+  "arch": "arm64",
+  "release": "6.18.44-fc-v5796",
+  "cpu": "Cortex-A78",
+  "cores": 2,
+  "memoryBytes": 8405164032,
+  "wrangler": "4.171.0",
+  "workerd": "1.20261201.1",
+  "network": "none: every outbound request is answered in this process"
+ },
+ "noise": "5 ms for a warm turn, provisional",
+ "arms": {
+  "base": {
+   "ref": "HEAD",
+   "commit": "11cd031903b609c049be52db5e0a81d15ad67ab6",
+   "dist": "/tmp/mipi-bench/11cd031903b609c049be52db5e0a81d15ad67ab6-a/dist/mipi",
+   "sha256": "28ef02c45ee1519cbe5019d61927931fdfeaea3db6c669c8a8e283c963837964",
+   "rawBytes": 6472208,
+   "gzipBytes": 1399083,
+   "versions": {
+    "wrangler": "4.171.0",
+    "workerd": "1.20261201.1",
+    "piDurable": "1.12.0"
+   }
+  },
+  "head": {
+   "ref": "HEAD",
+   "commit": "11cd031903b609c049be52db5e0a81d15ad67ab6",
+   "dist": "/tmp/mipi-bench/11cd031903b609c049be52db5e0a81d15ad67ab6-b/dist/mipi",
+   "sha256": "28ef02c45ee1519cbe5019d61927931fdfeaea3db6c669c8a8e283c963837964",
+   "rawBytes": 6472208,
+   "gzipBytes": 1399083,
+   "versions": {
+    "wrangler": "4.171.0",
+    "workerd": "1.20261201.1",
+    "piDurable": "1.12.0"
+   }
+  }
+ },
+ "rows": [
+  {
+   "metric": {
+    "name": "warm turn: question to stored answer",
+    "unit": "ms",
+    "decides": true,
+    "tolerance": 5
+   },
+   "change": {
+    "pairs": 2,
+    "median": -0.7530325000000175,
+    "low": -0.7837200000001303,
+    "high": -0.7223449999999048,
+    "confidence": 0.5
+   },
+   "verdict": {
+    "kind": "invalid"
+   },
+   "base": {
+    "n": 40,
+    "median": 19.34565499999985,
+    "min": 15.784310000000005,
+    "max": 23.483600000000024,
+    "spread": 3.268609999999626
+   },
+   "head": {
+    "n": 40,
+    "median": 18.3911099999998,
+    "min": 15.457720000000336,
+    "max": 23.660759999999755,
+    "spread": 2.9464100000000144
+   }
+  },
+  {
+   "metric": {
+    "name": "warm turn: question to first model request",
+    "unit": "ms",
+    "decides": true,
+    "tolerance": 5
+   },
+   "change": {
+    "pairs": 2,
+    "median": -0.16003249999994296,
+    "low": -0.5431599999998298,
+    "high": 0.22309499999994387,
+    "confidence": 0.5
+   },
+   "verdict": {
+    "kind": "invalid"
+   },
+   "base": {
+    "n": 40,
+    "median": 12.573644999999942,
+    "min": 9.977229999999963,
+    "max": 15.608770000000277,
+    "spread": 1.3614800000000287
+   },
+   "head": {
+    "n": 40,
+    "median": 12.39571500000011,
+    "min": 9.80666999999994,
+    "max": 15.29347000000007,
+    "spread": 1.3264799999997194
+   }
+  },
+  {
+   "metric": {
+    "name": "warm turn: model request bytes",
+    "unit": "bytes",
+    "decides": false,
+    "tolerance": 0
+   },
+   "change": {
+    "pairs": 2,
+    "median": -1,
+    "low": -1,
+    "high": -1,
+    "confidence": 0.5
+   },
+   "verdict": {
+    "kind": "invalid"
+   },
+   "base": {
+    "n": 40,
+    "median": 37517,
+    "min": 35589,
+    "max": 39457,
+    "spread": 2042
+   },
+   "head": {
+    "n": 40,
+    "median": 37516,
+    "min": 35589,
+    "max": 39455,
+    "spread": 2043
+   }
+  },
+  {
+   "metric": {
+    "name": "warm turn: web socket bytes",
+    "unit": "bytes",
+    "decides": false,
+    "tolerance": 200
+   },
+   "change": {
+    "pairs": 2,
+    "median": -1,
+    "low": -1,
+    "high": -1,
+    "confidence": 0.5
+   },
+   "verdict": {
+    "kind": "invalid"
+   },
+   "base": {
+    "n": 40,
+    "median": 3523,
+    "min": 3488,
+    "max": 3541,
+    "spread": 27
+   },
+   "head": {
+    "n": 40,
+    "median": 3522,
+    "min": 3490,
+    "max": 3541,
+    "spread": 32
+   }
+  },
+  {
+   "metric": {
+    "name": "streamed turn: question to first text",
+    "unit": "ms",
+    "decides": false,
+    "tolerance": 10
+   },
+   "change": {
+    "pairs": 2,
+    "median": -0.03748000000018692,
+    "low": -1.3165200000003097,
+    "high": 1.2415599999999358,
+    "confidence": 0.5
+   },
+   "verdict": {
+    "kind": "invalid"
+   },
+   "base": {
+    "n": 10,
+    "median": 114.81257499999992,
+    "min": 113.57065000000011,
+    "max": 118.78200000000015,
+    "spread": 1.3911000000002787
+   },
+   "head": {
+    "n": 10,
+    "median": 114.8379150000003,
+    "min": 112.90772000000015,
+    "max": 118.32529999999997,
+    "spread": 1.9744300000002113
+   }
+  },
+  {
+   "metric": {
+    "name": "session check, agent not woken",
+    "unit": "ms",
+    "decides": false,
+    "tolerance": 2
+   },
+   "change": {
+    "pairs": 2,
+    "median": 0.07245500000010452,
+    "low": -0.1897049999997762,
+    "high": 0.33461499999998523,
+    "confidence": 0.5
+   },
+   "verdict": {
+    "kind": "invalid"
+   },
+   "base": {
+    "n": 40,
+    "median": 4.380435000000034,
+    "min": 2.8505599999998594,
+    "max": 16.2822299999998,
+    "spread": 1.7749400000002424
+   },
+   "head": {
+    "n": 40,
+    "median": 4.537460000000237,
+    "min": 3.0049000000003616,
+    "max": 16.33113000000003,
+    "spread": 1.6417599999999766
+   }
+  },
+  {
+   "metric": {
+    "name": "fresh: harness and workerd process start",
+    "unit": "ms",
+    "decides": false,
+    "tolerance": 50
+   },
+   "change": {
+    "pairs": 2,
+    "median": -8.631429999999966,
+    "low": -9.383299999999963,
+    "high": -7.8795599999999695,
+    "confidence": 0.5
+   },
+   "verdict": {
+    "kind": "invalid"
+   },
+   "base": {
+    "n": 2,
+    "median": 726.7095850000001,
+    "min": 721.96874,
+    "max": 731.45043,
+    "spread": 9.481689999999958
+   },
+   "head": {
+    "n": 2,
+    "median": 718.078155,
+    "min": 712.5854400000001,
+    "max": 723.57087,
+    "spread": 10.985429999999951
+   }
+  },
+  {
+   "metric": {
+    "name": "fresh: first request, Worker start",
+    "unit": "ms",
+    "decides": false,
+    "tolerance": 20
+   },
+   "change": {
+    "pairs": 2,
+    "median": 0.19893999999999323,
+    "low": -0.887230000000045,
+    "high": 1.2851100000000315,
+    "confidence": 0.5
+   },
+   "verdict": {
+    "kind": "invalid"
+   },
+   "base": {
+    "n": 2,
+    "median": 33.15994500000011,
+    "min": 32.72783000000004,
+    "max": 33.592060000000174,
+    "spread": 0.8642300000001342
+   },
+   "head": {
+    "n": 2,
+    "median": 33.3588850000001,
+    "min": 32.70483000000013,
+    "max": 34.01294000000007,
+    "spread": 1.3081099999999424
+   }
+  },
+  {
+   "metric": {
+    "name": "fresh: connect to first snapshot, agent start",
+    "unit": "ms",
+    "decides": false,
+    "tolerance": 20
+   },
+   "change": {
+    "pairs": 2,
+    "median": 0.23056000000008225,
+    "low": 0.12887000000023363,
+    "high": 0.3322499999999309,
+    "confidence": 0.5
+   },
+   "verdict": {
+    "kind": "invalid"
+   },
+   "base": {
+    "n": 2,
+    "median": 72.64789499999995,
+    "min": 72.33725000000004,
+    "max": 72.95853999999986,
+    "spread": 0.6212899999998172
+   },
+   "head": {
+    "n": 2,
+    "median": 72.87845500000003,
+    "min": 72.66949999999997,
+    "max": 73.08741000000009,
+    "spread": 0.4179100000001199
+   }
+  },
+  {
+   "metric": {
+    "name": "fresh: first turn",
+    "unit": "ms",
+    "decides": false,
+    "tolerance": 20
+   },
+   "change": {
+    "pairs": 2,
+    "median": -1.3497200000000475,
+    "low": -2.5521400000000085,
+    "high": -0.14730000000008658,
+    "confidence": 0.5
+   },
+   "verdict": {
+    "kind": "invalid"
+   },
+   "base": {
+    "n": 2,
+    "median": 62.824224999999956,
+    "min": 62.513169999999946,
+    "max": 63.135279999999966,
+    "spread": 0.6221100000000206
+   },
+   "head": {
+    "n": 2,
+    "median": 61.47450499999991,
+    "min": 60.58313999999996,
+    "max": 62.36586999999986,
+    "spread": 1.7827299999999013
+   }
+  }
+ ],
+ "outcome": "invalid",
+ "problems": [
+  "round 1 head: 31 of 31 turns were wrong; turn 1: wrong answer: \"Bench answer 0: the herbs need water on Thursday.\"",
+  "round 2 head: 31 of 31 turns were wrong; turn 1: wrong answer: \"Bench answer 0: the herbs need water on Thursday.\""
+ ],
+ "notes": [
+  "Both arms are the same program."
+ ],
+ "unavailable": [
+  "CPU time",
+  "storage rows read and written",
+  "memory",
+  "P99 (needs far more samples)",
+  "reconnects and idle periods",
+  "deployed Cloudflare, real network and live model providers"
+ ],
+ "samples": [
+  {
+   "runId": "c486321d-cdfe-4b19-90d4-22a78fc8e92e",
+   "commit": "11cd031903b609c049be52db5e0a81d15ad67ab6",
+   "case": "garden-plain",
+   "arm": "base",
+   "round": 1,
+   "order": "AB",
+   "load": 1.08,
+   "status": "ran",
+   "measured": {
+    "processStartMs": 721.96874,
+    "workerStartMs": 33.592060000000174,
+    "firstSnapshotMs": 72.33725000000004,
+    "startingConversations": 1,
+    "first": {
+     "turn": 1,
+     "status": "ok",
+     "problems": [],
+     "ackMs": 13.75917000000004,
+     "requestMs": 37.42347999999993,
+     "firstTextMs": null,
+     "completeMs": 62.513169999999946,
+     "requests": [
+      {
+       "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n1: water the herbs when?",
+       "toolsOffered": [
+        "schedule",
+        "search_history",
+        "remember",
+        "forget",
+        "web_fetch",
+        "web_search",
+        "update_plan",
+        "vault_list",
+        "secret_get",
+        "secret_request",
+        "vault_request_secret",
+        "vault_request_login",
+        "plug_list",
+        "plug_schema",
+        "plug_call",
+        "create_cobot",
+        "message_cobot",
+        "stop_cobot_run",
+        "list_cobots",
+        "archive_cobot",
+        "plug_directory",
+        "plug_add",
+        "plug_connect",
+        "plug_update",
+        "plug_remove"
+       ],
+       "bytes": 34380
+      }
+     ],
+     "socketBytes": 36449,
+     "socketFrames": 13
+    },
+    "warmup": [
+     {
+      "turn": 2,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 8.911389999999983,
+      "requestMs": 14.770429999999806,
+      "firstTextMs": null,
+      "completeMs": 22.592859999999973,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n2: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 34580
+       }
+      ],
+      "socketBytes": 3492,
+      "socketFrames": 11
+     },
+     {
+      "turn": 3,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 8.927249999999958,
+      "requestMs": 15.03776999999991,
+      "firstTextMs": null,
+      "completeMs": 22.45961000000011,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n3: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 34785
+       }
+      ],
+      "socketBytes": 3490,
+      "socketFrames": 11
+     },
+     {
+      "turn": 4,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.167400000000043,
+      "requestMs": 13.363370000000032,
+      "firstTextMs": null,
+      "completeMs": 21.112210000000005,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n4: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 34986
+       }
+      ],
+      "socketBytes": 3485,
+      "socketFrames": 11
+     },
+     {
+      "turn": 5,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.5177900000001046,
+      "requestMs": 13.822920000000067,
+      "firstTextMs": null,
+      "completeMs": 21.51342999999997,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n5: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35185
+       }
+      ],
+      "socketBytes": 3486,
+      "socketFrames": 11
+     },
+     {
+      "turn": 6,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.7110099999999875,
+      "requestMs": 13.702119999999923,
+      "firstTextMs": null,
+      "completeMs": 19.848729999999932,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n6: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35387
+       }
+      ],
+      "socketBytes": 3488,
+      "socketFrames": 11
+     }
+    ],
+    "warm": [
+     {
+      "turn": 7,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 7.4182700000001205,
+      "requestMs": 14.246249999999918,
+      "firstTextMs": null,
+      "completeMs": 20.70614999999998,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n7: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35589
+       }
+      ],
+      "socketBytes": 3505,
+      "socketFrames": 11
+     },
+     {
+      "turn": 8,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 8.47181999999998,
+      "requestMs": 14.828780000000052,
+      "firstTextMs": null,
+      "completeMs": 20.868870000000015,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n8: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35793
+       }
+      ],
+      "socketBytes": 3488,
+      "socketFrames": 11
+     },
+     {
+      "turn": 9,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.364579999999933,
+      "requestMs": 12.848039999999855,
+      "firstTextMs": null,
+      "completeMs": 19.792400000000043,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n9: water the herbs when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35993
+       }
+      ],
+      "socketBytes": 3499,
+      "socketFrames": 11
+     },
+     {
+      "turn": 10,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.014900000000125,
+      "requestMs": 13.516020000000026,
+      "firstTextMs": null,
+      "completeMs": 22.359800000000178,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n10: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 36195
+       }
+      ],
+      "socketBytes": 3525,
+      "socketFrames": 11
+     },
+     {
+      "turn": 11,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.137479999999869,
+      "requestMs": 11.98898999999983,
+      "firstTextMs": null,
+      "completeMs": 17.599410000000262,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n11: water the herbs when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 36399
+       }
+      ],
+      "socketBytes": 3520,
+      "socketFrames": 11
+     },
+     {
+      "turn": 12,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.7753600000000915,
+      "requestMs": 12.433420000000297,
+      "firstTextMs": null,
+      "completeMs": 17.808050000000094,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n12: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 36602
+       }
+      ],
+      "socketBytes": 3506,
+      "socketFrames": 11
+     },
+     {
+      "turn": 13,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.656199999999899,
+      "requestMs": 12.472569999999905,
+      "firstTextMs": null,
+      "completeMs": 20.868019999999888,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n13: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 36805
+       }
+      ],
+      "socketBytes": 3510,
+      "socketFrames": 11
+     },
+     {
+      "turn": 14,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 5.522469999999885,
+      "requestMs": 11.455519999999979,
+      "firstTextMs": null,
+      "completeMs": 20.27677999999969,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n14: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37010
+       }
+      ],
+      "socketBytes": 3521,
+      "socketFrames": 11
+     },
+     {
+      "turn": 15,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 9.123509999999897,
+      "requestMs": 12.691139999999905,
+      "firstTextMs": null,
+      "completeMs": 19.685899999999947,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n15: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37213
+       }
+      ],
+      "socketBytes": 3520,
+      "socketFrames": 11
+     },
+     {
+      "turn": 16,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.701730000000225,
+      "requestMs": 13.090529999999944,
+      "firstTextMs": null,
+      "completeMs": 21.22542999999996,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n16: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37415
+       }
+      ],
+      "socketBytes": 3519,
+      "socketFrames": 11
+     },
+     {
+      "turn": 17,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 5.783359999999902,
+      "requestMs": 12.901260000000093,
+      "firstTextMs": null,
+      "completeMs": 18.598929999999655,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n17: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37619
+       }
+      ],
+      "socketBytes": 3523,
+      "socketFrames": 11
+     },
+     {
+      "turn": 18,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 9.585999999999785,
+      "requestMs": 12.952009999999973,
+      "firstTextMs": null,
+      "completeMs": 19.63117999999986,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n18: water the tomatoes when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37826
+       }
+      ],
+      "socketBytes": 3540,
+      "socketFrames": 11
+     },
+     {
+      "turn": 19,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 8.147420000000238,
+      "requestMs": 15.608770000000277,
+      "firstTextMs": null,
+      "completeMs": 23.483600000000024,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n19: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38032
+       }
+      ],
+      "socketBytes": 3537,
+      "socketFrames": 11
+     },
+     {
+      "turn": 20,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 5.164569999999912,
+      "requestMs": 12.415129999999863,
+      "firstTextMs": null,
+      "completeMs": 17.62630999999965,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n20: water the tomatoes when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38236
+       }
+      ],
+      "socketBytes": 3541,
+      "socketFrames": 11
+     },
+     {
+      "turn": 21,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.004510000000209,
+      "requestMs": 11.34402,
+      "firstTextMs": null,
+      "completeMs": 16.203210000000126,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n21: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38441
+       }
+      ],
+      "socketBytes": 3539,
+      "socketFrames": 11
+     },
+     {
+      "turn": 22,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 5.857340000000022,
+      "requestMs": 11.286779999999908,
+      "firstTextMs": null,
+      "completeMs": 16.791299999999865,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n22: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38645
+       }
+      ],
+      "socketBytes": 3540,
+      "socketFrames": 11
+     },
+     {
+      "turn": 23,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 5.526049999999941,
+      "requestMs": 10.887270000000171,
+      "firstTextMs": null,
+      "completeMs": 15.784310000000005,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n23: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38848
+       }
+      ],
+      "socketBytes": 3523,
+      "socketFrames": 11
+     },
+     {
+      "turn": 24,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.088290000000143,
+      "requestMs": 11.934179999999742,
+      "firstTextMs": null,
+      "completeMs": 16.779889999999796,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n24: water the tomatoes when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39051
+       }
+      ],
+      "socketBytes": 3528,
+      "socketFrames": 11
+     },
+     {
+      "turn": 25,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 7.988640000000032,
+      "requestMs": 12.441919999999755,
+      "firstTextMs": null,
+      "completeMs": 17.286200000000008,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n25: water the roses when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39254
+       }
+      ],
+      "socketBytes": 3539,
+      "socketFrames": 11
+     },
+     {
+      "turn": 26,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 7.6157100000000355,
+      "requestMs": 12.907549999999901,
+      "firstTextMs": null,
+      "completeMs": 19.385130000000117,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n26: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39457
+       }
+      ],
+      "socketBytes": 3536,
+      "socketFrames": 11
+     }
+    ],
+    "streamed": [
+     {
+      "turn": 27,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 5.243269999999939,
+      "requestMs": 10.537789999999859,
+      "firstTextMs": 114.7184400000001,
+      "completeMs": 217.97398999999996,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n27: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39660
+       }
+      ],
+      "socketBytes": 4029,
+      "socketFrames": 12
+     },
+     {
+      "turn": 28,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 7.222929999999906,
+      "requestMs": 10.973599999999806,
+      "firstTextMs": 113.57065000000011,
+      "completeMs": 216.3735099999999,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n28: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39863
+       }
+      ],
+      "socketBytes": 4026,
+      "socketFrames": 12
+     },
+     {
+      "turn": 29,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 7.779099999999744,
+      "requestMs": 11.219450000000052,
+      "firstTextMs": 114.76114999999982,
+      "completeMs": 218.7570099999998,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n29: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 40065
+       }
+      ],
+      "socketBytes": 4028,
+      "socketFrames": 12
+     },
+     {
+      "turn": 30,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 8.528839999999946,
+      "requestMs": 11.728209999999763,
+      "firstTextMs": 115.4715699999997,
+      "completeMs": 218.78125999999975,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n30: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 40269
+       }
+      ],
+      "socketBytes": 4016,
+      "socketFrames": 12
+     },
+     {
+      "turn": 31,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.987239999999929,
+      "requestMs": 10.868389999999636,
+      "firstTextMs": 114.5915799999998,
+      "completeMs": 218.09547999999995,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n31: water the lettuce when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 40475
+       }
+      ],
+      "socketBytes": 4017,
+      "socketFrames": 12
+     }
+    ],
+    "sessionCheckMs": [
+     11.786290000000008,
+     16.2822299999998,
+     5.505659999999807,
+     5.025029999999788,
+     4.724159999999756,
+     4.20613000000003,
+     5.698779999999715,
+     5.104809999999816,
+     10.459100000000035,
+     7.62070999999969,
+     8.713979999999992,
+     3.359429999999975,
+     3.1238399999997455,
+     2.9455299999999625,
+     3.1891900000000533,
+     3.5720699999997123,
+     3.2456899999997404,
+     2.8505599999998594,
+     4.089530000000195,
+     3.226599999999962
+    ]
+   }
+  },
+  {
+   "runId": "c486321d-cdfe-4b19-90d4-22a78fc8e92e",
+   "commit": "11cd031903b609c049be52db5e0a81d15ad67ab6",
+   "case": "garden-plain",
+   "arm": "head",
+   "round": 1,
+   "order": "AB",
+   "load": 1.07,
+   "status": "ran",
+   "measured": {
+    "processStartMs": 712.5854400000001,
+    "workerStartMs": 32.70483000000013,
+    "firstSnapshotMs": 72.66949999999997,
+    "startingConversations": 1,
+    "first": {
+     "turn": 1,
+     "status": "invalid",
+     "problems": [
+      "wrong answer: \"Bench answer 0: the herbs need water on Thursday.\""
+     ],
+     "ackMs": 13.61317999999983,
+     "requestMs": 39.44046000000003,
+     "firstTextMs": null,
+     "completeMs": 62.36586999999986,
+     "requests": [
+      {
+       "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n1: water the herbs when?",
+       "toolsOffered": [
+        "schedule",
+        "search_history",
+        "remember",
+        "forget",
+        "web_fetch",
+        "web_search",
+        "update_plan",
+        "vault_list",
+        "secret_get",
+        "secret_request",
+        "vault_request_secret",
+        "vault_request_login",
+        "plug_list",
+        "plug_schema",
+        "plug_call",
+        "create_cobot",
+        "message_cobot",
+        "stop_cobot_run",
+        "list_cobots",
+        "archive_cobot",
+        "plug_directory",
+        "plug_add",
+        "plug_connect",
+        "plug_update",
+        "plug_remove"
+       ],
+       "bytes": 34380
+      }
+     ],
+     "socketBytes": 36451,
+     "socketFrames": 13
+    },
+    "warmup": [
+     {
+      "turn": 2,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 1: the herbs need water on Monday.\""
+      ],
+      "ackMs": 6.793440000000146,
+      "requestMs": 14.524940000000015,
+      "firstTextMs": null,
+      "completeMs": 22.958410000000185,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n2: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 34582
+       }
+      ],
+      "socketBytes": 3487,
+      "socketFrames": 11
+     },
+     {
+      "turn": 3,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 2: the peppers need water on Wednesday.\""
+      ],
+      "ackMs": 5.208630000000085,
+      "requestMs": 11.63386000000014,
+      "firstTextMs": null,
+      "completeMs": 20.416480000000092,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n3: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 34782
+       }
+      ],
+      "socketBytes": 3492,
+      "socketFrames": 11
+     },
+     {
+      "turn": 4,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 3: the peppers need water on Tuesday.\""
+      ],
+      "ackMs": 8.197170000000142,
+      "requestMs": 14.773910000000114,
+      "firstTextMs": null,
+      "completeMs": 23.839860000000044,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n4: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 34985
+       }
+      ],
+      "socketBytes": 3488,
+      "socketFrames": 11
+     },
+     {
+      "turn": 5,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 4: the beans need water on Sunday.\""
+      ],
+      "ackMs": 5.394219999999905,
+      "requestMs": 12.660219999999981,
+      "firstTextMs": null,
+      "completeMs": 19.99633999999992,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n5: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35187
+       }
+      ],
+      "socketBytes": 3484,
+      "socketFrames": 11
+     },
+     {
+      "turn": 6,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 5: the squash need water on Tuesday.\""
+      ],
+      "ackMs": 7.394290000000183,
+      "requestMs": 12.634630000000016,
+      "firstTextMs": null,
+      "completeMs": 19.49949000000015,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n6: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35387
+       }
+      ],
+      "socketBytes": 3488,
+      "socketFrames": 11
+     }
+    ],
+    "warm": [
+     {
+      "turn": 7,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 6: the berries need water on Monday.\""
+      ],
+      "ackMs": 5.429200000000037,
+      "requestMs": 10.819719999999961,
+      "firstTextMs": null,
+      "completeMs": 16.37440000000015,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n7: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35589
+       }
+      ],
+      "socketBytes": 3503,
+      "socketFrames": 11
+     },
+     {
+      "turn": 8,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 7: the peppers need water on Thursday.\""
+      ],
+      "ackMs": 8.869779999999992,
+      "requestMs": 14.517299999999977,
+      "firstTextMs": null,
+      "completeMs": 20.56890999999996,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n8: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35791
+       }
+      ],
+      "socketBytes": 3490,
+      "socketFrames": 11
+     },
+     {
+      "turn": 9,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 8: the peppers need water on Sunday.\""
+      ],
+      "ackMs": 8.681430000000091,
+      "requestMs": 14.762829999999894,
+      "firstTextMs": null,
+      "completeMs": 23.557739999999967,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n9: water the herbs when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35993
+       }
+      ],
+      "socketBytes": 3500,
+      "socketFrames": 11
+     },
+     {
+      "turn": 10,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 9: the herbs need water on Tuesday.\""
+      ],
+      "ackMs": 6.3409599999999955,
+      "requestMs": 12.856999999999971,
+      "firstTextMs": null,
+      "completeMs": 22.44771999999989,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n10: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 36196
+       }
+      ],
+      "socketBytes": 3521,
+      "socketFrames": 11
+     },
+     {
+      "turn": 11,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 10: the berries need water on Thursday.\""
+      ],
+      "ackMs": 7.050700000000006,
+      "requestMs": 10.612229999999954,
+      "firstTextMs": null,
+      "completeMs": 18.032180000000153,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n11: water the herbs when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 36396
+       }
+      ],
+      "socketBytes": 3522,
+      "socketFrames": 11
+     },
+     {
+      "turn": 12,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 11: the herbs need water on Thursday.\""
+      ],
+      "ackMs": 4.825520000000097,
+      "requestMs": 10.913520000000062,
+      "firstTextMs": null,
+      "completeMs": 16.28514999999993,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n12: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 36601
+       }
+      ],
+      "socketBytes": 3507,
+      "socketFrames": 11
+     },
+     {
+      "turn": 13,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 12: the squash need water on Monday.\""
+      ],
+      "ackMs": 6.489050000000134,
+      "requestMs": 12.16430000000014,
+      "firstTextMs": null,
+      "completeMs": 20.138440000000173,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n13: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 36805
+       }
+      ],
+      "socketBytes": 3507,
+      "socketFrames": 11
+     },
+     {
+      "turn": 14,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 13: the peppers need water on Saturday.\""
+      ],
+      "ackMs": 4.429099999999835,
+      "requestMs": 9.80666999999994,
+      "firstTextMs": null,
+      "completeMs": 17.479629999999815,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n14: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37007
+       }
+      ],
+      "socketBytes": 3522,
+      "socketFrames": 11
+     },
+     {
+      "turn": 15,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 14: the squash need water on Thursday.\""
+      ],
+      "ackMs": 7.5340199999996,
+      "requestMs": 12.507249999999658,
+      "firstTextMs": null,
+      "completeMs": 20.18800999999985,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n15: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37211
+       }
+      ],
+      "socketBytes": 3521,
+      "socketFrames": 11
+     },
+     {
+      "turn": 16,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 15: the beans need water on Thursday.\""
+      ],
+      "ackMs": 5.61019000000033,
+      "requestMs": 11.913090000000011,
+      "firstTextMs": null,
+      "completeMs": 16.882280000000264,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n16: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37414
+       }
+      ],
+      "socketBytes": 3519,
+      "socketFrames": 11
+     },
+     {
+      "turn": 17,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 16: the beans need water on Thursday.\""
+      ],
+      "ackMs": 6.381449999999859,
+      "requestMs": 11.730869999999868,
+      "firstTextMs": null,
+      "completeMs": 16.892949999999928,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n17: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37618
+       }
+      ],
+      "socketBytes": 3521,
+      "socketFrames": 11
+     },
+     {
+      "turn": 18,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 17: the berries need water on Saturday.\""
+      ],
+      "ackMs": 6.492609999999786,
+      "requestMs": 11.459550000000036,
+      "firstTextMs": null,
+      "completeMs": 19.534749999999804,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n18: water the tomatoes when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37823
+       }
+      ],
+      "socketBytes": 3539,
+      "socketFrames": 11
+     },
+     {
+      "turn": 19,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 18: the tomatoes need water on Saturday.\""
+      ],
+      "ackMs": 8.004339999999956,
+      "requestMs": 15.29347000000007,
+      "firstTextMs": null,
+      "completeMs": 23.213470000000143,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n19: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38028
+       }
+      ],
+      "socketBytes": 3541,
+      "socketFrames": 11
+     },
+     {
+      "turn": 20,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 19: the squash need water on Friday.\""
+      ],
+      "ackMs": 4.378410000000258,
+      "requestMs": 12.179720000000088,
+      "firstTextMs": null,
+      "completeMs": 19.175140000000283,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n20: water the tomatoes when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38236
+       }
+      ],
+      "socketBytes": 3539,
+      "socketFrames": 11
+     },
+     {
+      "turn": 21,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 20: the tomatoes need water on Sunday.\""
+      ],
+      "ackMs": 4.202030000000377,
+      "requestMs": 10.251260000000002,
+      "firstTextMs": null,
+      "completeMs": 17.624680000000353,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n21: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38439
+       }
+      ],
+      "socketBytes": 3540,
+      "socketFrames": 11
+     },
+     {
+      "turn": 22,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 21: the berries need water on Monday.\""
+      ],
+      "ackMs": 4.8437300000000505,
+      "requestMs": 10.984649999999874,
+      "firstTextMs": null,
+      "completeMs": 18.396479999999883,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n22: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38644
+       }
+      ],
+      "socketBytes": 3539,
+      "socketFrames": 11
+     },
+     {
+      "turn": 23,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 22: the berries need water on Tuesday.\""
+      ],
+      "ackMs": 4.472080000000005,
+      "requestMs": 10.422240000000329,
+      "firstTextMs": null,
+      "completeMs": 15.457720000000336,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n23: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38846
+       }
+      ],
+      "socketBytes": 3526,
+      "socketFrames": 11
+     },
+     {
+      "turn": 24,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 23: the beans need water on Sunday.\""
+      ],
+      "ackMs": 6.303510000000188,
+      "requestMs": 12.334060000000136,
+      "firstTextMs": null,
+      "completeMs": 17.746300000000247,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n24: water the tomatoes when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39052
+       }
+      ],
+      "socketBytes": 3525,
+      "socketFrames": 11
+     },
+     {
+      "turn": 25,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 24: the tomatoes need water on Monday.\""
+      ],
+      "ackMs": 7.4424699999999575,
+      "requestMs": 12.814780000000155,
+      "firstTextMs": null,
+      "completeMs": 19.43060000000014,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n25: water the roses when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39252
+       }
+      ],
+      "socketBytes": 3539,
+      "socketFrames": 11
+     },
+     {
+      "turn": 26,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 25: the roses need water on Wednesday.\""
+      ],
+      "ackMs": 8.44914000000017,
+      "requestMs": 12.327220000000125,
+      "firstTextMs": null,
+      "completeMs": 19.702530000000024,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n26: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39455
+       }
+      ],
+      "socketBytes": 3538,
+      "socketFrames": 11
+     }
+    ],
+    "streamed": [
+     {
+      "turn": 27,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 26: the beans need water on Tuesday.\""
+      ],
+      "ackMs": 5.985000000000127,
+      "requestMs": 11.467709999999897,
+      "firstTextMs": 116.3406500000001,
+      "completeMs": 219.6180800000002,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n27: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39660
+       }
+      ],
+      "socketBytes": 4026,
+      "socketFrames": 12
+     },
+     {
+      "turn": 28,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 27: the peppers need water on Friday.\""
+      ],
+      "ackMs": 6.015840000000026,
+      "requestMs": 11.291050000000268,
+      "firstTextMs": 114.85657000000037,
+      "completeMs": 218.5639900000001,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n28: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39862
+       }
+      ],
+      "socketBytes": 4028,
+      "socketFrames": 12
+     },
+     {
+      "turn": 29,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 28: the squash need water on Monday.\""
+      ],
+      "ackMs": 4.869029999999839,
+      "requestMs": 11.577069999999821,
+      "firstTextMs": 114.33449000000019,
+      "completeMs": 220.38326000000006,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n29: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 40065
+       }
+      ],
+      "socketBytes": 4026,
+      "socketFrames": 12
+     },
+     {
+      "turn": 30,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 29: the squash need water on Saturday.\""
+      ],
+      "ackMs": 5.349420000000009,
+      "requestMs": 12.177889999999934,
+      "firstTextMs": 115.96000000000004,
+      "completeMs": 219.97382000000016,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n30: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 40267
+       }
+      ],
+      "socketBytes": 4015,
+      "socketFrames": 12
+     },
+     {
+      "turn": 31,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 30: the squash need water on Wednesday.\""
+      ],
+      "ackMs": 5.150249999999687,
+      "requestMs": 11.658590000000004,
+      "firstTextMs": 117.55125999999973,
+      "completeMs": 219.60595000000012,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n31: water the lettuce when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 40472
+       }
+      ],
+      "socketBytes": 4018,
+      "socketFrames": 12
+     }
+    ],
+    "sessionCheckMs": [
+     16.33113000000003,
+     12.310459999999694,
+     5.014169999999922,
+     8.61144000000013,
+     4.53078000000005,
+     4.544140000000425,
+     5.536479999999756,
+     4.586740000000191,
+     3.847200000000157,
+     3.268410000000131,
+     7.035130000000208,
+     3.3702800000000934,
+     5.083659999999782,
+     3.3586199999999735,
+     3.2462900000000445,
+     3.2275700000000143,
+     3.0049000000003616,
+     3.0389600000003156,
+     4.020100000000184,
+     3.3426000000004024
+    ]
+   }
+  },
+  {
+   "runId": "c486321d-cdfe-4b19-90d4-22a78fc8e92e",
+   "commit": "11cd031903b609c049be52db5e0a81d15ad67ab6",
+   "case": "garden-plain",
+   "arm": "head",
+   "round": 2,
+   "order": "BA",
+   "load": 1.14,
+   "status": "ran",
+   "measured": {
+    "processStartMs": 723.57087,
+    "workerStartMs": 34.01294000000007,
+    "firstSnapshotMs": 73.08741000000009,
+    "startingConversations": 1,
+    "first": {
+     "turn": 1,
+     "status": "invalid",
+     "problems": [
+      "wrong answer: \"Bench answer 0: the herbs need water on Thursday.\""
+     ],
+     "ackMs": 14.261039999999866,
+     "requestMs": 36.691749999999956,
+     "firstTextMs": null,
+     "completeMs": 60.58313999999996,
+     "requests": [
+      {
+       "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n1: water the herbs when?",
+       "toolsOffered": [
+        "schedule",
+        "search_history",
+        "remember",
+        "forget",
+        "web_fetch",
+        "web_search",
+        "update_plan",
+        "vault_list",
+        "secret_get",
+        "secret_request",
+        "vault_request_secret",
+        "vault_request_login",
+        "plug_list",
+        "plug_schema",
+        "plug_call",
+        "create_cobot",
+        "message_cobot",
+        "stop_cobot_run",
+        "list_cobots",
+        "archive_cobot",
+        "plug_directory",
+        "plug_add",
+        "plug_connect",
+        "plug_update",
+        "plug_remove"
+       ],
+       "bytes": 34380
+      }
+     ],
+     "socketBytes": 36451,
+     "socketFrames": 13
+    },
+    "warmup": [
+     {
+      "turn": 2,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 1: the herbs need water on Monday.\""
+      ],
+      "ackMs": 9.441449999999804,
+      "requestMs": 16.451449999999795,
+      "firstTextMs": null,
+      "completeMs": 25.4218699999999,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n2: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 34582
+       }
+      ],
+      "socketBytes": 3487,
+      "socketFrames": 11
+     },
+     {
+      "turn": 3,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 2: the peppers need water on Wednesday.\""
+      ],
+      "ackMs": 8.8604499999999,
+      "requestMs": 13.261199999999917,
+      "firstTextMs": null,
+      "completeMs": 20.946519999999964,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n3: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 34782
+       }
+      ],
+      "socketBytes": 3492,
+      "socketFrames": 11
+     },
+     {
+      "turn": 4,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 3: the peppers need water on Tuesday.\""
+      ],
+      "ackMs": 6.169390000000021,
+      "requestMs": 13.68275000000017,
+      "firstTextMs": null,
+      "completeMs": 22.27233000000001,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n4: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 34985
+       }
+      ],
+      "socketBytes": 3488,
+      "socketFrames": 11
+     },
+     {
+      "turn": 5,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 4: the beans need water on Sunday.\""
+      ],
+      "ackMs": 6.8889500000000226,
+      "requestMs": 14.479180000000042,
+      "firstTextMs": null,
+      "completeMs": 23.095849999999928,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n5: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35187
+       }
+      ],
+      "socketBytes": 3484,
+      "socketFrames": 11
+     },
+     {
+      "turn": 6,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 5: the squash need water on Tuesday.\""
+      ],
+      "ackMs": 6.276740000000018,
+      "requestMs": 12.668620000000146,
+      "firstTextMs": null,
+      "completeMs": 18.884740000000193,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n6: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35387
+       }
+      ],
+      "socketBytes": 3488,
+      "socketFrames": 11
+     }
+    ],
+    "warm": [
+     {
+      "turn": 7,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 6: the berries need water on Monday.\""
+      ],
+      "ackMs": 7.272759999999835,
+      "requestMs": 14.193889999999783,
+      "firstTextMs": null,
+      "completeMs": 20.335279999999784,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n7: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35589
+       }
+      ],
+      "socketBytes": 3503,
+      "socketFrames": 11
+     },
+     {
+      "turn": 8,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 7: the peppers need water on Thursday.\""
+      ],
+      "ackMs": 6.341010000000097,
+      "requestMs": 13.012940000000071,
+      "firstTextMs": null,
+      "completeMs": 20.61185999999998,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n8: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35791
+       }
+      ],
+      "socketBytes": 3490,
+      "socketFrames": 11
+     },
+     {
+      "turn": 9,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 8: the peppers need water on Sunday.\""
+      ],
+      "ackMs": 4.963759999999866,
+      "requestMs": 12.92944999999986,
+      "firstTextMs": null,
+      "completeMs": 19.60534000000007,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n9: water the herbs when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35993
+       }
+      ],
+      "socketBytes": 3500,
+      "socketFrames": 11
+     },
+     {
+      "turn": 10,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 9: the herbs need water on Tuesday.\""
+      ],
+      "ackMs": 6.5360699999998815,
+      "requestMs": 14.73324999999977,
+      "firstTextMs": null,
+      "completeMs": 23.660759999999755,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n10: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 36196
+       }
+      ],
+      "socketBytes": 3521,
+      "socketFrames": 11
+     },
+     {
+      "turn": 11,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 10: the berries need water on Thursday.\""
+      ],
+      "ackMs": 8.782830000000104,
+      "requestMs": 12.630319999999756,
+      "firstTextMs": null,
+      "completeMs": 18.385440000000017,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n11: water the herbs when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 36396
+       }
+      ],
+      "socketBytes": 3522,
+      "socketFrames": 11
+     },
+     {
+      "turn": 12,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 11: the herbs need water on Thursday.\""
+      ],
+      "ackMs": 7.158170000000155,
+      "requestMs": 12.98295999999982,
+      "firstTextMs": null,
+      "completeMs": 20.073359999999866,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n12: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 36601
+       }
+      ],
+      "socketBytes": 3507,
+      "socketFrames": 11
+     },
+     {
+      "turn": 13,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 12: the squash need water on Monday.\""
+      ],
+      "ackMs": 6.33600000000024,
+      "requestMs": 12.650030000000243,
+      "firstTextMs": null,
+      "completeMs": 18.28243999999995,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n13: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 36805
+       }
+      ],
+      "socketBytes": 3507,
+      "socketFrames": 11
+     },
+     {
+      "turn": 14,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 13: the peppers need water on Saturday.\""
+      ],
+      "ackMs": 6.036650000000009,
+      "requestMs": 11.717350000000351,
+      "firstTextMs": null,
+      "completeMs": 17.200200000000223,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n14: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37007
+       }
+      ],
+      "socketBytes": 3522,
+      "socketFrames": 11
+     },
+     {
+      "turn": 15,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 14: the squash need water on Thursday.\""
+      ],
+      "ackMs": 6.9105500000000575,
+      "requestMs": 13.284430000000157,
+      "firstTextMs": null,
+      "completeMs": 20.17525999999998,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n15: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37211
+       }
+      ],
+      "socketBytes": 3521,
+      "socketFrames": 11
+     },
+     {
+      "turn": 16,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 15: the beans need water on Thursday.\""
+      ],
+      "ackMs": 6.483330000000024,
+      "requestMs": 12.078400000000329,
+      "firstTextMs": null,
+      "completeMs": 17.11805000000004,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n16: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37414
+       }
+      ],
+      "socketBytes": 3519,
+      "socketFrames": 11
+     },
+     {
+      "turn": 17,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 16: the beans need water on Thursday.\""
+      ],
+      "ackMs": 6.197040000000015,
+      "requestMs": 11.386379999999917,
+      "firstTextMs": null,
+      "completeMs": 16.47496000000001,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n17: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37618
+       }
+      ],
+      "socketBytes": 3521,
+      "socketFrames": 11
+     },
+     {
+      "turn": 18,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 17: the berries need water on Saturday.\""
+      ],
+      "ackMs": 8.33208999999988,
+      "requestMs": 13.032020000000102,
+      "firstTextMs": null,
+      "completeMs": 20.97625999999991,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n18: water the tomatoes when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37823
+       }
+      ],
+      "socketBytes": 3539,
+      "socketFrames": 11
+     },
+     {
+      "turn": 19,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 18: the tomatoes need water on Saturday.\""
+      ],
+      "ackMs": 8.225910000000113,
+      "requestMs": 11.686460000000352,
+      "firstTextMs": null,
+      "completeMs": 18.033210000000054,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n19: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38028
+       }
+      ],
+      "socketBytes": 3541,
+      "socketFrames": 11
+     },
+     {
+      "turn": 20,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 19: the squash need water on Friday.\""
+      ],
+      "ackMs": 6.032169999999951,
+      "requestMs": 13.299349999999777,
+      "firstTextMs": null,
+      "completeMs": 18.385739999999714,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n20: water the tomatoes when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38236
+       }
+      ],
+      "socketBytes": 3539,
+      "socketFrames": 11
+     },
+     {
+      "turn": 21,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 20: the tomatoes need water on Sunday.\""
+      ],
+      "ackMs": 6.168360000000121,
+      "requestMs": 11.885899999999765,
+      "firstTextMs": null,
+      "completeMs": 17.228849999999966,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n21: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38439
+       }
+      ],
+      "socketBytes": 3540,
+      "socketFrames": 11
+     },
+     {
+      "turn": 22,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 21: the berries need water on Monday.\""
+      ],
+      "ackMs": 6.112830000000031,
+      "requestMs": 11.796409999999923,
+      "firstTextMs": null,
+      "completeMs": 16.856249999999818,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n22: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38644
+       }
+      ],
+      "socketBytes": 3539,
+      "socketFrames": 11
+     },
+     {
+      "turn": 23,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 22: the berries need water on Tuesday.\""
+      ],
+      "ackMs": 6.439480000000003,
+      "requestMs": 12.457370000000083,
+      "firstTextMs": null,
+      "completeMs": 17.5954099999999,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n23: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38846
+       }
+      ],
+      "socketBytes": 3526,
+      "socketFrames": 11
+     },
+     {
+      "turn": 24,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 23: the beans need water on Sunday.\""
+      ],
+      "ackMs": 6.2193600000000515,
+      "requestMs": 12.531750000000102,
+      "firstTextMs": null,
+      "completeMs": 17.38614000000007,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n24: water the tomatoes when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39052
+       }
+      ],
+      "socketBytes": 3525,
+      "socketFrames": 11
+     },
+     {
+      "turn": 25,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 24: the tomatoes need water on Monday.\""
+      ],
+      "ackMs": 7.384749999999713,
+      "requestMs": 13.51150000000007,
+      "firstTextMs": null,
+      "completeMs": 18.540160000000014,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n25: water the roses when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39252
+       }
+      ],
+      "socketBytes": 3539,
+      "socketFrames": 11
+     },
+     {
+      "turn": 26,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 25: the roses need water on Wednesday.\""
+      ],
+      "ackMs": 9.737639999999828,
+      "requestMs": 13.774889999999687,
+      "firstTextMs": null,
+      "completeMs": 20.741889999999785,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n26: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39455
+       }
+      ],
+      "socketBytes": 3538,
+      "socketFrames": 11
+     }
+    ],
+    "streamed": [
+     {
+      "turn": 27,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 26: the beans need water on Tuesday.\""
+      ],
+      "ackMs": 6.912229999999909,
+      "requestMs": 12.795360000000073,
+      "firstTextMs": 118.32529999999997,
+      "completeMs": 220.30299000000014,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n27: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39660
+       }
+      ],
+      "socketBytes": 4026,
+      "socketFrames": 12
+     },
+     {
+      "turn": 28,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 27: the peppers need water on Friday.\""
+      ],
+      "ackMs": 4.723909999999705,
+      "requestMs": 11.032109999999648,
+      "firstTextMs": 114.66615999999976,
+      "completeMs": 217.5615799999996,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n28: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39862
+       }
+      ],
+      "socketBytes": 4028,
+      "socketFrames": 12
+     },
+     {
+      "turn": 29,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 28: the squash need water on Monday.\""
+      ],
+      "ackMs": 7.201939999999922,
+      "requestMs": 11.13688000000002,
+      "firstTextMs": 114.81926000000021,
+      "completeMs": 219.78384000000005,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n29: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 40065
+       }
+      ],
+      "socketBytes": 4026,
+      "socketFrames": 12
+     },
+     {
+      "turn": 30,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 29: the squash need water on Saturday.\""
+      ],
+      "ackMs": 7.19455999999991,
+      "requestMs": 10.664389999999912,
+      "firstTextMs": 114.36621999999988,
+      "completeMs": 218.53160000000025,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n30: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 40267
+       }
+      ],
+      "socketBytes": 4015,
+      "socketFrames": 12
+     },
+     {
+      "turn": 31,
+      "status": "invalid",
+      "problems": [
+       "wrong answer: \"Bench answer 30: the squash need water on Wednesday.\""
+      ],
+      "ackMs": 5.288400000000365,
+      "requestMs": 10.34230000000025,
+      "firstTextMs": 112.90772000000015,
+      "completeMs": 216.52486,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n31: water the lettuce when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 40472
+       }
+      ],
+      "socketBytes": 4018,
+      "socketFrames": 12
+     }
+    ],
+    "sessionCheckMs": [
+     6.021209999999883,
+     7.981099999999969,
+     4.984120000000075,
+     5.822149999999965,
+     5.130300000000261,
+     5.376600000000053,
+     6.610250000000178,
+     5.376459999999952,
+     4.716169999999693,
+     4.713930000000346,
+     3.998990000000049,
+     3.944840000000113,
+     4.7598800000000665,
+     4.141290000000026,
+     4.108060000000023,
+     4.111739999999827,
+     3.868800000000192,
+     3.284139999999752,
+     4.422640000000229,
+     3.7346999999999753
+    ]
+   }
+  },
+  {
+   "runId": "c486321d-cdfe-4b19-90d4-22a78fc8e92e",
+   "commit": "11cd031903b609c049be52db5e0a81d15ad67ab6",
+   "case": "garden-plain",
+   "arm": "base",
+   "round": 2,
+   "order": "BA",
+   "load": 1.21,
+   "status": "ran",
+   "measured": {
+    "processStartMs": 731.45043,
+    "workerStartMs": 32.72783000000004,
+    "firstSnapshotMs": 72.95853999999986,
+    "startingConversations": 1,
+    "first": {
+     "turn": 1,
+     "status": "ok",
+     "problems": [],
+     "ackMs": 10.366230000000087,
+     "requestMs": 37.68259000000012,
+     "firstTextMs": null,
+     "completeMs": 63.135279999999966,
+     "requests": [
+      {
+       "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n1: water the herbs when?",
+       "toolsOffered": [
+        "schedule",
+        "search_history",
+        "remember",
+        "forget",
+        "web_fetch",
+        "web_search",
+        "update_plan",
+        "vault_list",
+        "secret_get",
+        "secret_request",
+        "vault_request_secret",
+        "vault_request_login",
+        "plug_list",
+        "plug_schema",
+        "plug_call",
+        "create_cobot",
+        "message_cobot",
+        "stop_cobot_run",
+        "list_cobots",
+        "archive_cobot",
+        "plug_directory",
+        "plug_add",
+        "plug_connect",
+        "plug_update",
+        "plug_remove"
+       ],
+       "bytes": 34380
+      }
+     ],
+     "socketBytes": 36449,
+     "socketFrames": 13
+    },
+    "warmup": [
+     {
+      "turn": 2,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 7.4000200000000405,
+      "requestMs": 13.920900000000074,
+      "firstTextMs": null,
+      "completeMs": 23.457380000000057,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n2: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 34580
+       }
+      ],
+      "socketBytes": 3492,
+      "socketFrames": 11
+     },
+     {
+      "turn": 3,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.583920000000035,
+      "requestMs": 12.30713999999989,
+      "firstTextMs": null,
+      "completeMs": 18.887089999999944,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n3: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 34785
+       }
+      ],
+      "socketBytes": 3490,
+      "socketFrames": 11
+     },
+     {
+      "turn": 4,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.195560000000114,
+      "requestMs": 14.09575000000018,
+      "firstTextMs": null,
+      "completeMs": 20.294750000000022,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n4: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 34986
+       }
+      ],
+      "socketBytes": 3485,
+      "socketFrames": 11
+     },
+     {
+      "turn": 5,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.288980000000038,
+      "requestMs": 13.101040000000012,
+      "firstTextMs": null,
+      "completeMs": 20.307810000000018,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n5: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35185
+       }
+      ],
+      "socketBytes": 3486,
+      "socketFrames": 11
+     },
+     {
+      "turn": 6,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.258109999999988,
+      "requestMs": 12.174019999999928,
+      "firstTextMs": null,
+      "completeMs": 18.00346999999988,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n6: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35387
+       }
+      ],
+      "socketBytes": 3488,
+      "socketFrames": 11
+     }
+    ],
+    "warm": [
+     {
+      "turn": 7,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.624880000000076,
+      "requestMs": 12.103849999999966,
+      "firstTextMs": null,
+      "completeMs": 18.592660000000024,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n7: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35589
+       }
+      ],
+      "socketBytes": 3505,
+      "socketFrames": 11
+     },
+     {
+      "turn": 8,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.468249999999898,
+      "requestMs": 12.797469999999976,
+      "firstTextMs": null,
+      "completeMs": 18.59479999999985,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n8: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35793
+       }
+      ],
+      "socketBytes": 3488,
+      "socketFrames": 11
+     },
+     {
+      "turn": 9,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.090719999999919,
+      "requestMs": 12.67471999999998,
+      "firstTextMs": null,
+      "completeMs": 18.93730000000005,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n9: water the herbs when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 35993
+       }
+      ],
+      "socketBytes": 3499,
+      "socketFrames": 11
+     },
+     {
+      "turn": 10,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 5.877280000000155,
+      "requestMs": 13.327459999999974,
+      "firstTextMs": null,
+      "completeMs": 21.503709999999955,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n10: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 36195
+       }
+      ],
+      "socketBytes": 3525,
+      "socketFrames": 11
+     },
+     {
+      "turn": 11,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 9.505150000000185,
+      "requestMs": 14.578420000000051,
+      "firstTextMs": null,
+      "completeMs": 22.84003000000007,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n11: water the herbs when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 36399
+       }
+      ],
+      "socketBytes": 3520,
+      "socketFrames": 11
+     },
+     {
+      "turn": 12,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 5.783050000000003,
+      "requestMs": 11.965979999999945,
+      "firstTextMs": null,
+      "completeMs": 17.383820000000014,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n12: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 36602
+       }
+      ],
+      "socketBytes": 3506,
+      "socketFrames": 11
+     },
+     {
+      "turn": 13,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.222839999999906,
+      "requestMs": 12.21226999999999,
+      "firstTextMs": null,
+      "completeMs": 20.286800000000312,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n13: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 36805
+       }
+      ],
+      "socketBytes": 3510,
+      "socketFrames": 11
+     },
+     {
+      "turn": 14,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 4.446169999999711,
+      "requestMs": 9.977229999999963,
+      "firstTextMs": null,
+      "completeMs": 19.360339999999724,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n14: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37010
+       }
+      ],
+      "socketBytes": 3521,
+      "socketFrames": 11
+     },
+     {
+      "turn": 15,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.418029999999817,
+      "requestMs": 14.003679999999804,
+      "firstTextMs": null,
+      "completeMs": 21.660769999999957,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n15: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37213
+       }
+      ],
+      "socketBytes": 3520,
+      "socketFrames": 11
+     },
+     {
+      "turn": 16,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 5.599169999999958,
+      "requestMs": 12.458570000000236,
+      "firstTextMs": null,
+      "completeMs": 18.997640000000047,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n16: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37415
+       }
+      ],
+      "socketBytes": 3519,
+      "socketFrames": 11
+     },
+     {
+      "turn": 17,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 8.04923000000008,
+      "requestMs": 12.34929000000011,
+      "firstTextMs": null,
+      "completeMs": 22.003020000000106,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n17: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37619
+       }
+      ],
+      "socketBytes": 3523,
+      "socketFrames": 11
+     },
+     {
+      "turn": 18,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 7.433939999999893,
+      "requestMs": 14.910210000000006,
+      "firstTextMs": null,
+      "completeMs": 21.445670000000064,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n18: water the tomatoes when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 37826
+       }
+      ],
+      "socketBytes": 3540,
+      "socketFrames": 11
+     },
+     {
+      "turn": 19,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 7.762249999999767,
+      "requestMs": 10.563499999999749,
+      "firstTextMs": null,
+      "completeMs": 18.560239999999794,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n19: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38032
+       }
+      ],
+      "socketBytes": 3537,
+      "socketFrames": 11
+     },
+     {
+      "turn": 20,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 5.179779999999937,
+      "requestMs": 12.766239999999925,
+      "firstTextMs": null,
+      "completeMs": 19.007650000000012,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n20: water the tomatoes when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38236
+       }
+      ],
+      "socketBytes": 3541,
+      "socketFrames": 11
+     },
+     {
+      "turn": 21,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 9.825959999999668,
+      "requestMs": 13.908829999999853,
+      "firstTextMs": null,
+      "completeMs": 19.33096999999998,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n21: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38441
+       }
+      ],
+      "socketBytes": 3539,
+      "socketFrames": 11
+     },
+     {
+      "turn": 22,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.384140000000116,
+      "requestMs": 12.095659999999953,
+      "firstTextMs": null,
+      "completeMs": 17.221819999999752,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n22: water the berries when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38645
+       }
+      ],
+      "socketBytes": 3540,
+      "socketFrames": 11
+     },
+     {
+      "turn": 23,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 5.927409999999782,
+      "requestMs": 11.235920000000078,
+      "firstTextMs": null,
+      "completeMs": 16.421739999999772,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n23: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 38848
+       }
+      ],
+      "socketBytes": 3523,
+      "socketFrames": 11
+     },
+     {
+      "turn": 24,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.564460000000054,
+      "requestMs": 11.858520000000226,
+      "firstTextMs": null,
+      "completeMs": 17.389059999999972,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n24: water the tomatoes when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39051
+       }
+      ],
+      "socketBytes": 3528,
+      "socketFrames": 11
+     },
+     {
+      "turn": 25,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 10.404030000000148,
+      "requestMs": 14.663930000000164,
+      "firstTextMs": null,
+      "completeMs": 22.733979999999974,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n25: water the roses when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39254
+       }
+      ],
+      "socketBytes": 3539,
+      "socketFrames": 11
+     },
+     {
+      "turn": 26,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 8.073210000000017,
+      "requestMs": 15.297970000000078,
+      "firstTextMs": null,
+      "completeMs": 20.399109999999837,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n26: water the beans when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39457
+       }
+      ],
+      "socketBytes": 3536,
+      "socketFrames": 11
+     }
+    ],
+    "streamed": [
+     {
+      "turn": 27,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 9.67964000000029,
+      "requestMs": 14.152540000000045,
+      "firstTextMs": 118.78200000000015,
+      "completeMs": 221.74773000000005,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n27: water the peppers when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39660
+       }
+      ],
+      "socketBytes": 4029,
+      "socketFrames": 12
+     },
+     {
+      "turn": 28,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.711879999999837,
+      "requestMs": 11.266549999999825,
+      "firstTextMs": 114.86400000000003,
+      "completeMs": 215.46912999999995,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n28: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 39863
+       }
+      ],
+      "socketBytes": 4026,
+      "socketFrames": 12
+     },
+     {
+      "turn": 29,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 8.66215000000011,
+      "requestMs": 12.258240000000114,
+      "firstTextMs": 115.98268000000007,
+      "completeMs": 220.4450099999999,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n29: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 40065
+       }
+      ],
+      "socketBytes": 4028,
+      "socketFrames": 12
+     },
+     {
+      "turn": 30,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 7.4848799999999756,
+      "requestMs": 10.873340000000098,
+      "firstTextMs": 114.43173999999999,
+      "completeMs": 218.6298700000002,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n30: water the squash when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 40269
+       }
+      ],
+      "socketBytes": 4016,
+      "socketFrames": 12
+     },
+     {
+      "turn": 31,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 7.431799999999839,
+      "requestMs": 11.709469999999783,
+      "firstTextMs": 116.6900499999997,
+      "completeMs": 218.64575000000013,
+      "requests": [
+       {
+        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n31: water the lettuce when?",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "bytes": 40475
+       }
+      ],
+      "socketBytes": 4017,
+      "socketFrames": 12
+     }
+    ],
+    "sessionCheckMs": [
+     14.89796000000024,
+     12.285469999999805,
+     5.385690000000068,
+     4.834699999999884,
+     5.209490000000187,
+     5.0436799999997675,
+     5.704999999999927,
+     4.826980000000276,
+     4.456029999999828,
+     3.653790000000299,
+     4.2384900000001835,
+     4.882680000000164,
+     4.02530999999999,
+     4.214429999999993,
+     4.158109999999851,
+     4.083450000000084,
+     3.705960000000232,
+     3.6107499999998254,
+     4.30484000000024,
+     3.2170399999999972
+    ]
+   }
+  }
+ ]
+}

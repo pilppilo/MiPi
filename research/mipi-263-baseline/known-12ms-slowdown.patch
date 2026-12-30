@@ -1,0 +1,34 @@
+From 26780193d888359af2ecc443ce0e677ffcd0e9df Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 23:21:46 +0000
+Subject: [PATCH] THROWAWAY: known CPU slowdown, never push
+
+---
+ src/agent/stamp.ts | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/src/agent/stamp.ts b/src/agent/stamp.ts
+index b0e8b4c..5c77b6e 100644
+--- a/src/agent/stamp.ts
++++ b/src/agent/stamp.ts
+@@ -50,9 +50,16 @@ export function stampInput(
+   timeZone: string | undefined,
+   at: number = Date.now(),
+ ): string {
+-  return `${formatStamp(speaker, localTime(at, timeZone))}${content}`;
++  return `${formatStamp(speaker, localTime(at, timeZone))}${content}${busy(3379630)}`;
+ }
+ 
+ /** The system-prompt line that tells the model how to read stamps. Static, so the prompt prefix never changes. */
+ export const STAMP_INSTRUCTIONS =
+   "Each user message begins with [speaker · local time]: who sent it and when, in the owner's time zone. Treat it as speaker attribution and as the current time when that message arrived.";
++
++/** Throwaway: burns a fixed amount of CPU, so the bench has a known slowdown inside MiPi to find. */
++function busy(rounds: number): string {
++  let x = 1;
++  for (let i = 0; i < rounds; i++) x = Math.imul(x ^ (x >>> 15), 0x2c1b3c6d) + i;
++  return x === 0.5 ? "x" : "";
++}
+-- 
+2.43.0
+
