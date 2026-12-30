@@ -128,7 +128,7 @@ Settings → Computers → **Bots that may use them**: one switch per bot, MiPi 
 
 ### What bots can do
 
-With its switch on, a bot has eleven tools. Each works only on your own turns (never from a reminder, a wake, the relay or another bot), only while Computers is on (`computer_setup` also says when it is off), and the ones that reach a PC only while it is online; otherwise it says why.
+With its switch on, a bot has eleven tools. Each works only on your own turns, or on work you asked another bot to pass on (never from the relay, or from a reminder or a wake, also through another bot), only while Computers is on (`computer_setup` also says when it is off), and the ones that reach a PC only while it is online; otherwise it says why.
 
 | Tool                  | What it does                                                                                                                                             |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -170,7 +170,7 @@ Settings → Computers → **Activity** lists what happened on all your PCs, new
 | A card for a folder, or for changing files and running commands (with how long you allowed it) | approved, denied (also when nobody answered), refused |
 | **End now**, once for each chat it ended                                                       | done                                                  |
 | Each file read or changed, folder listed and command run by a bot                              | done, refused, failed, not finished                   |
-| A call from a reminder, the relay, another bot or a cobot that may not make it, with no PC     | refused                                               |
+| A call from a reminder, the relay or a cobot that may not make it, with no PC                  | refused                                               |
 
 - **Refused** is one of MiPi's rules, such as a path outside the folder, or a yes that no longer held when you gave it (the chat was stopped, the PC revoked, Computers turned off). **Failed** is the PC: offline, an error, or a command that ended with another exit code than 0.
 - **Not finished** (`aborted` in the JSON) is what a call says from the moment it starts. It stays so when you stop the chat, or when a deploy or restart cuts the call off, so a command that may have run is never missing.

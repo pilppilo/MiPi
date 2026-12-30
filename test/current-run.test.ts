@@ -1,6 +1,6 @@
 /**
  * MIPI-224: on the owner's own turns, reminders, memory, bots and work for them are judged by what the current run read,
- * not by everything the chat ever read. Every other turn is still judged by the whole chat.
+ * not by everything the chat ever read. Every other turn is refused (MIPI-246).
  */
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -24,7 +24,8 @@ import { createBot, ensureBots, liveBots } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { Bots } from "../src/agent/conversations.ts";
 import { mergeOrigins } from "../src/agent/egress-lock.ts";
-import { contextTouched, markInputUntrusted } from "../src/agent/untrusted.ts";
+import { contextTouched, markInputUntrusted, UntrustedMark } from "../src/agent/untrusted.ts";
+import { Proactive } from "../src/agent/proactive.ts";
 import { MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
 import { ScheduledReminder } from "../src/extensions/builtin/reminders/reminder-task.ts";
 
@@ -201,23 +202,27 @@ describe("the owner's turns are judged by the current run (MIPI-224)", () => {
   it("counts an input that brings outside content, also for a bot with no such tools", async () => {
     const message = calls(["message_bot", { name: "PiDu", text: "Water the roses." }]);
     const agent = await open(
-      [message, say("Not sent."), message, say("Sent."), say("Done.")],
+      [message, say("Done."), say("Sent."), message, say("Done."), say("Sent.")],
       true,
     );
     const { harness, main } = agent;
     try {
       expect(agent.extensions.untrustedTools.size).toBe(0);
-      await addBot(agent, "PiDu");
+      const pidu = (await addBot(agent, "PiDu")) as ConversationId;
+      const marks = async () => {
+        const mark = await harness.snapshot(UntrustedMark, pidu, ctx);
+        return (mark?.taintRequests ?? []).length + (mark?.taintEntries ?? []).length;
+      };
       await harness.commit((tx) => markInputUntrusted(tx, main.id, "web:marked"), ctx);
-      const submission = await main.submit(
-        { type: "input", requestId: "web:marked", content: "go" },
-        ctx,
-      );
-      expect((await denyCard(agent, harness))?.reasonCode).toBe("outside-content");
-      await submission.wait(ctx);
+      await send(main, "web:marked");
+      await harness.waitForIdle(ctx);
+      // The work goes on with no card, and the mark goes with it (MIPI-246).
+      expect(await marks()).toBe(1);
       // The next message brought nothing.
       await send(main, "web:next");
-      expect((await results(main)).at(-1)).not.toContain("Denied");
+      await harness.waitForIdle(ctx);
+      expect((await results(main)).filter((text) => text.includes("Sent work"))).toHaveLength(2);
+      expect(await marks()).toBe(1);
       expect((await cards(harness)).refs).toEqual([]);
     } finally {
       await harness.close(ctx);
@@ -419,34 +424,31 @@ describe("a run with no recorded start (MIPI-224)", () => {
   );
 });
 
-describe("every other turn is judged by the whole chat (MIPI-224)", () => {
+describe("every other turn is refused, with no card (MIPI-246)", () => {
   it.each(["relay:1", "bot:reply:1", "strange:1", undefined])(
-    "asks on a turn from %s after a page read earlier",
+    "refuses to hand on work, or set a reminder, on a turn from %s",
     async (requestId) => {
       const agent = await open([
-        calls(["web_fetch", PAGE]),
-        say("Read."),
-        calls(["message_bot", { name: "PiDu", text: "Water the roses." }]),
+        calls(["message_bot", { name: "PiDu", text: "Water the roses." }], SCHEDULE),
         say("Not sent."),
       ]);
       const { harness, main } = agent;
       try {
         await addBot(agent, "PiDu");
-        await send(main, "web:read");
-        const submission = await main.submit(
-          { type: "input", content: "go", ...(requestId === undefined ? {} : { requestId }) },
-          ctx,
-        );
-        await denyCard(agent, harness);
-        await submission.wait(ctx);
-        expect((await results(main)).at(-1)).toContain("Denied");
+        await send(main, requestId);
+        const said = await results(main);
+        expect(said).toHaveLength(2);
+        expect(said.every((text) => /includes a relay message|reminder/i.test(text))).toBe(true);
+        expect((await harness.snapshot(Proactive, ctx))?.pending ?? []).toEqual([]);
+        expect(await reminders(harness)).toBe(0);
+        expect((await cards(harness)).refs).toEqual([]);
       } finally {
         await harness.close(ctx);
       }
     },
   );
 
-  it("refuses memory, and anything while the chat holds private data, on a turn of unknown origin", async () => {
+  it("refuses memory and reminders on a turn of unknown origin", async () => {
     const agent = await open([
       calls(["remember", { text: "The owner likes tea." }], ["forget", { id: "m1" }], SCHEDULE),
       say("Refused."),
@@ -458,7 +460,7 @@ describe("every other turn is judged by the whole chat (MIPI-224)", () => {
       const said = await results(main);
       expect(said[0]).toContain("Memory cannot be written");
       expect(said[1]).toContain("Memory cannot be changed");
-      expect(said[2]).toContain("holds private data from plane.example");
+      expect(said[2]).toContain("includes a relay message");
     } finally {
       await harness.close(ctx);
     }

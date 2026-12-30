@@ -72,7 +72,7 @@ async function open() {
           if (text === '"archive cobot"') return tool("archive_cobot", { name: "Seeds" });
           prompts.push(JSON.stringify(messages));
           if (text === '"ask first"')
-            return tool("create_cobot", { name: "New", purpose: "Help.", profile: "empty" });
+            return tool("schedule", { instruction: "Water.", when: "every day 9:00" });
           if (!text.includes("hang")) return fauxAssistantMessage([fauxText("Answer.")]);
           return new Promise<never>((_resolve, reject) => {
             const abort = () => reject(new DOMException("Request interrupted", "AbortError"));

@@ -33,7 +33,7 @@ export type PlugOAuthStatus = {
 /**
  * What a call to one tool does, as in Claude's MCP settings: run without asking, ask the owner each time, or never
  * run. An allowed call runs on the owner's own turns and reminders, whatever private data the chat holds (MIPI-233); on a
- * turn the relay or another bot started, the private-data lock can still hold or refuse it.
+ * turn the relay started, the private-data lock can still hold or refuse it.
  */
 export type ToolPermission = "allow" | "ask" | "block";
 /** A plug's default, for every tool it has no setting for (one the service adds later too). */

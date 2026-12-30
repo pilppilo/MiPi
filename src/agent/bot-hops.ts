@@ -28,6 +28,29 @@ export const BotHops = defineDoc<Record<string, number>>({
   checkpointWhen: () => true,
 });
 
+/**
+ * Who started a piece of bot work (MIPI-246): the owner, live, or something the owner set up (a reminder, a wake). Work
+ * from anyone else has none.
+ */
+export type StartedBy = "owner" | "owner-automated";
+
+/**
+ * Who started each bot input still waiting or running, by submission id, as `BotHops`. Only core writes it, from the
+ * sending run's own inputs (`startedBy`, `origin.ts`), never from a message, a tool's arguments or the model. An input
+ * without one (the relay's, an older build's) counts as external. An older build ignores the document.
+ */
+export const BotWorkStarters = defineDoc<Record<string, StartedBy>>({
+  kind: "app.bot-work-starters",
+  scope: "session",
+  version: 1,
+  initial: () => ({}),
+  checkpointWhen: () => true,
+});
+
+/** A stored starter as read back: anything else is none, so the work counts as external. */
+export const starterOf = (stored: unknown): StartedBy | undefined =>
+  stored === "owner" || stored === "owner-automated" ? stored : undefined;
+
 export async function maxBotHop(
   tx: Tx,
   inputs: readonly { readonly submissionId: number }[],

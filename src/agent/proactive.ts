@@ -20,7 +20,8 @@ import { AgentSettings } from "./settings.ts";
  *   delivery, in the same commit (`delivery.ts`).
  * - **Changes.** What a reminder's run changed (`run-changes.ts`, MIPI-236) is told in a line of MiPi's own, after
  *   whatever the bot said, also when it said nothing or was stopped. The same settlement writes it for the web chat, as
- *   an entry with no model content.
+ *   an entry with no model content. What another bot changed for a reminder (MIPI-246) goes with that bot's answer and is
+ *   told by the chat that asked, by the same rules; when no answer goes back, the owner is told here at once.
  *
  * The document keeps its kind and every stored field name from 0.1.0-beta.1, so rolling back reads it unchanged. Code
  * treats `reminderId` as an opaque source id and `destination` as an opaque delivery destination.
@@ -51,7 +52,6 @@ import { capDay } from "../lib/cap-day.ts";
 import { noticeId } from "../lib/notice-id.ts";
 import { type DailyCapsChange, RUN_CHANGES_KIND } from "../protocol.ts";
 import {
-  type ChangeEntryData,
   changeLine,
   changesAlone,
   type ChangeTally,
@@ -69,7 +69,15 @@ import {
   withService,
 } from "../lib/failed-call.ts";
 import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
-import { changesOf, RunChanges } from "./run-changes.ts";
+import {
+  botSubject,
+  type CarriedChange,
+  type ChangeEntry,
+  changesOf,
+  RunChanges,
+  tellCarried,
+} from "./run-changes.ts";
+import { ConversationMeta } from "./conversations.ts";
 import { ToolResultEntry } from "./pi/shared.ts";
 import { isPause, isPauseResult } from "./pauses.ts";
 import { holdOf, measureSpend, noticeSpend, Spend } from "./spend.ts";
@@ -84,7 +92,15 @@ import type { Providers } from "./providers.ts";
 import { contextTouched } from "./untrusted.ts";
 import { originsToCarry } from "./egress-lock.ts";
 import { type AddressSources, NO_ADDRESS_SOURCES, seenToCarry } from "./seen-addresses.ts";
-import { BOT_REPLY_KIND, BotHops, isBotWork, maxBotHop } from "./bot-hops.ts";
+import {
+  BOT_REPLY_KIND,
+  BotHops,
+  BotWorkStarters,
+  isBotWork,
+  maxBotHop,
+  type StartedBy,
+} from "./bot-hops.ts";
+import { startedBy } from "./origin.ts";
 import { isSuperseded } from "./worker-epochs.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -984,23 +1000,36 @@ export async function reconcileAnswers(
     readonly told: Set<string>;
   };
   /** The transcript's own copies of the lines. Appended last: a commit can't read a table after it wrote one. */
-  const entries: Array<{ conversationId: ConversationId; data: ChangeEntryData }> = [];
+  const entries: ChangeEntry[] = [];
+  /** Whether the owner reads the answer to it: everything but work for another bot, whose answer goes to that bot. */
+  const forOwner = (input: ProactiveState["pending"][number]) =>
+    input.destination.kind !== BOT_REPLY_KIND;
+  const nameOf = async (conversationId: number) =>
+    botSubject((await tx.doc(ConversationMeta, conversationId as ConversationId)).name);
   const changedBy = async (
     items: readonly Settled[],
     answer?: number,
   ): Promise<Changed | undefined> => {
     const reminders = items.flatMap((item) =>
-      item.source === "proactive" && !isBot(item.input) ? [item.input] : [],
+      item.source === "proactive" && forOwner(item.input) ? [item.input] : [],
     );
-    const { tallies: changes, inputs: took } = changesOf(
-      noted.changes,
-      new Set(reminders.map(({ submissionId }) => submissionId)),
-    );
+    const {
+      tallies: changes,
+      inputs: took,
+      by,
+    } = changesOf(noted.changes, new Set(reminders.map(({ submissionId }) => submissionId)));
     const inputs = reminders.filter(({ submissionId }) => took.has(submissionId));
     const first = inputs[0];
     if (first === undefined) return undefined;
-    const subject = inputs.map(subjectOf).join(", ");
     const conversationId = first.conversationId as ConversationId;
+    // A reminder by its words; an answer that brought changes, or led to some, by the bot that made them.
+    const reminded = inputs.filter((input) => !isBot(input)).map(subjectOf);
+    const bots = new Set<string>();
+    for (const name of by) {
+      if (name !== undefined) bots.add(name);
+      else if (reminded.length === 0) bots.add(await nameOf(conversationId));
+    }
+    const subject = [...reminded, ...(bots.size === 0 ? [] : [[...bots].join(" and ")])].join(", ");
     if ((await tx.conversation(conversationId)) !== undefined) {
       entries.push({
         conversationId,
@@ -1035,7 +1064,7 @@ export async function reconcileAnswers(
     if (changed === undefined) return;
     for (const item of items) {
       if (item.source !== "proactive" || !changed.inputs.has(item.input.submissionId)) continue;
-      if (isBot(item.input)) continue;
+      if (!forOwner(item.input)) continue;
       const destination = pushable(item.input.destination);
       if (destination === undefined) continue;
       const identity = delivery.identity(destination);
@@ -1055,7 +1084,7 @@ export async function reconcileAnswers(
       `${key}:${delivery.identity(input.destination)}`,
       {
         // A labelled wake (an extension's, such as a sign-in's return) is no reminder (MIPI-142).
-        kind: typeof input.label === "string" ? "activity" : "reminder",
+        kind: isBot(input) || typeof input.label === "string" ? "activity" : "reminder",
         conversationId: input.conversationId,
       },
       now,
@@ -1070,8 +1099,8 @@ export async function reconcileAnswers(
     stop: StopReason | undefined,
     changed: Changed | undefined,
   ) => {
-    if (isBot(input) || pushable(input.destination) !== undefined) return;
-    const failed = stop !== "paused" && errorsOf(input.submissionId).length > 0;
+    if (!forOwner(input) || pushable(input.destination) !== undefined) return;
+    const failed = !isBot(input) && stop !== "paused" && errorsOf(input.submissionId).length > 0;
     // One alert for a run, however many reminders it answered.
     if (changed !== undefined || failed)
       await alertWeb(input, `stopped:${changed?.key ?? input.submissionId}`);
@@ -1111,6 +1140,68 @@ export async function reconcileAnswers(
             ...(alsoAnswers.length === 0 ? {} : { alsoAnswers }),
           },
         };
+  /** Who started these inputs, for a message back to the bot that sent them (MIPI-246). */
+  const starterFor = async (
+    submissionIds: readonly number[],
+  ): Promise<{ readonly startedBy?: StartedBy }> => {
+    const starter = startedBy(await origins.inputsOf(tx, submissionIds));
+    return starter === undefined ? {} : { startedBy: starter };
+  };
+  /**
+   * What was changed in work handed over by other bots (MIPI-246), by the way back to the owner: the asking chat and the
+   * chat the owner asked from. A change goes the way of an input that was in its run, one a reminder started before any
+   * other, since that is who it is for. Not one an input of the owner's own chat was in the run for, which tells it.
+   */
+  type HandedChanges = {
+    readonly input: ProactiveState["pending"][number];
+    readonly changes: CarriedChange[];
+  };
+  const routeOf = ({ destination, ownerReply }: ProactiveState["pending"][number]): string =>
+    `${delivery.identity(destination)}${ownerReply === undefined ? "" : `:${delivery.identity(ownerReply)}`}`;
+  const handedChanges = async (items: readonly Settled[]): Promise<Map<string, HandedChanges>> => {
+    const routes = new Map<string, HandedChanges>();
+    const inputs = items.flatMap((item) => (item.source === "proactive" ? [item.input] : []));
+    const ours = new Set(inputs.filter(forOwner).map(({ submissionId }) => submissionId));
+    const handed = inputs.filter((input) => !forOwner(input));
+    const ids = new Set(handed.map(({ submissionId }) => submissionId));
+    const theirs = noted.changes.filter(
+      (change) =>
+        change.inputs.some((id) => ids.has(id)) && !change.inputs.some((id) => ours.has(id)),
+    );
+    if (theirs.length === 0) return routes;
+    const starters = await tx.doc(BotWorkStarters);
+    for (const { call, service, tool, action, outcome, by, inputs: ran } of theirs) {
+      const took = handed.filter(({ submissionId }) => ran.includes(submissionId));
+      const input =
+        took.find(({ submissionId }) => starters[submissionId] === "owner-automated") ?? took[0]!;
+      const route = routeOf(input);
+      const change: CarriedChange = {
+        call,
+        service,
+        tool,
+        outcome,
+        by: by ?? (await nameOf(input.conversationId)),
+        ...(action === undefined ? {} : { action }),
+      };
+      const known = routes.get(route);
+      if (known === undefined) routes.set(route, { input, changes: [change] });
+      else known.changes.push(change);
+    }
+    return routes;
+  };
+  /** Tells what was changed for another bot whose answer won't bring it to the owner. */
+  const tellHanded = async (handed: ReadonlyMap<string, HandedChanges>) => {
+    for (const { input, changes } of handed.values()) {
+      const entry = await tellCarried(
+        tx,
+        delivery,
+        { chat: Number(input.destination.conversationId), ownerReply: input.ownerReply, changes },
+        watched,
+        now,
+      );
+      if (entry !== undefined) entries.push(entry);
+    }
+  };
   /** The other live assignments of the same worker and parent that one answer covers: a run can answer several together. */
   const alsoAnswered = async (
     input: ProactiveState["pending"][number],
@@ -1179,6 +1270,16 @@ export async function reconcileAnswers(
               group.map((item) => item.input),
             ),
             ...(prefer === undefined ? {} : { ownerReply: prefer }),
+            // The weakest of the work it is about: everything from this parent in the run.
+            ...(await starterFor(
+              group.flatMap((item) =>
+                item.input.destination.kind === BOT_REPLY_KIND &&
+                item.input.conversationId === input.conversationId &&
+                item.input.destination.conversationId === input.destination.conversationId
+                  ? [item.input.submissionId]
+                  : [],
+              ),
+            )),
             ...botAssignmentOf(input, await alsoAnswered(input, group)),
           });
           return;
@@ -1221,6 +1322,8 @@ export async function reconcileAnswers(
     // A run that `RoundBudget` ended has its last tool calls as its answer: there is nothing to put a line under.
     const cut = group.some(({ input }) => stopOf.has(input.submissionId));
     const changed = await changedBy(group, cut ? undefined : answer);
+    // Taken along by the first answer that goes back the same way; told here when none does.
+    const handed = await handedChanges(group);
     for (const item of group) {
       if (item.source !== "direct") continue;
       const destination = pushable(item.input.destination);
@@ -1259,7 +1362,7 @@ export async function reconcileAnswers(
       const { input } = item;
       // Only for a reminder that was in the run when it changed something: one that joined later changed nothing. The
       // owner's own message, above, has the line whenever it shares the answer.
-      const own = !isBot(input) && changed?.inputs.has(input.submissionId) ? changed : undefined;
+      const own = forOwner(input) && changed?.inputs.has(input.submissionId) ? changed : undefined;
       if (await superseded(input)) {
         recordOutcome(input, "stopped", "superseded");
         continue;
@@ -1282,7 +1385,7 @@ export async function reconcileAnswers(
       if (destination === undefined) {
         // Its answer is in a web transcript: with nobody looking, an alert says there is something to read.
         // Whatever it answered, a failed tool or a change is something to read (MIPI-236).
-        if (!isBot(input) && (!quiet || errors.length > 0 || own !== undefined)) {
+        if (own !== undefined || (!isBot(input) && (!quiet || errors.length > 0))) {
           await alertWeb(input, `answer:${answer}`);
         }
         continue;
@@ -1295,6 +1398,8 @@ export async function reconcileAnswers(
           input.ownerReply === undefined ? "" : `:${delivery.identity(input.ownerReply)}`;
         if (answered.has(identity + route)) continue;
         answered.add(identity + route);
+        const takes = handed.get(identity + route);
+        handed.delete(identity + route);
         const tools = [...new Set(errors.map(({ tool }) => tool))].join(", ");
         const notice =
           errors.length > 0
@@ -1309,12 +1414,15 @@ export async function reconcileAnswers(
               : `${notice}\n\n${text}`,
           botHop: await maxBotHop(tx, run?.inputs ?? group.map(({ input }) => input)),
           ...(input.ownerReply === undefined ? {} : { ownerReply: input.ownerReply }),
+          // Every input of the run counts, the relay's beside it too. One that wasn't recorded is nobody's.
+          ...(await starterFor(run?.inputs.map(({ submissionId }) => submissionId) ?? [])),
           // What the answering bot's chat holds goes with its answer (MIPI-119): read now, as it answered.
           ...((await contextTouched(tx, input.conversationId as ConversationId, untrustedTools))
             ? { tainted: true as const }
             : {}),
           ...(await originsToCarry(tx, input.conversationId as ConversationId)),
           ...(await seenToCarry(tx, input.conversationId as ConversationId, addressSources, text)),
+          ...(takes === undefined ? {} : { changes: takes.changes }),
           ...botAssignmentOf(input, await alsoAnswered(input, group)),
         });
         continue;
@@ -1345,9 +1453,13 @@ export async function reconcileAnswers(
         // Thinking only, or nothing: a reminder is never dropped without a word.
         await send(destination, {
           id: `empty:${input.submissionId}`,
-          text: isBot(input)
-            ? "The bot follow-up produced no answer."
-            : withLine(own, destination, `${shownName(input)} ran but produced no answer.`),
+          text: withLine(
+            own,
+            destination,
+            isBot(input)
+              ? "The bot follow-up produced no answer."
+              : `${shownName(input)} ran but produced no answer.`,
+          ),
         });
         continue;
       }
@@ -1361,6 +1473,7 @@ export async function reconcileAnswers(
       });
     }
     await tellRest(changed, group);
+    await tellHanded(handed);
   }
 
   // Unanswered: a stopped reminder's notice, or one failure notice per destination and conversation.
@@ -1386,14 +1499,25 @@ export async function reconcileAnswers(
   for (const chat of cutShort.values()) {
     const changed = await changedBy(chat.items);
     if (changed !== undefined) chat.changed = changed;
+    await tellHanded(await handedChanges(chat.items));
   }
   const toldUnanswered = new Set<string>();
   for (const item of unanswered) {
+    const its = cutShort.get(item.input.conversationId)?.changed;
+    // Only an input of the run that changed something: another may have waited behind it. Never work for another bot
+    // that shared the run: that bot's notice is no place for the owner's line.
+    const changed =
+      (item.source === "direct" || forOwner(item.input)) &&
+      its?.inputs.has(item.input.submissionId) === true
+        ? its
+        : undefined;
     if (
       item.source === "proactive" &&
       isBot(item.input) &&
       (item.record.reason === "aborted" || item.record.reason === "withdrawn")
     ) {
+      // Quiet, but for what it changed or brought (`tellRest`, below).
+      await alertStopped(item.input, undefined, changed);
       recordOutcome(item.input, "stopped", item.record.reason);
       continue;
     }
@@ -1402,9 +1526,6 @@ export async function reconcileAnswers(
       continue;
     }
     const stop = item.source === "proactive" ? stopOf.get(item.input.submissionId) : undefined;
-    const its = cutShort.get(item.input.conversationId)?.changed;
-    // Only an input of the run that changed something: another may have waited behind it.
-    const changed = its?.inputs.has(item.input.submissionId) === true ? its : undefined;
     if (item.source === "proactive") {
       await alertStopped(item.input, stop, changed);
       recordOutcome(
@@ -1447,7 +1568,9 @@ export async function reconcileAnswers(
       } else if (destination !== undefined) {
         await send(destination, {
           ...message,
+          text: withLine(changed, destination, message.text),
           ...(prefer === undefined ? {} : { ownerReply: prefer }),
+          ...(await starterFor([input.submissionId])),
           ...botAssignmentOf(input),
         });
       }
@@ -1525,7 +1648,11 @@ export async function reconcileAnswers(
   );
   if (botIds.length > 0) {
     const hops = await tx.doc(BotHops);
-    for (const id of botIds) delete hops[id];
+    const starters = await tx.doc(BotWorkStarters);
+    for (const id of botIds) {
+      delete hops[id];
+      delete starters[id];
+    }
   }
   for (const { source, ids } of settledDirect) await source.clearSettled(tx, ids);
   proactive.pending = keptPending;

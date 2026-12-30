@@ -52,6 +52,7 @@ import {
   writeBrowserSettings,
   type BrowserSettingsPatch,
 } from "../src/agent/browser-settings.ts";
+import { BotWorkStarters } from "../src/agent/bot-hops.ts";
 import { createBot } from "../src/agent/bots.ts";
 import { ChatImages } from "../src/agent/chat-images.ts";
 import { composeMipi } from "../src/agent/composition.ts";
@@ -919,10 +920,24 @@ async function openAgent(
         return fauxAssistantMessage([fauxText("Done.")]);
       },
     ]);
-    const submission = await chat.submit(
-      { type: "input", content: from.text, requestId: `${from.door}:${++sequence}` },
+    // `bot-web` and `bot-sched`: work one of the owner's bots passed on, by who started it (MIPI-246).
+    const [door, starter] = from.door.split("-");
+    const input = {
+      type: "input" as const,
+      content: from.text,
+      requestId: `${door}:${++sequence}`,
+    };
+    const submission = (await harness.submission(
+      await harness.commit(async (tx) => {
+        const submitted = await chat.admit(tx, input);
+        if (starter !== undefined) {
+          (await tx.doc(BotWorkStarters))[submitted] =
+            starter === "web" ? "owner" : "owner-automated";
+        }
+        return submitted;
+      }, ctx),
       ctx,
-    );
+    ))!;
     return async () => {
       expect((await submission.wait(ctx)).status).toBe("done");
       return results;
@@ -1332,7 +1347,7 @@ describe("the browser tools on the harness", () => {
       );
       expect(results.map(({ isError }) => isError)).toEqual([true, true, true]);
       for (const { text } of results)
-        expect(text).toContain("only the owner's own message can use the browser");
+        expect(text).toContain("only work the owner asked for in a message can use the browser");
       // Not a word on whether the chat holds private data, or has seen the address (MIPI-202).
       expect(results[0]!.text).not.toMatch(/private|seen/);
       expect(approvalsIn(await graph())).toEqual([]);
@@ -1362,9 +1377,22 @@ describe("the browser tools on the harness", () => {
     },
   );
 
+  it("works on what the owner asked another bot to pass on, as when asked directly (MIPI-246)", () => {
+    const sandbox = runningSandbox();
+    return withAgent("turn-passed-on", sandbox, async ({ from, main, turn }) => {
+      from.door = "web";
+      const [direct] = await turn(main, call("browser_snapshot"));
+      from.door = "bot-web";
+      const [passedOn] = await turn(main, call("browser_snapshot"));
+      expect(direct!.isError).toBe(false);
+      expect(passedOn!.isError).toBe(false);
+    });
+  });
+
   it.each([
     ["relay", "a relayed message"],
-    ["bot", "another bot's message"],
+    ["bot", "another bot's message, nobody knows who started it"],
+    ["bot-sched", "another bot's message, started by a reminder"],
     ["sched", "a reminder"],
   ])("refuses every browser tool on a %s turn (%s)", (door) => {
     const sandbox = new FakeSandbox();
@@ -1379,7 +1407,9 @@ describe("the browser tools on the harness", () => {
         call("browser_screenshot"),
       );
       expect(results.map(({ isError }) => isError)).toEqual([true, true, true, true, true]);
-      expect(results[0]!.text).toContain("only the owner's own message can use the browser");
+      expect(results[0]!.text).toContain(
+        "only work the owner asked for in a message can use the browser",
+      );
       expect(sandbox.calls).toEqual([]);
     });
   });
@@ -1392,7 +1422,9 @@ describe("the browser tools on the harness", () => {
       }, ctx);
       from.door = "relay";
       const [result] = await turn(main, call("browser_open", { url: "https://mipi.example.com/" }));
-      expect(result!.text).toContain("only the owner's own message can use the browser");
+      expect(result!.text).toContain(
+        "only work the owner asked for in a message can use the browser",
+      );
       expect(result!.text).not.toContain("own address");
     });
   });
@@ -1624,7 +1656,9 @@ describe("the browser off, its screen and its meter on the harness (PR 3b)", () 
         expect(result!.text).toContain("IP addresses are refused");
         from.door = "relay";
         [result] = await turn(main, call("browser_open", { url: "https://example.com/" }));
-        expect(result!.text).toContain("only the owner's own message can use the browser");
+        expect(result!.text).toContain(
+          "only work the owner asked for in a message can use the browser",
+        );
         expect(approvalsIn(await graph())).toEqual([]);
         expect(sandbox.calls).toEqual([]);
       },
@@ -1813,7 +1847,9 @@ describe("asking the owner into the browser, and taking it over (PR 3c)", () => 
     await withAgent("ask-owner-relay", relayed, async ({ from, graph, main, turn }) => {
       from.door = "relay";
       const [result] = await turn(main, call("browser_ask_owner", { reason: "sign in" }));
-      expect(result!.text).toContain("only the owner's own message can use the browser");
+      expect(result!.text).toContain(
+        "only work the owner asked for in a message can use the browser",
+      );
       expect(relayed.calls).toEqual([]);
       expect(approvalsIn(await graph())).toEqual([]);
     });
