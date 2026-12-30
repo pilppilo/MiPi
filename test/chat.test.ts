@@ -533,6 +533,21 @@ describe("chat application", () => {
     }
     expect(alarm).toBeGreaterThan(Date.now() + MEMORY_IDLE_MS - 60_000);
     expect(alarm).toBeLessThanOrEqual(Date.now() + MEMORY_IDLE_MS);
+
+    // A new name wakes nothing, so an idle agent stays idle.
+    socket.send(
+      JSON.stringify({
+        type: "settings.update",
+        requestId: "idle-rename",
+        ownerProfile: { ownerName: "Sam", timeZone: "UTC" },
+      }),
+    );
+    await messages.nextMatching<{ type: string; requestId?: string }>(
+      (message) => message.type === "command.result" && message.requestId === "idle-rename",
+    );
+    expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(
+      alarm,
+    );
     socket.close(1000, "test complete");
   });
 

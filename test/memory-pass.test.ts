@@ -739,6 +739,34 @@ describe("the memory pass", () => {
     }
   });
 
+  it("keeps a daily-cap wait when the zone that already applied is saved (MDIST-6)", async () => {
+    const agent = await openAgent([say("Noted.")]);
+    try {
+      const { id } = await chat(agent, "I like tea.", "web:1");
+      idle(agent);
+      await agent.harness.commit(async (tx) => {
+        (await tx.doc(MemoryPassDoc)).cap = {
+          day: capDay(agent.clock.now),
+          count: PASS_DAILY_CAP,
+        };
+      }, ctx);
+      expect(await agent.pass.pass(id)).toBe(false);
+      const wakeIn = async (zone: string) => {
+        await agent.harness.commit(async (tx) => {
+          (await tx.doc(AgentSettings)).timeZone = zone;
+        }, ctx);
+        await agent.pass.start();
+        return agent.pass.wake().at;
+      };
+      const midnight = afterNextMidnight(agent.clock.now);
+      expect(await wakeIn("UTC")).toBe(midnight);
+      // Another zone has another midnight, so the pass looks again.
+      expect(await wakeIn("Asia/Tokyo")).toBeLessThan(midnight);
+    } finally {
+      await agent.close();
+    }
+  });
+
   it("tags the wait when a provider limit ends a pass while the spend cap holds too (MIPI-180)", async () => {
     let harness: Harness | undefined;
     const limited: FauxResponseStep = async () => {

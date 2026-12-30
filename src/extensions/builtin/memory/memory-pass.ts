@@ -51,6 +51,7 @@ import {
 import { sideCall, usageKey } from "../../../agent/side-calls.ts";
 import { listVisible, OWNER_SCOPE, visiblePage } from "../../../agent/visibility.ts";
 import { afterNextMidnight, capDay } from "../../../lib/cap-day.ts";
+import { ownerTimeZone } from "../../../lib/when.ts";
 import { entryTouches } from "../../../agent/untrusted.ts";
 import type { Origins } from "../../../agent/origin.ts";
 import type { CommitChanges } from "../../../agent/wake-sources.ts";
@@ -89,6 +90,7 @@ export type PassMark = {
    * midnight. An older build ignores this and waits.
    */
   heldFor?: "spend-cap" | "daily-cap";
+  /** The zone whose midnight `notBefore` waits for; absent on a mark an older build wrote. */
   heldZone?: string;
 };
 
@@ -237,12 +239,12 @@ function dueAt(
   mark: PassMark | undefined,
   /** Whether the spend cap holds now: a wait for it ends with it, whatever time was stored. */
   spendHeld: boolean,
-  zone?: string,
+  zone: string,
 ): number | undefined {
   if (activity.entry <= (mark?.entry ?? 0)) return undefined;
   const over =
     (mark?.heldFor === "spend-cap" && !spendHeld) ||
-    (mark?.heldFor !== undefined && mark.heldZone !== zone);
+    (mark?.heldFor !== undefined && ownerTimeZone(mark.heldZone) !== zone);
   return Math.max(activity.at + MEMORY_IDLE_MS, over ? 0 : (mark?.notBefore ?? 0));
 }
 
@@ -302,7 +304,7 @@ export async function planPass(
   const mark = markOf(state, conversationId);
   const activity = await newestActivity(tx, conversationId);
   if (activity === undefined) return { kind: "skip", reason: "empty" };
-  const zone = (await tx.doc(AgentSettings)).timeZone;
+  const zone = ownerTimeZone((await tx.doc(AgentSettings)).timeZone);
   const due = dueAt(activity, mark, (await heldAsMeasured(tx, now)) === "spend-cap", zone);
   if (due === undefined) return { kind: "skip", reason: "nothing new" };
   if (due > now) return { kind: "later", at: due, reason: "not idle yet" };
@@ -518,7 +520,7 @@ export class MemoryPassRuntime {
     const hold = await backgroundHoldNow(harness, this.#now());
     if (hold.paused) return undefined;
     const notBefore = hold.until;
-    const zone = (await harness.snapshot(AgentSettings, context))?.timeZone;
+    const zone = ownerTimeZone((await harness.snapshot(AgentSettings, context))?.timeZone);
     const state = (await harness.snapshot(MemoryPassDoc, context)) ?? { marks: {} };
     // Closed meanwhile (an export or restore began): no commit into a closing harness.
     if (this.#closed) return undefined;
@@ -652,7 +654,7 @@ export class MemoryPassRuntime {
           const now = this.#now();
           const hold = await heldAsMeasured(tx, now);
           const until = hold === undefined ? now : await heldUntil(tx, hold, now);
-          const zone = (await tx.doc(AgentSettings)).timeZone;
+          const zone = ownerTimeZone((await tx.doc(AgentSettings)).timeZone);
           setMark(state, conversationId, putOff(mark, plan.from, until, hold, zone));
           return;
         }

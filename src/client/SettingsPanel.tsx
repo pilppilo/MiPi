@@ -1,4 +1,4 @@
-import { knownZone } from "../lib/when.ts";
+import { knownZone, zoneName } from "../lib/when.ts";
 import { isReservedName, normalizeUsername, MAX_USERNAME_CHARACTERS } from "../lib/identity.ts";
 import {
   type RefObject,
@@ -992,12 +992,16 @@ function OwnerGroup({
     if (isReservedName(normalizeUsername(name)))
       return setError("MiPi uses that name for another sender. Choose another.");
     if (!knownZone(zone.trim())) return setError("Enter a time zone such as Europe/London.");
+    const profile = { ownerName: normalizeUsername(name), timeZone: zoneName(zone.trim()) };
     setBusy(true);
     try {
-      const result = await onSave({
-        ownerProfile: { ownerName: normalizeUsername(name), timeZone: zone.trim() },
-      });
+      const result = await onSave({ ownerProfile: profile });
       setError(result.ok ? "" : result.message);
+      // Show what was saved: when that equals the old profile, nothing else resets the fields.
+      if (result.ok) {
+        setName(profile.ownerName);
+        setZone(profile.timeZone);
+      }
     } finally {
       setBusy(false);
     }

@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { agentObjectId, ownerName } from "../src/lib/identity.ts";
 import { afterNextMidnight, capDay } from "../src/lib/cap-day.ts";
-import { parseClientCommand, parseUsageReadout } from "../src/protocol.ts";
+import {
+  parseClientCommand,
+  parseServerEventEnvelope,
+  parseUsageReadout,
+} from "../src/protocol.ts";
 import { stampInput } from "../src/agent/stamp.ts";
 import { type AgentDefaults, ownerNames, renameOwner } from "../src/agent/settings.ts";
 import { RELAY_SPEAKER } from "../src/doors/relay/relay.ts";
+import { modelOptionsFixture } from "./helpers/model-options.ts";
 
 describe("installation and owner profile", () => {
   it("preserves existing storage keys, separately from display names", () => {
@@ -32,6 +37,26 @@ describe("installation and owner profile", () => {
     for (const name of [RELAY_SPEAKER, "system", "plug sign-in", "bot:PiDu"])
       expect(() => update(name, "UTC")).toThrow(/another sender/);
     for (const zone of ["", "Invalid/Place", "+05:30"]) expect(() => update("Sam", zone)).toThrow();
+    // Stored in the usual letter case, but never swapped for the engine's older alias (Asia/Calcutta, Europe/Kiev).
+    for (const [typed, stored] of [
+      ["asia/tokyo", "Asia/Tokyo"],
+      ["utc", "UTC"],
+      ["Asia/Kolkata", "Asia/Kolkata"],
+      ["Europe/Kyiv", "Europe/Kyiv"],
+    ] as const)
+      expect(update("Sam", typed)).toMatchObject({ ownerProfile: { timeZone: stored } });
+  });
+  it("reads an agent's profile whose zone this browser doesn't know yet", () => {
+    const event = (ownerProfile: unknown) =>
+      parseServerEventEnvelope(
+        JSON.stringify({
+          type: "options.updated",
+          options: { ...modelOptionsFixture, ownerProfile },
+        }),
+      );
+    const ownerProfile = { ownerName: "Sam", timeZone: "Mars/Olympus" };
+    expect(event(ownerProfile)).toMatchObject({ options: { ownerProfile } });
+    expect(() => event({ ownerName: "Sam", timeZone: " " })).toThrow("owner profile");
   });
   it("remembers every earlier name once, starting with the legacy binding's", () => {
     const settings: AgentDefaults = {};

@@ -1,5 +1,5 @@
 import { isReservedName, MAX_USERNAME_CHARACTERS, normalizeUsername } from "./lib/identity.ts";
-import { knownZone } from "./lib/when.ts";
+import { knownZone, zoneName } from "./lib/when.ts";
 import { type Attachment, MAX_FILES, MAX_UPLOAD, decodedLength } from "./lib/chat-images.ts";
 import {
   HTTP_METHODS,
@@ -658,6 +658,21 @@ export interface OwnerProfile {
   readonly timeZone: string;
 }
 
+/** The profile an agent reports. Its zone may be newer than this browser's list, so any name is taken as it is. */
+function readOwnerProfile(value: unknown): OwnerProfile {
+  if (
+    !isRecord(value) ||
+    typeof value.ownerName !== "string" ||
+    value.ownerName.trim() === "" ||
+    typeof value.timeZone !== "string" ||
+    value.timeZone.trim() === ""
+  ) {
+    throw new Error("Options owner profile is invalid");
+  }
+  return { ownerName: value.ownerName, timeZone: value.timeZone };
+}
+
+/** The profile the owner saves. */
 function parseOwnerProfile(value: unknown): OwnerProfile {
   if (
     !isRecord(value) ||
@@ -672,7 +687,7 @@ function parseOwnerProfile(value: unknown): OwnerProfile {
   if (typeof value.timeZone !== "string" || !knownZone(value.timeZone)) {
     throw new InvalidClientCommand("Enter an IANA time zone such as Europe/London.");
   }
-  return { ownerName, timeZone: value.timeZone };
+  return { ownerName, timeZone: zoneName(value.timeZone) };
 }
 
 export interface ModelOptions extends Omit<LegacyOptions, "models" | "defaultModel"> {
@@ -2277,7 +2292,7 @@ function parseModelOptions(value: Record<string, unknown>): ModelOptions {
   return {
     ...(value.ownerProfile === undefined
       ? {}
-      : { ownerProfile: parseOwnerProfile(value.ownerProfile) }),
+      : { ownerProfile: readOwnerProfile(value.ownerProfile) }),
     models: parseModelChoices(value.models),
     profiles: parseChoices(value.profiles, "options.profiles"),
     providers: parseModelProviders(value.providers),

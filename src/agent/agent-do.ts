@@ -3779,6 +3779,7 @@ export class MipiAgent extends DurableObject<Env> {
           }
           // Back to the lane's model: it must still be there (a provider setting may have turned it off).
           if (defaultModel === null) this.#requireModel(this.#composition!.fallbackModel);
+          let zoneChanged = false;
           const committed = await this.#harness.commit(async (tx): Promise<AgentDefaults> => {
             const settings = await tx.doc(AgentSettings);
             if (command.ownerProfile !== undefined) {
@@ -3787,7 +3788,8 @@ export class MipiAgent extends DurableObject<Env> {
                 ownerName(settings.ownerName ?? this.env.MIPI_OWNER),
                 command.ownerProfile.ownerName,
               );
-              if (ownerTimeZone(settings.timeZone) !== command.ownerProfile.timeZone) {
+              zoneChanged = ownerTimeZone(settings.timeZone) !== command.ownerProfile.timeZone;
+              if (zoneChanged) {
                 await refreshCapClock(tx, command.ownerProfile.timeZone);
               }
               settings.timeZone = command.ownerProfile.timeZone;
@@ -3821,7 +3823,8 @@ export class MipiAgent extends DurableObject<Env> {
                   username: command.ownerProfile.ownerName,
                 });
             }
-            await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
+            // The wake already counts what `refreshCapClock` woke, so an idle agent gets no heartbeat.
+            if (zoneChanged) await this.#alarm.schedule(this.#harness.wake());
           }
           const options = await this.#options(committed);
           this.#broadcast({ type: "options.updated", options });

@@ -61,6 +61,15 @@ export function knownZone(zone: string): boolean {
   }
 }
 
+/**
+ * A known zone's name in its usual letter case (`asia/tokyo` is `Asia/Tokyo`). Only the case may change: an engine can
+ * resolve a name to its older alias (`Asia/Kolkata` to `Asia/Calcutta`), and then the owner's own name stays.
+ */
+export function zoneName(zone: string): string {
+  const resolved = clockIn(zone).resolvedOptions().timeZone;
+  return resolved.toLowerCase() === zone.toLowerCase() ? resolved : zone;
+}
+
 export const DEFAULT_TIME_ZONE = "UTC";
 export const ownerTimeZone = (zone?: string): string =>
   zone !== undefined && knownZone(zone) ? zone : DEFAULT_TIME_ZONE;
