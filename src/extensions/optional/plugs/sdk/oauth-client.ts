@@ -268,6 +268,14 @@ export async function register(
     }
     return refused("the service's answer to MiPi's registration isn't something MiPi can use");
   }
+  // A server may answer with a client of its own, for the apps it lists (Namecheap). Its sign-in page would only refuse
+  // MiPi's return address, so MiPi says so here instead of sending the owner there.
+  const returns = answered?.["redirect_uris"];
+  if (Array.isArray(returns) && !returns.includes(redirectUri)) {
+    return refused(
+      "the service only signs in to apps on its own list, and MiPi's address isn't on it",
+    );
+  }
   return registeredClient(answered ?? {}, tokenAuthMethods);
 }
 

@@ -305,6 +305,19 @@ describe("signing in on the official client", () => {
     expect(redirected.outcome).toMatchObject({ temporary: true });
   });
 
+  it("refuses a client that a service hands out for its own list of apps, as Namecheap does", async () => {
+    const shared = (redirect_uris: readonly string[]) => () =>
+      Response.json({ client_id: "shared", redirect_uris }, { status: 201 });
+    const listed = await registering([shared(["https://claude.ai/api/mcp/auth_callback"])], "read");
+    expect(listed.outcome).toEqual({
+      kind: "refused",
+      reason: "the service only signs in to apps on its own list, and MiPi's address isn't on it",
+    });
+    expect((await registering([shared([BACK])], "read")).outcome).toMatchObject({
+      kind: "registered",
+    });
+  });
+
   it("builds the link with S256 and the plug's resource, and asks for consent for a lasting sign-in", async () => {
     const link = async (scope?: string) => {
       const { url, verifier } = await authorizeUrl(
