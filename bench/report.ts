@@ -1,6 +1,6 @@
 /** The comparison template: one report as Markdown, for a pull request or a Plane comment. */
 import type { Report, ReportRow, Side } from "./run.ts";
-import type { Unit } from "./verdict.ts";
+import { type Unit, worseButShown } from "./verdict.ts";
 
 const number = (value: number, unit: Unit): string =>
   unit === "ms" ? value.toFixed(1) : Math.round(value).toLocaleString("en-US");
@@ -24,6 +24,7 @@ function verdict({ verdict }: ReportRow): string {
     case "new":
     case "gone":
     case "invalid":
+    case "none":
       return verdict.kind;
     default: {
       const _: never = verdict;
@@ -37,19 +38,24 @@ const kib = (bytes: number): string => `${(bytes / 1024).toFixed(1)} KiB`;
 export function renderReport(report: Report): string {
   const { arms, protocol, environment: env } = report;
   const grown = arms.head.gzipBytes - arms.base.gzipBytes;
+  const worse = worseButShown(report.rows);
+  const outcome =
+    report.outcome === "diagnostic"
+      ? "diagnostic only, no verdict"
+      : report.outcome === "no regression"
+        ? "no warm turn regression"
+        : report.outcome;
   const headline =
-    report.kind === "quick"
-      ? report.outcome === "invalid"
-        ? "invalid"
-        : "diagnostic only, no verdict"
-      : report.outcome;
+    worse.length === 0
+      ? outcome
+      : `${outcome}, but ${worse.length} shown ${worse.length === 1 ? "metric" : "metrics"} got worse`;
   const row = (r: ReportRow) => {
     const { unit, name, decides, tolerance } = r.metric;
     const change =
       r.change === undefined
         ? "not measured"
         : `${signed(r.change.median, unit)} [${signed(r.change.low, unit)}, ${signed(r.change.high, unit)}] ${unit}`;
-    return `| ${name}${decides ? "" : " *"} | ${side(r.base, unit)} | ${side(r.head, unit)} | ${change} | ${number(tolerance, unit)} | ${report.kind === "quick" && report.outcome !== "invalid" ? "none" : verdict(r)} |`;
+    return `| ${name}${decides ? "" : " *"} | ${side(r.base, unit)} | ${side(r.head, unit)} | ${change} | ${number(tolerance, unit)} | ${verdict(r)} |`;
   };
   const confidence = report.rows.find(({ change }) => change !== undefined)?.change?.confidence;
   return [
@@ -60,8 +66,9 @@ export function renderReport(report: Report): string {
     ...(protocol.headFault.kind === "none"
       ? []
       : [`- **Fault put into the head's mock:** ${JSON.stringify(protocol.headFault)}`]),
-    `- **Worker size, gzipped JavaScript:** ${kib(arms.base.gzipBytes)} → ${kib(arms.head.gzipBytes)} (${signed(grown, "bytes")} bytes). Exact; never decides.`,
+    `- **Worker size, gzipped modules:** ${kib(arms.base.gzipBytes)} → ${kib(arms.head.gzipBytes)} (${signed(grown, "bytes")} bytes). Exact; never decides.`,
     `- **Tolerance:** ${report.noise}`,
+    ...worse.map((name) => `- **Got worse, never decides:** ${name}`),
     ...report.notes.map((note) => `- **Note:** ${note}`),
     ...report.problems.slice(0, 6).map((problem) => `- **Invalid:** ${problem}`),
     ...(report.problems.length > 6

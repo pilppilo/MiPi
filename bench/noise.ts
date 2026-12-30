@@ -2,7 +2,7 @@
  * The host's noise floor (MIPI-263): how far two identical builds were apart here. `verify` measures it and `compare`
  * reads it. It can only raise the tolerance, and it is fixed before a comparison starts, never fitted to its result.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { WARM_TOLERANCE_MS } from "./metrics.ts";
 import type { Environment, Report } from "./run.ts";
@@ -18,6 +18,9 @@ const hostOf = (env: Environment): string =>
   [env.cpu, env.cores, env.platform, env.arch, `node ${env.node}`, `workerd ${env.workerd}`].join(
     ", ",
   );
+
+/** Above this a host is too noisy to use: a tolerance has to stay far below the 50 ms control. */
+export const MAX_FLOOR_MS = 15;
 
 /** The furthest any deciding time's interval reached from zero, over runs of identical builds. */
 export const floorOf = (identical: readonly Pick<Report, "rows">[]): number =>
@@ -41,6 +44,9 @@ export function saveNoise(env: Environment, floorMs: number): void {
   mkdirSync(LOCAL, { recursive: true });
   writeFileSync(FILE, `${JSON.stringify(noise, null, 2)}\n`);
 }
+
+/** A host whose controls failed isn't calibrated, whatever it was before. */
+export const forgetNoise = (): void => rmSync(FILE, { force: true });
 
 export function readTolerance(env: Environment): {
   readonly calibrated: boolean;

@@ -59,15 +59,14 @@ export type ExpectedTurn = {
   readonly question: string;
   readonly answer: string;
   readonly modelRequests: number;
-  /** Tool names, in the order they are called. */
-  readonly toolCalls: readonly string[];
+  readonly toolCalls: readonly ToolStep[];
 };
 
 export const expectedTurn = (benchCase: BenchCase, turn: number): ExpectedTurn => ({
   question: questionOf(turn),
   answer: answerOf(turn),
   modelRequests: benchCase.steps.length + 1,
-  toolCalls: benchCase.steps.map(({ name }) => name),
+  toolCalls: benchCase.steps,
 });
 
 /** A mistake put into one arm's mock, so `verify` can show that the bench notices it. */

@@ -4,30 +4,66 @@
  * in an earlier turn, a tool's result or a longer answer never pass for it.
  */
 import type { ConversationView, EntryRecord } from "../src/agent/pi/shared.ts";
-import type { ExpectedTurn } from "./cases.ts";
+import { answerOf, type ExpectedTurn, questionOf, type ToolStep } from "./cases.ts";
 
 /** What a turn did, as the chat stored it. */
 export type StoredTurn = {
   /** How many messages of the owner's it holds. */
   readonly questions: readonly string[];
+  /** Every text the model wrote, in order: one, the answer. */
+  readonly texts: readonly string[];
   /** The last assistant message's text; undefined while there is none. */
   readonly answer: string | undefined;
   readonly stopReason: string | undefined;
   /** Every tool call the model made, in order. */
-  readonly toolCalls: readonly string[];
+  readonly toolCalls: readonly ToolStep[];
+  /** The tools that answered, in order. */
+  readonly toolResults: readonly string[];
   /** Tools whose result is an error: refused, held or failed. */
   readonly toolErrors: readonly string[];
 };
 
 /** One request the model provider got during a turn. */
 export type ModelRequest = {
-  /** The newest message of the owner's in it. */
-  readonly question: string;
+  readonly model: string;
+  /** What is wrong with the messages it holds, as `contextProblem` says. */
+  readonly problem: string | null;
   readonly toolsOffered: readonly string[];
+  /** Of the tools with their descriptions and schemas. A difference between the arms is noted, not refused. */
+  readonly toolsHash: string;
   readonly bytes: number;
 };
 
-const textOf = (content: unknown): string =>
+export type ChatMessage = {
+  readonly role: string;
+  readonly content?: unknown;
+  readonly tool_calls?: readonly unknown[];
+};
+
+/** The words of a message without its stamp ("[speaker · time]"), which stands on a line of its own above them. */
+const unstamped = (text: string): string => text.split("\n").at(-1)!;
+
+/**
+ * Whether a model request holds the whole chat: a system prompt, every question so far, and every answer before this
+ * turn's. An agent that forgot the chat would be faster, and wrong. The bench's chats are far too short to be compacted.
+ */
+export function contextProblem(messages: readonly ChatMessage[], turn: number): string | null {
+  if (!messages.some(({ role }) => role === "system" || role === "developer"))
+    return "a model request had no system prompt";
+  const said = (role: string) =>
+    messages.flatMap((message) => {
+      const text = message.role === role ? textOf(message.content) : "";
+      return text === "" ? [] : [unstamped(text)];
+    });
+  const upTo = (count: number) => Array.from({ length: count }, (_, i) => i + 1);
+  if (!same(said("user"), upTo(turn).map(questionOf)))
+    return "a model request didn't hold exactly the questions so far";
+  if (!same(said("assistant"), upTo(turn - 1).map(answerOf)))
+    return "a model request didn't hold exactly the answers so far";
+  return null;
+}
+
+export const textOf = (content: unknown): string =>
   typeof content === "string"
     ? content
     : Array.isArray(content)
@@ -40,16 +76,21 @@ const textOf = (content: unknown): string =>
 export function storedTurn(entries: readonly EntryRecord[]): StoredTurn {
   const messages = entries.flatMap(({ model }) => model ?? []);
   const last = messages.findLast((message) => message.role === "assistant");
+  const assistant = messages.filter((message) => message.role === "assistant");
   return {
+    texts: assistant.map(({ content }) => textOf(content)).filter((text) => text !== ""),
     questions: messages.flatMap((message) =>
       message.role === "user" ? [textOf(message.content)] : [],
     ),
     answer: last === undefined ? undefined : textOf(last.content),
     stopReason: last?.stopReason,
-    toolCalls: messages.flatMap((message) =>
-      message.role === "assistant"
-        ? message.content.flatMap((part) => (part.type === "toolCall" ? [part.name] : []))
-        : [],
+    toolCalls: assistant.flatMap(({ content }) =>
+      content.flatMap((part) =>
+        part.type === "toolCall" ? [{ name: part.name, arguments: part.arguments }] : [],
+      ),
+    ),
+    toolResults: messages.flatMap((message) =>
+      message.role === "toolResult" ? [message.toolName] : [],
     ),
     toolErrors: messages.flatMap((message) =>
       message.role === "toolResult" && message.isError ? [message.toolName] : [],
@@ -112,23 +153,29 @@ export function turnProblems(turn: ObservedTurn, expected: ExpectedTurn): string
   const { stored, requests } = turn;
   const problems: string[] = [];
   // The stored question carries its stamp ("[speaker · time]") on a line of its own above the words.
-  if (
-    stored.questions.length !== 1 ||
-    stored.questions[0]!.split("\n").at(-1) !== expected.question
-  )
+  if (stored.questions.length !== 1 || unstamped(stored.questions[0]!) !== expected.question)
     problems.push(
       `the chat holds ${stored.questions.length} questions for this turn, or another one`,
     );
   if (stored.answer === undefined || stored.answer === "") problems.push("no answer");
   else if (stored.answer !== expected.answer)
     problems.push(`wrong answer: "${stored.answer.slice(0, 120)}"`);
+  else if (stored.texts.length !== 1)
+    problems.push(`${stored.texts.length} messages with text, expected only the answer`);
   if (stored.stopReason !== "stop") problems.push(`the answer ended with ${stored.stopReason}`);
   if (requests.length !== expected.modelRequests)
     problems.push(`${requests.length} model requests, expected ${expected.modelRequests}`);
-  if (requests.some(({ question }) => question.split("\n").at(-1) !== expected.question))
-    problems.push("a model request was not about this turn's question");
-  if (!same(stored.toolCalls, expected.toolCalls))
-    problems.push(`tools called: ${list(stored.toolCalls)}; expected ${list(expected.toolCalls)}`);
+  const context = requests.find(({ problem }) => problem !== null);
+  if (context !== undefined) problems.push(context.problem!);
+  const names = expected.toolCalls.map(({ name }) => name);
+  const calls = (steps: readonly ToolStep[]) =>
+    steps.map((step) => `${step.name}(${JSON.stringify(step.arguments)})`);
+  if (!same(calls(stored.toolCalls), calls(expected.toolCalls)))
+    problems.push(
+      `tools called: ${list(calls(stored.toolCalls))}; expected ${list(calls(expected.toolCalls))}`,
+    );
+  if (!same(stored.toolResults, names))
+    problems.push(`tools that answered: ${list(stored.toolResults)}; expected ${list(names)}`);
   if (stored.toolErrors.length > 0)
     problems.push(`tools refused or failed: ${list(stored.toolErrors)}`);
   if (turn.approvals > 0) problems.push(`${turn.approvals} approval cards appeared`);
@@ -160,4 +207,10 @@ export function offeredProblems(
     reported.add(what);
     return [`tools offered in ${where} differ from ${first.where}: ${what}`];
   });
+}
+
+/** Every request of both arms must go to one model: another one is other work, whatever it answers here. */
+export function modelProblems(requests: readonly { readonly model: string }[]): string[] {
+  const models = [...new Set(requests.map(({ model }) => model))].sort();
+  return models.length > 1 ? [`the arms asked different models: ${models.join(", ")}`] : [];
 }

@@ -1,14 +1,13 @@
 /** The controls `verify` runs: what the bench must say about builds whose difference is known. */
 import type { CaseId, Fault } from "./cases.ts";
 import type { Report } from "./run.ts";
-import type { Outcome } from "./verdict.ts";
 
 export type Control = {
   readonly name: string;
   readonly caseId: CaseId;
   readonly fault: Fault;
   readonly rounds: number;
-  readonly expected: readonly Outcome[];
+  readonly expected: readonly Report["outcome"][];
   /** Words one of the report's problems must hold, so a run can't be invalid for another reason and pass. */
   readonly because?: string;
 };

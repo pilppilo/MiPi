@@ -3,19 +3,18 @@
  * AB and BA in turn, each in a fresh Node process and a fresh workerd; this process only starts them and judges. Every
  * sample stays in the report, failed and slow ones too.
  */
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { cpus, loadavg, release, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { type Build, cleanEnvironment, git, lockedVersion } from "./build.ts";
+import { runNode } from "./child.ts";
 import { type CaseId, CASES, type Fault, SEED } from "./cases.ts";
 import { type Interval, median } from "./interval.ts";
 import { METRICS, UNAVAILABLE } from "./metrics.ts";
 import { type Measured, PROTOCOL, type SampleSpec } from "./protocol.ts";
 import type { TurnSample } from "./session.ts";
-import { offeredProblems } from "./turn.ts";
+import { type ModelRequest, modelProblems, offeredProblems } from "./turn.ts";
 import {
   type ArmValues,
   compareRounds,
@@ -58,8 +57,8 @@ export type ReportRow = {
   readonly base?: Side;
   readonly head?: Side;
   readonly change?: Interval;
-  /** "invalid": a turn went wrong, so there is no verdict. */
-  readonly verdict: Verdict | { readonly kind: "invalid" };
+  /** "invalid": a turn went wrong. "none": a quick run. Neither is a verdict. */
+  readonly verdict: Verdict | { readonly kind: "invalid" | "none" };
 };
 
 export type Environment = {
@@ -93,7 +92,7 @@ export type Report = {
   /** Where the deciding tolerance comes from. */
   readonly noise: string;
   readonly arms: Readonly<Record<ArmName, Build>>;
-  readonly outcome: Outcome;
+  readonly outcome: Outcome | "diagnostic";
   readonly problems: readonly string[];
   readonly notes: readonly string[];
   readonly unavailable: readonly string[];
@@ -113,7 +112,7 @@ export async function environment(): Promise<Environment> {
     memoryBytes: totalmem(),
     wrangler: lockedVersion(lockfile, "wrangler"),
     workerd: lockedVersion(lockfile, "workerd"),
-    network: "none: every outbound request is answered in this process",
+    network: "none: outbound requests are answered or refused in this process",
   };
 }
 
@@ -147,7 +146,7 @@ const turnsOf = ({ first, warmup, warm, streamed }: Measured): TurnSample[] => [
 /** Every reason not to read the times, over warmup and first turns too. */
 export function sampleProblems(samples: readonly Sample[]): string[] {
   const problems: string[] = [];
-  const requests: { where: string; toolsOffered: readonly string[] }[] = [];
+  const requests: (ModelRequest & { readonly where: string })[] = [];
   for (const sample of samples) {
     const where = `round ${sample.round} ${sample.arm}`;
     if (sample.status === "failed") {
@@ -166,10 +165,10 @@ export function sampleProblems(samples: readonly Sample[]): string[] {
         `${where}: ${bad.length} of ${turns.length} turns were wrong; turn ${bad[0]!.turn}: ${bad[0]!.problems.join("; ")}`,
       );
     for (const turn of turns)
-      for (const { toolsOffered } of turn.requests)
-        requests.push({ where: `${where} turn ${turn.turn}`, toolsOffered });
+      for (const request of turn.requests)
+        requests.push({ ...request, where: `${where} turn ${turn.turn}` });
   }
-  return [...problems, ...offeredProblems(requests)];
+  return [...problems, ...modelProblems(requests), ...offeredProblems(requests)];
 }
 
 export function judge(
@@ -178,8 +177,9 @@ export function judge(
   warmToleranceMs: number,
 ): { readonly rows: ReportRow[]; readonly outcome: Outcome; readonly problems: string[] } {
   const problems = sampleProblems(samples);
-  const definitions = METRICS.map(({ read, ...metric }) => ({
+  const definitions = METRICS.map(({ read, combine = median, ...metric }) => ({
     read,
+    combine,
     metric:
       metric.decides && metric.unit === "ms" ? { ...metric, tolerance: warmToleranceMs } : metric,
   }));
@@ -195,9 +195,9 @@ export function judge(
     const [measured] = measuredOf(arm, round);
     if (measured === undefined) return undefined;
     return new Map(
-      definitions.flatMap(({ metric, read }) => {
+      definitions.flatMap(({ metric, read, combine }) => {
         const values = numbers(read(measured));
-        return values.length === 0 ? [] : [[metric.name, median(values)] as const];
+        return values.length === 0 ? [] : [[metric.name, combine(values)] as const];
       }),
     );
   };
@@ -225,8 +225,6 @@ export function judge(
   return { rows, outcome: outcomeOf(compared, problems), problems };
 }
 
-const run = promisify(execFile);
-
 export async function compareBuilds(options: {
   readonly kind: Report["kind"];
   readonly base: Build;
@@ -236,6 +234,8 @@ export async function compareBuilds(options: {
   readonly warmToleranceMs: number;
   readonly noise: string;
   readonly headFault?: Fault;
+  /** Called with each sample as it ends, so a run that is stopped loses none. */
+  readonly keep?: (sample: Sample) => void;
 }): Promise<Report> {
   const { base, head, caseId, rounds, headFault = { kind: "none" } } = options;
   const runId = randomUUID();
@@ -243,11 +243,9 @@ export async function compareBuilds(options: {
   const folder = await mkdtemp(join(tmpdir(), "mipi-bench-run-"));
   // The Worker's requests go to the mock, so a proxy would only break the local ones. The rest keeps workerd offline.
   const env = Object.fromEntries(
-    Object.entries({
-      ...cleanEnvironment(),
-      CLOUDFLARE_CF_FETCH_ENABLED: "false",
-      WRANGLER_SEND_METRICS: "false",
-    }).filter(([name]) => !/^(https?|all)_proxy$/i.test(name)),
+    Object.entries({ ...cleanEnvironment(), CLOUDFLARE_CF_FETCH_ENABLED: "false" }).filter(
+      ([name]) => !/^(https?|no)_proxy$/i.test(name),
+    ),
   );
   const samples: Sample[] = [];
   try {
@@ -274,21 +272,17 @@ export async function compareBuilds(options: {
           load: machineLoad(),
         } as const;
         try {
-          await run(
-            process.execPath,
+          await runNode(
             [join(import.meta.dirname, "sample.ts"), JSON.stringify(spec)],
-            { env, timeout: 300_000, maxBuffer: 16 * 1024 * 1024 },
+            env,
+            300_000,
           );
           const measured = JSON.parse(await readFile(out, "utf8")) as Measured;
           samples.push({ ...about, status: "ran", measured });
         } catch (error) {
-          const { stderr, message } = error as { stderr?: string; message: string };
-          samples.push({
-            ...about,
-            status: "failed",
-            error: (stderr?.trim() || message).slice(-2000),
-          });
+          samples.push({ ...about, status: "failed", error: (error as Error).message });
         }
+        options.keep?.(samples.at(-1)!);
       }
       console.error(`  round ${round} of ${rounds} (${order})`);
     }
@@ -307,6 +301,20 @@ export async function compareBuilds(options: {
         `${arm} pins workerd ${versions.workerd}, but both arms ran on ${here.workerd}: a change of runtime is not measured.`,
       );
   }
+  const hashes = (arm: ArmName) =>
+    new Set(
+      samples.flatMap((sample) =>
+        sample.status === "ran" && sample.arm === arm
+          ? turnsOf(sample.measured).flatMap(({ requests }) => requests.map((r) => r.toolsHash))
+          : [],
+      ),
+    );
+  const [baseTools, headTools] = [hashes("base"), hashes("head")];
+  if (baseTools.size !== headTools.size || [...baseTools].some((hash) => !headTools.has(hash)))
+    notes.push("The arms describe their tools differently to the model (descriptions or schemas).");
+  const judged = judge(samples, rounds, options.warmToleranceMs);
+  // Six rounds are for looking, so not even the JSON holds a verdict.
+  const quick = options.kind === "quick" && judged.outcome !== "invalid";
   return {
     schema: "mipi-bench/1",
     runId,
@@ -325,7 +333,13 @@ export async function compareBuilds(options: {
     environment: here,
     noise: options.noise,
     arms: { base, head },
-    ...judge(samples, rounds, options.warmToleranceMs),
+    ...judged,
+    ...(quick
+      ? {
+          outcome: "diagnostic" as const,
+          rows: judged.rows.map((row) => ({ ...row, verdict: { kind: "none" as const } })),
+        }
+      : {}),
     notes,
     unavailable: UNAVAILABLE,
     samples,

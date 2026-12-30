@@ -1,16 +1,23 @@
 /**
  * One arm of the bench: MiPi's built Worker in a fresh workerd, a scripted model in this Node process, and a purpose bot
  * reached over the real web socket. Every request the Worker sends out lands in `mock`, which answers only the model
- * provider's address, so no network and no key is used. Times are taken here, outside the Worker: inside it the clock
+ * provider's address, so no network and no key is used. A raw TCP socket would get past it; MiPi opens none here. Times are taken here, outside the Worker: inside it the clock
  * stands still during CPU work.
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { createTestHarness } from "wrangler";
 import { applyImmutable, type ConversationView } from "../src/agent/pi/shared.ts";
 import type { ClientCommand, ServerEvent } from "../src/protocol.ts";
 import { type BenchCase, BOT, expectedTurn, type Fault, scriptOf } from "./cases.ts";
-import { type ModelRequest, showsLiveText, TurnEntries, turnProblems } from "./turn.ts";
+import {
+  type ChatMessage,
+  contextProblem,
+  type ModelRequest,
+  showsLiveText,
+  TurnEntries,
+  turnProblems,
+} from "./turn.ts";
 
 export type TurnSample = {
   readonly turn: number;
@@ -27,20 +34,11 @@ export type TurnSample = {
 };
 
 const TURN_TIMEOUT_MS = 15_000;
-const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 type ChatRequest = {
   readonly model: string;
-  readonly messages: readonly { readonly role: string; readonly content: unknown }[];
+  readonly messages: readonly ChatMessage[];
   readonly tools?: readonly { readonly function: { readonly name: string } }[];
-};
-
-const lastQuestion = ({ messages }: ChatRequest): string => {
-  const content = messages.findLast(({ role }) => role === "user")?.content;
-  if (typeof content === "string") return content;
-  return Array.isArray(content)
-    ? content.map((part: { text?: unknown }) => String(part.text ?? "")).join("")
-    : "";
 };
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -67,8 +65,12 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
     requests.push({
       at,
       request: {
-        question: lastQuestion(body),
+        model: body.model,
+        problem: contextProblem(body.messages, turn),
         toolsOffered: (body.tools ?? []).map((tool) => tool.function.name),
+        toolsHash: createHash("sha256")
+          .update(JSON.stringify(body.tools ?? []))
+          .digest("hex"),
         bytes: Buffer.byteLength(text),
       },
     });
@@ -119,11 +121,9 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
     });
     return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
   };
-  // The harness sends the Worker's outbound requests through this process's fetch.
-  globalThis.fetch = (input, init) => {
-    const request = new Request(input, init);
-    return LOCAL.has(new URL(request.url).hostname) ? realFetch(input, init) : mock(request);
-  };
+  // The harness sends the Worker's outbound requests through this process's fetch. Its own go through `realFetch`, so
+  // a request to this machine is the Worker's too, and refused.
+  globalThis.fetch = (input, init) => mock(new Request(input, init));
 
   const startedAt = performance.now();
   const server = createTestHarness({
@@ -167,7 +167,7 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
   socket.addEventListener("message", ({ data }) => {
     const at = performance.now();
     const text = String(data);
-    socketBytes += text.length;
+    socketBytes += Buffer.byteLength(text);
     socketFrames += 1;
     const event = JSON.parse(text) as ServerEvent;
     if (event.type === "conversation.view") view = event.view;

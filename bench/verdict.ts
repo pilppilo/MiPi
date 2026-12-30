@@ -73,6 +73,17 @@ export function compareRounds(
 
 export type Outcome = "no regression" | "regressed" | "withheld" | "invalid";
 
+/** Metrics that are only shown and got worse: they never change the outcome, so a report names them beside it. */
+export const worseButShown = (
+  rows: readonly {
+    readonly metric: MetricDefinition;
+    readonly verdict: { readonly kind: string };
+  }[],
+): string[] =>
+  rows
+    .filter(({ metric, verdict }) => !metric.decides && verdict.kind === "regressed")
+    .map(({ metric }) => metric.name);
+
 /** Validity comes first: an invalid run has no speed verdict, whatever its times say. */
 export function outcomeOf(rows: readonly Row[], problems: readonly string[]): Outcome {
   if (problems.length > 0) return "invalid";

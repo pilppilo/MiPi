@@ -1,16 +1,23 @@
 /** What the bench accepts as a turn, and what it reports (MIPI-263). Nothing here starts workerd or checks a time. */
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import type { ConversationView, EntryRecord } from "../../src/agent/pi/shared.ts";
-import { cleanEnvironment, lockedVersion } from "../build.ts";
+import { cleanEnvironment, lockedVersion, whyFailed } from "../build.ts";
+import { runNode } from "../child.ts";
 import { answerOf, CASES, expectedTurn, questionOf, scriptOf } from "../cases.ts";
 import { floorOf, toleranceFor } from "../noise.ts";
 import type { Measured } from "../protocol.ts";
 import { judge, type Sample, sideOf } from "../run.ts";
 import type { TurnSample } from "../session.ts";
+import { worseButShown } from "../verdict.ts";
 import {
+  type ChatMessage,
+  contextProblem,
+  modelProblems,
+  type ModelRequest,
   type ObservedTurn,
   offeredProblems,
   storedTurn,
@@ -40,10 +47,16 @@ const called = (id: number, ...names: string[]) =>
   });
 const returned = (id: number, name: string, text: string, isError = false) =>
   entry(id, { role: "toolResult", toolName: name, content: [{ type: "text", text }], isError });
-const request = (turn: number, toolsOffered: readonly string[] = TOOLS) => ({
-  question: `[bench · now]\n${questionOf(turn)}`,
+const request = (
+  toolsOffered: readonly string[] = TOOLS,
+  more: Partial<ModelRequest> = {},
+): ModelRequest => ({
+  model: "m",
+  problem: null,
   toolsOffered,
+  toolsHash: "h",
   bytes: 100,
+  ...more,
 });
 
 const observed = (
@@ -51,7 +64,7 @@ const observed = (
   more: Partial<ObservedTurn> = {},
 ): ObservedTurn => ({
   stored: storedTurn(entries),
-  requests: [request(3)],
+  requests: [request()],
   approvals: 0,
   refused: [],
   ...more,
@@ -87,7 +100,7 @@ describe("a turn's answer", () => {
         returned(3, "list_cobots", answerOf(3)),
         answered(4, "Done."),
       ],
-      { requests: [request(3), request(3)] },
+      { requests: [request(), request()] },
     );
     assert.deepEqual(tool(viaTool), ['wrong answer: "Done."']);
     assert.match(
@@ -95,6 +108,11 @@ describe("a turn's answer", () => {
       /wrong answer/,
     );
   });
+  test("another message with text beside the right answer is refused", () =>
+    assert.match(
+      plain(observed([asked(1, 3), answered(2, "Never water."), answered(3, answerOf(3))]))[0]!,
+      /2 messages with text/,
+    ));
   test("an answer cut off or failed is refused", () =>
     assert.match(
       plain(observed([asked(1, 3), answered(2, answerOf(3), "length")]))[0]!,
@@ -118,7 +136,7 @@ describe("a turn's answer", () => {
     assert.equal(entries.finished, false, "the run still goes on");
     entries.add(view([answered(4, answerOf(3))], false));
     assert.equal(entries.finished, true);
-    assert.deepEqual(entries.read().toolCalls, ["list_cobots"]);
+    assert.deepEqual(entries.read().toolCalls, [{ name: "list_cobots", arguments: {} }]);
   });
 });
 
@@ -129,25 +147,20 @@ describe("a turn's requests and tools", () => {
     returned(3, "list_cobots", "None."),
     answered(4, answerOf(3)),
   ];
-  const two = { requests: [request(3), request(3)] };
+  const two = { requests: [request(), request()] };
   test("the case's own tool call passes", () => assert.deepEqual(tool(observed(good, two)), []));
   test("an extra or missing model request is refused", () => {
     const entries = [asked(1, 3), answered(2, answerOf(3))];
     assert.match(plain(observed(entries, two))[0]!, /2 model requests, expected 1/);
     assert.match(plain(observed(entries, { requests: [] }))[0]!, /0 model requests, expected 1/);
   });
-  test("a request about something else is refused", () =>
-    assert.match(
-      plain(observed([asked(1, 3), answered(2, answerOf(3))], { requests: [request(2)] }))[0]!,
-      /not about this turn/,
-    ));
   test("an extra, missing or other tool call is refused", () => {
     const calls = (...names: string[]) =>
       observed(
         [asked(1, 3), ...(names.length ? [called(2, ...names)] : []), answered(4, answerOf(3))],
         two,
       );
-    assert.match(tool(calls())[0]!, /tools called: none; expected list_cobots/);
+    assert.match(tool(calls())[0]!, /tools called: none; expected list_cobots\(\{\}\)/);
     assert.match(tool(calls("list_cobots", "list_cobots"))[0]!, /tools called/);
     assert.match(tool(calls("remember"))[0]!, /tools called/);
   });
@@ -163,11 +176,49 @@ describe("a turn's requests and tools", () => {
         ...script.steps.map((step, i) => called(2 + i, step.name)),
         answered(9, answerOf(turn)),
       ];
-      const requests = Array.from({ length: script.steps.length + 1 }, () => request(turn));
+      const requests = Array.from({ length: script.steps.length + 1 }, () => request());
       const problems = turnProblems(observed(entries, { requests }), expectedTurn(TOOL, turn));
-      assert.equal(problems.length, 2);
-      assert.match(problems[1]!, /tools called/);
+      assert.ok(problems.some((problem) => /tools called/.test(problem)));
     }
+  });
+  test("other arguments, and a result that is missing or another tool's, are refused", () => {
+    const other = good.with(
+      1,
+      entry(2, {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "c", name: "list_cobots", arguments: { all: true } }],
+        stopReason: "toolUse",
+      }),
+    );
+    assert.match(tool(observed(other, two))[0]!, /tools called: list_cobots\(\{"all":true\}\)/);
+    assert.match(tool(observed(good.toSpliced(2, 1), two))[0]!, /tools that answered: none/);
+    assert.match(
+      tool(observed(good.with(2, returned(3, "remember", "None.")), two))[0]!,
+      /tools that answered: remember/,
+    );
+  });
+  test("a request that lost the system prompt, the chat or its order is refused", () => {
+    const user = (turn: number): ChatMessage => ({
+      role: "user",
+      content: `[x · y]\n${questionOf(turn)}`,
+    });
+    const bot = (turn: number): ChatMessage => ({ role: "assistant", content: answerOf(turn) });
+    const system: ChatMessage = { role: "system", content: "You are Garden." };
+    const call: ChatMessage = { role: "assistant", content: "", tool_calls: [{}] };
+    assert.equal(contextProblem([system, user(1), bot(1), user(2)], 2), null);
+    assert.equal(contextProblem([system, user(1), call, bot(1), user(2), call], 2), null);
+    assert.match(contextProblem([user(1), bot(1), user(2)], 2)!, /no system prompt/);
+    assert.match(contextProblem([system, user(2)], 2)!, /questions so far/);
+    assert.match(contextProblem([system, user(1), bot(1), user(1)], 2)!, /questions so far/);
+    assert.match(contextProblem([system, user(1), user(2)], 2)!, /answers so far/);
+    const lost = [asked(1, 3), answered(2, answerOf(3))];
+    assert.deepEqual(plain(observed(lost, { requests: [request(TOOLS, { problem: "lost" })] })), [
+      "lost",
+    ]);
+  });
+  test("two models are refused", () => {
+    assert.deepEqual(modelProblems([request(), request()]), []);
+    assert.match(modelProblems([request(), request(TOOLS, { model: "n" })])[0]!, /m, n/);
   });
   test("a refused tool, an approval card and an unexpected address are refused", () => {
     const failed = good.with(2, returned(3, "list_cobots", "Refused.", true));
@@ -202,7 +253,7 @@ function sample(
     requestMs: 10,
     firstTextMs: 100,
     completeMs: ms,
-    requests: [request(n)],
+    requests: [request()],
     socketBytes: 1000,
     socketFrames: 10,
     ...more,
@@ -233,6 +284,28 @@ describe("a report", () => {
     assert.equal(judge(both(10, 70), 10, 5).outcome, "regressed");
     assert.equal(judge(both(10, 27), 10, 8).outcome, "no regression", "a noisier host's tolerance");
   });
+  test("a slowdown in a third of the turns is found, though the medians agree", () => {
+    const samples = both(10, 20).map((one): Sample => {
+      if (one.status === "failed" || one.arm === "base") return one;
+      const warm = one.measured.warm.map((turn, i) =>
+        i % 3 === 0 ? { ...turn, completeMs: 320 } : turn,
+      );
+      return { ...one, measured: { ...one.measured, warm } };
+    });
+    const { rows, outcome } = judge(samples, 10, 5);
+    assert.equal(rows[0]!.verdict.kind, "unchanged");
+    assert.equal(outcome, "regressed");
+  });
+  test("a shown metric that got worse is named beside the outcome", () => {
+    const samples = both(10, 20).map((one): Sample =>
+      one.status === "failed" || one.arm === "base"
+        ? one
+        : { ...one, measured: { ...one.measured, firstSnapshotMs: 1070 } },
+    );
+    const { rows, outcome } = judge(samples, 10, 5);
+    assert.equal(outcome, "no regression");
+    assert.deepEqual(worseButShown(rows), ["fresh: connect to first snapshot, agent start"]);
+  });
   test("one wrong warmup turn leaves no verdict in any row, however fast the head was", () => {
     const wrong = { status: "invalid", problems: ["wrong answer"] } as const;
     const { outcome, rows, problems } = judge(both(10, 5, wrong), 10, 5);
@@ -241,7 +314,7 @@ describe("a report", () => {
     assert.deepEqual([...new Set(rows.map(({ verdict }) => verdict.kind))], ["invalid"]);
   });
   test("a tool offered in one warmup turn only is found", () => {
-    const { problems } = judge(both(6, 20, { requests: [request(2, ["bash"])] }), 6, 5);
+    const { problems } = judge(both(6, 20, { requests: [request(["bash"])] }), 6, 5);
     assert.match(problems[0]!, /tools offered in round 1 head turn 2 differ/);
   });
   test("a run that failed invalidates the report and names the round", () => {
@@ -288,17 +361,67 @@ describe("a case", () => {
   });
 });
 
+describe("a sample's process", () => {
+  // A child that starts another one, which would outlive it, as workerd does.
+  const parent = (end: string) =>
+    `const c = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1e3)"], { stdio: "ignore" });
+     require("node:fs").writeFileSync(process.env.TMPDIR + "/pid", String(c.pid)); ${end}`;
+  const run = async (end: string, ms: number) => {
+    const folder = mkdtempSync(join(tmpdir(), "bench-child-"));
+    try {
+      await assert.rejects(
+        runNode(["-e", parent(end)], { ...process.env, TMPDIR: folder }, ms),
+        (error: Error) => {
+          assert.match(
+            error.message,
+            ms < 5000 ? /stopped after/ : /ended (by SIGKILL|with code 1)/,
+          );
+          return true;
+        },
+      );
+      return Number(readFileSync(join(folder, "pid"), "utf8"));
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  };
+  const gone = async (pid: number) => {
+    for (let i = 0; i < 50; i++) {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        return true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return false;
+  };
+  test("a timeout ends what it started too", async () =>
+    assert.ok(await gone(await run("setInterval(() => {}, 1e3)", 1500))));
+  test(
+    "a kill from outside leaves nothing behind and says how it ended",
+    { skip: process.platform === "win32" ? "Windows can't find a dead process's children" : false },
+    async () => assert.ok(await gone(await run('process.kill(process.pid, "SIGKILL")', 20_000))),
+  );
+});
+
 describe("a build", () => {
-  test("passes on no key, token or MiPi setting", () => {
+  test("passes on only what it knows it needs", () => {
+    const secrets = ["OPENCODE_API_KEY", "AWS_ACCESS_KEY_ID", "GH_PAT", "TOKEN", "DATABASE_URL"];
+    const switches = ["MIPI_OWNER", "CLOUDFLARE_ENV", "NODE_OPTIONS", "MINIFLARE_WORKERD_PATH"];
     const kept = cleanEnvironment({
-      PATH: "/bin",
-      OPENCODE_API_KEY: "x",
-      CLOUDFLARE_API_TOKEN: "x",
-      MIPI_VAULT_KEY_PREVIOUS: "x",
-      MIPI_OWNER: "x",
-      CLOUDFLARE_ENV: "staging",
+      Path: "/bin",
+      CLOUDFLARE_INCLUDE_PROCESS_ENV: "true",
+      ...Object.fromEntries([...secrets, ...switches].map((name) => [name, "x"])),
     });
-    assert.deepEqual(kept, { PATH: "/bin" });
+    assert.deepEqual(kept, {
+      Path: "/bin",
+      CLOUDFLARE_INCLUDE_PROCESS_ENV: "false",
+      WRANGLER_SEND_METRICS: "false",
+    });
+  });
+  test("a failed command says why, without the stack", () => {
+    const trace = Array.from({ length: 200 }, (_, i) => `    at step${i} (x.js:1:1)`).join("\n");
+    assert.equal(whyFailed(`Error: no such binding\n${trace}\n`), "Error: no such binding");
   });
   test("reads versions from a lockfile", () => {
     const lock = "packages:\n\n  '@a/b@1.12.0':\n    x: y\n\n  workerd@1.2.3:\n    x: y\n";
@@ -312,7 +435,7 @@ describe("a build", () => {
     const importing = files.filter(
       (file) =>
         /\.tsx?$/.test(file) &&
-        /from "[^"]*\/bench\//.test(readFileSync(join(root, "src", file), "utf8")),
+        /["'`][^"'`\n]*\/bench\/[^"'`\n]*["'`]/.test(readFileSync(join(root, "src", file), "utf8")),
     );
     assert.deepEqual(importing, []);
   });

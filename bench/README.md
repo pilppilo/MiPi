@@ -22,16 +22,18 @@ pnpm bench compare --base origin/main --head my-branch
 | `quick`                | 6 rounds against `origin/main`. Diagnostic: numbers, never a verdict                                                                                  | 0, or 1 when invalid                                |
 | `compare --base <ref>` | 10 rounds and a verdict. `--head` (default `HEAD`), `--case`, `--rounds` (even, from 6), `--out`                                                      | 0 no regression, 1 regressed or invalid, 2 withheld |
 
-Only commits are measured, never uncommitted changes. Reports go to `.bench/results/` as JSON with every raw sample, and as Markdown to paste into a pull request or a Plane comment. Nothing in CI runs or enforces the bench.
+Only commits are measured, never uncommitted changes. Run one bench at a time. Builds stay in `mipi-bench` in the system's temporary folder, from 50 MB to 0.6 GB a commit; delete it when you like.
+
+Reports go to `.bench/results/` as JSON with every raw sample, and as Markdown to paste into a pull request or a Plane comment. A run that is stopped leaves its finished samples in a `.partial.jsonl` file. Nothing in CI runs or enforces the bench.
 
 ## What it says
 
-- **no regression**: every deciding time stayed within the tolerance, or got better.
+- **no warm turn regression** (`no regression` in the JSON): every deciding time stayed within the tolerance, or got better. A shown metric that got worse is named beside it, so read those too.
 - **regressed**: the whole interval of a deciding time is past the tolerance.
 - **withheld**: the interval crosses the tolerance. It is not known, and that is an answer. Run it again on an idle machine, or choose more rounds before you start.
 - **invalid**: a turn didn't do what its case says, so its speed means nothing. The report names the round, the turn and what was wrong.
 
-Two warm turn times decide: from the question to the stored answer, and to the first model request. The rest is shown.
+Three times decide, all of warm turns: the median from question to stored answer, the mean of the 5 slowest of 20 (a median misses a change that slows fewer than half), and the median to the first model request. The rest, start times included, is shown and never decides. Each deciding time has its own interval of at least 95%; the three together are a little less certain.
 
 ## How it measures
 
@@ -39,7 +41,7 @@ Two warm turn times decide: from the question to the stored answer, and to the f
 2. Each round runs both arms, AB then BA in turn. Each run is a fresh Node process and a fresh workerd with MiPi's production build. Both arms run on the bench's own Wrangler and workerd; the report notes a commit that pins another workerd, because that part of its change isn't measured.
 3. The owner makes a purpose bot, Garden, over the real web socket and asks it questions. The first turn is kept apart, 5 warmup turns are dropped, 20 warm turns are measured. Then come 5 turns with a 200 ms pause in the answer, to see its first text, and 20 session checks that don't wake the agent.
 4. Times are taken outside the Worker, because a Worker's clock stands still during CPU work.
-5. Every turn, warmup included, must have exactly its case's answer, number of model requests and tool calls, with no refused tool, approval card or other outbound request. Every request of both arms must offer the same tools in the same order.
+5. Every turn, warmup included, must have exactly its case's answer, number of model requests and tool calls, with no refused tool, approval card or other outbound request. Every model request must hold the system prompt and the whole chat so far. Both arms must ask the same model and offer the same tools in the same order. A tool described differently is noted.
 6. Per round, the head's median less the base's gives one difference. The verdict reads an interval off those differences that covers their true median at least 95% of the time. It assumes only that the rounds are independent.
 
 The cases are in `cases.ts`: `garden-plain` (one model request) and `garden-tool` (one read-only tool, two model requests). Words come from a fixed seed. To add one, add its steps there; what a turn must look like follows from them.
@@ -48,7 +50,7 @@ The cases are in `cases.ts`: `garden-plain` (one model request) and `garden-tool
 
 ## Noise
 
-A warm turn may differ by 5 ms without counting. That is provisional. `verify` compares identical builds and records how far apart they were in `.bench/noise.json`; when that is more than 5 ms, it becomes this machine's tolerance. It is fixed before a comparison, and another CPU, Node or workerd needs its own.
+A warm turn may differ by 5 ms without counting. That is provisional. `verify` compares identical builds and records how far apart they were in `.bench/noise.json`; when that is more than 5 ms, it becomes this machine's tolerance. Above 15 ms the machine is too noisy and `verify` fails; it also fails when the 50 ms wait isn't found at the new tolerance. It is fixed before a comparison, and another CPU, Node or workerd needs its own.
 
 ## Controls
 
@@ -57,6 +59,7 @@ A warm turn may differ by 5 ms without counting. That is provisional. `verify` c
 ## Not covered
 
 - CPU time, memory, storage rows, P99, reconnects and idle periods. Reports list them, never as zero.
+- A raw TCP socket opened by the Worker: the mock sees only `fetch`.
 - Deployed Cloudflare, real networks and live providers. Those need the owner's approval first.
 - Windows and macOS have not been run. Windows reports no load, so `doctor` can't tell whether it is idle.
 

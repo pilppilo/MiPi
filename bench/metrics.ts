@@ -4,8 +4,9 @@ import type { TurnSample } from "./session.ts";
 import type { MetricDefinition } from "./verdict.ts";
 
 export type Metric = MetricDefinition & {
-  /** Every value of one sample. The round's value is their median. */
   readonly read: (sample: Measured) => readonly (number | null)[];
+  /** How a sample's values become the round's one value. Their median, unless it says otherwise. */
+  readonly combine?: (values: readonly number[]) => number;
 };
 
 /** Provisional (MIPI-263): a warm turn may differ this much without being called a change. A noisier host raises it. */
@@ -14,6 +15,10 @@ export const WARM_TOLERANCE_MS = 5;
 const warm = (read: (turn: TurnSample) => number | null) => (sample: Measured) =>
   sample.warm.map(read);
 
+const SLOWEST = 5;
+const mean = (values: readonly number[]): number =>
+  values.reduce((sum, value) => sum + value, 0) / values.length;
+
 export const METRICS: readonly Metric[] = [
   {
     name: "warm turn: question to stored answer",
@@ -21,6 +26,21 @@ export const METRICS: readonly Metric[] = [
     decides: true,
     tolerance: WARM_TOLERANCE_MS,
     read: warm(({ completeMs }) => completeMs),
+  },
+  {
+    // A median can't see a change that slows fewer than half of the turns.
+    name: `warm turn: slowest ${SLOWEST}, question to stored answer`,
+    unit: "ms",
+    decides: true,
+    tolerance: WARM_TOLERANCE_MS,
+    read: ({ warm: turns }) =>
+      turns.some(({ completeMs }) => completeMs === null)
+        ? []
+        : turns
+            .map(({ completeMs }) => completeMs!)
+            .toSorted((a, b) => b - a)
+            .slice(0, SLOWEST),
+    combine: mean,
   },
   {
     name: "warm turn: question to first model request",
@@ -59,7 +79,8 @@ export const METRICS: readonly Metric[] = [
     tolerance: 2,
     read: ({ sessionCheckMs }) => sessionCheckMs,
   },
-  // One value per round: far too few to decide by.
+  // One value per round, not a median of many, and mostly the harness and workerd: shown only. A report names those
+  // that got worse beside its outcome.
   {
     name: "fresh: harness and workerd process start",
     unit: "ms",
