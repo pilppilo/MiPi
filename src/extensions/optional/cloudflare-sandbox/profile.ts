@@ -1,3 +1,4 @@
+import { agentObjectId } from "../../../lib/identity.ts";
 import { parseVaultKey, vaultKeyFingerprint } from "../../../lib/vault-key.ts";
 
 const encoder = new TextEncoder();
@@ -174,7 +175,7 @@ export async function restoreProfile(env: Env, container: Container, signal: Abo
   const bucket = env.BROWSER_PROFILES;
   const current = parseVaultKey(env.MIPI_VAULT_KEY);
   if (!bucket || current.kind !== "key") return false;
-  const path = await profilePath(env.MIPI_OWNER);
+  const path = await profilePath(agentObjectId(env));
   const object = await bucket.get(path);
   if (!object) return false;
   const previous = parseVaultKey(env.MIPI_VAULT_KEY_PREVIOUS);
@@ -210,7 +211,7 @@ export async function saveProfile(env: Env, container: Container, signal: AbortS
   const bucket = env.BROWSER_PROFILES;
   const current = parseVaultKey(env.MIPI_VAULT_KEY);
   if (!bucket || current.kind !== "key") return;
-  const path = await profilePath(env.MIPI_OWNER);
+  const path = await profilePath(agentObjectId(env));
   // R2 requires a known length. Size the compressed archive on container disk.
   const options = { user: "browser", signal, stdout: "pipe", stderr: "ignore" } as const;
   const prepare = await container.exec([SCRIPT, "prepare"], options);

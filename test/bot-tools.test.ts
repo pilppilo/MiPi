@@ -61,7 +61,7 @@ import {
 } from "../src/agent/conversations.ts";
 import { BOT_RUN_ROUND_LIMIT, CAP_NOTICE, Proactive } from "../src/agent/proactive.ts";
 import { SPEND_NOTICE, Spend } from "../src/agent/spend.ts";
-import { chicagoDay } from "../src/lib/cap-day.ts";
+import { capDay } from "../src/lib/cap-day.ts";
 import { messageOrigin } from "../src/lib/message-origin.ts";
 import { parseStamp, userInputText } from "../src/protocol.ts";
 import { MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
@@ -1260,7 +1260,7 @@ describe("main bot tools", () => {
       await send(
         main,
         "web:delegate",
-        stampInput("owner", "Have PiDu read https://owner.example/a", undefined),
+        stampInput("Owner", "Have PiDu read https://owner.example/a", undefined),
       );
       for (let round = 0; round < 4; round++) {
         await harness.waitForIdle(ctx);
@@ -1855,7 +1855,7 @@ describe("main bot tools", () => {
           if (kind === "spend-cap" && delegated === 1) {
             await activeHarness.commit(async (tx) => {
               const spend = await tx.doc(Spend);
-              Object.assign(spend, { limit: 1, day: chicagoDay(Date.now()), spent: 1 });
+              Object.assign(spend, { limit: 1, day: capDay(Date.now()), spent: 1 });
             }, ctx);
           }
           if (kind === "round-limit") return tool("missing");

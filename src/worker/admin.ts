@@ -1,3 +1,4 @@
+import { agentObjectId } from "../lib/identity.ts";
 /**
  * Admin routes for deploy scripts: status, export, restore, and point-in-time rollback of the owner's agent.
  * The Worker lets only the deploy scripts through (`authenticate(…, "admin")` in `index.ts`): the Access service
@@ -95,7 +96,7 @@ export function parseEventsQuery(params: URLSearchParams): DiagQuery {
 const GATEWAY_ADMIN = /^\/api\/admin\/gateways\/([a-z][a-z0-9-]*)((?:\/[A-Za-z0-9._-]+)*)$/;
 
 export async function handleAdmin(request: Request, env: Env, path: string): Promise<Response> {
-  const agent = env.AGENT.getByName(env.MIPI_OWNER);
+  const agent = env.AGENT.getByName(agentObjectId(env));
   const route = `${request.method} ${path}`;
   try {
     const gateway = GATEWAY_ADMIN.exec(path);

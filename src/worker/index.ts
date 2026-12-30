@@ -1,3 +1,4 @@
+import { agentObjectId } from "../lib/identity.ts";
 import { handleVault, isVaultPath, withVaultHeaders } from "./vault.ts";
 import { handlePush, isPushPath, withPushHeaders } from "./push.ts";
 import { handleAdmin } from "./admin.ts";
@@ -25,7 +26,7 @@ const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
 
 /** The one agent: every door, alarm and admin call goes to the owner's Durable Object. */
-const ownerAgent = (env: Env) => env.AGENT.getByName(env.MIPI_OWNER);
+const ownerAgent = (env: Env) => env.AGENT.getByName(agentObjectId(env));
 
 /** A refused request, with the reason (no secrets are in it), logged as a Worker diagnostic. */
 const refuse = (request: Request, principal: Principal): Response => {
@@ -162,7 +163,7 @@ export default {
         return json({ error: "Method not allowed" }, 405, { Allow: "POST" });
       }
       // One session per owner: every visit opens the same Durable Object.
-      const sessionId = encodeURIComponent(env.MIPI_OWNER);
+      const sessionId = encodeURIComponent(agentObjectId(env));
       return json({ sessionId, url: `/sessions/${sessionId}` }, 200);
     }
 
@@ -179,7 +180,7 @@ export default {
         return json({ error: "Cross-site WebSocket refused" }, 403);
       }
       // Only the owner's session exists; any other id is not found, and never creates an object.
-      if (sessionMatch[1] !== encodeURIComponent(env.MIPI_OWNER)) {
+      if (sessionMatch[1] !== encodeURIComponent(agentObjectId(env))) {
         return json({ error: "Not found" }, 404);
       }
       return ownerAgent(env).fetch(request);

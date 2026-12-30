@@ -1,3 +1,6 @@
+# Fresh installs need no identity bindings. To keep an existing installation's
+# Durable Objects and browser profile, set MIPI_AGENT_ID to its original object name.
+# MIPI_OWNER is a legacy fallback. MIPI_TIMEZONE seeds an unset time zone only.
 OPENCODE_API_KEY=
 # Optional (M9): an OpenCode key with usage permission, for the usage readout, when OPENCODE_API_KEY has none. And the
 # OpenCode workspace id, if Go's usage endpoint asks for one.

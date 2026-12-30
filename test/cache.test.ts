@@ -102,11 +102,11 @@ describe("message stamps", () => {
     // Daylight saving time is the zone's, not a fixed offset.
     expect(localTime(Date.UTC(2026, 6, 4, 17, 0), CHICAGO)).toBe("Sat, Jul 4, 2026, 12:00 CDT");
     expect(localTime(at, "Europe/Helsinki")).toBe("Sun, Nov 22, 2026, 20:40 GMT+2");
-    // An invalid or missing zone falls back to the default (America/Chicago).
-    expect(localTime(at, "Not/AZone")).toBe("Sun, Nov 22, 2026, 12:40 CST");
-    expect(localTime(at, undefined)).toBe("Sun, Nov 22, 2026, 12:40 CST");
+    // An invalid or missing zone falls back to UTC.
+    expect(localTime(at, "Not/AZone")).toBe("Sun, Nov 22, 2026, 18:40 UTC");
+    expect(localTime(at, undefined)).toBe("Sun, Nov 22, 2026, 18:40 UTC");
     expect(ownerTimeZone("Europe/Helsinki")).toBe("Europe/Helsinki");
-    expect(ownerTimeZone("Not/AZone")).toBe("America/Chicago");
+    expect(ownerTimeZone("Not/AZone")).toBe("UTC");
   });
 
   it("stamp scheduled deliveries in a form the client still recognizes", () => {

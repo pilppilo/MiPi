@@ -1,3 +1,4 @@
+import { AgentSettings } from "./settings.ts";
 /**
  * Proactive runs (M6): runs started by a reminder rather than by the owner. They may stay quiet when there is
  * nothing to say (`NO_SEND`), but never hide a failure, never swallow a message the owner sent in the same turn, and
@@ -46,7 +47,7 @@ import { type Connectors, connectorsOf, diagOf, type PendingInput } from "./conn
 import type { DiagInput } from "./diag.ts";
 import type { Delivery, DeliveryDestination, DeliveryMessage } from "./delivery.ts";
 import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
-import { chicagoDay } from "../lib/cap-day.ts";
+import { capDay } from "../lib/cap-day.ts";
 import { noticeId } from "../lib/notice-id.ts";
 import { type DailyCapsChange, RUN_CHANGES_KIND } from "../protocol.ts";
 import {
@@ -86,11 +87,9 @@ import { type AddressSources, NO_ADDRESS_SOURCES, seenToCarry } from "./seen-add
 import { BOT_REPLY_KIND, BotHops, isBotWork, maxBotHop } from "./bot-hops.ts";
 import { isSuperseded } from "./worker-epochs.ts";
 
-export { afterNextChicagoMidnight, CAP_ZONE, chicagoDay } from "../lib/cap-day.ts";
-
 const context = BACKGROUND_CONTEXT;
 
-/** Model rounds bot work may take per Chicago day, unless `MIPI_DAILY_RUN_CAP` says otherwise. */
+/** Model rounds bot work may take per local day, unless `MIPI_DAILY_RUN_CAP` says otherwise. */
 export const DEFAULT_DAILY_RUN_CAP = 100;
 /** Tool rounds one run of a reminder or a wake may take: the guard against one that loops. */
 export const RUN_ROUND_LIMIT = 8;
@@ -243,28 +242,36 @@ export async function setRunCap(
   if (state.limit === limit) return;
   state.limit = limit;
   const { cap } = state;
-  if (cap?.noticeSent === true && cap.day === chicagoDay(now) && cap.count < limit) {
+  if (
+    cap?.noticeSent === true &&
+    cap.day === capDay(now, (await tx.doc(AgentSettings)).timeZone) &&
+    cap.count < limit
+  ) {
     cap.noticeSent = false;
     cap.noticeGen = (cap.noticeGen ?? 0) + 1;
   }
 }
 
 /** Today's count, started afresh on a new day. */
-function today(state: ProactiveState, now: number): NonNullable<ProactiveState["cap"]> {
-  const day = chicagoDay(now);
+function today(
+  state: ProactiveState,
+  now: number,
+  zone?: string,
+): NonNullable<ProactiveState["cap"]> {
+  const day = capDay(now, zone);
   if (state.cap?.day !== day) state.cap = { day, count: 0, noticeSent: false };
   return state.cap;
 }
 
 /** Whether today's budget has room for one more model round; changes nothing. */
-export function hasRound(state: ProactiveState, now: number): boolean {
-  const count = state.cap?.day === chicagoDay(now) ? state.cap.count : 0;
+export function hasRound(state: ProactiveState, now: number, zone?: string): boolean {
+  const count = state.cap?.day === capDay(now, zone) ? state.cap.count : 0;
   return count < (state.limit ?? DEFAULT_DAILY_RUN_CAP);
 }
 
 /** Counts one model round if today's budget has room; false at the cap, counting nothing. */
-export function takeRound(state: ProactiveState, now: number): boolean {
-  const cap = today(state, now);
+export function takeRound(state: ProactiveState, now: number, zone?: string): boolean {
+  const cap = today(state, now, zone);
   if (cap.count >= (state.limit ?? DEFAULT_DAILY_RUN_CAP)) return false;
   cap.count += 1;
   return true;
@@ -283,7 +290,7 @@ export async function noticeCap(
   now: number,
 ): Promise<void> {
   if (state.limit === 0) return;
-  const cap = today(state, now);
+  const cap = today(state, now, (await tx.doc(AgentSettings)).timeZone);
   if (cap.noticeSent) return;
   if (
     await delivery.tellOwner(
@@ -341,7 +348,8 @@ export async function expectProactive(
   now: number,
 ): Promise<void> {
   const state = await tx.doc(Proactive);
-  if (isBotWork(expectation.sourceId)) takeRound(state, now);
+  if (isBotWork(expectation.sourceId))
+    takeRound(state, now, (await tx.doc(AgentSettings)).timeZone);
   state.pending = [
     ...state.pending,
     {
@@ -527,8 +535,9 @@ export const RoundBudget = defineTask<
         // pi-ledger L7. Rounds are counted here, after each tool round, because `beforeRequest` can't write. The spend
         // cap and a pause are checked here too, with today's spend measured first (M9).
         const now = runtime.now();
+        const zone = (await tx.doc(AgentSettings)).timeZone;
         const hold =
-          holdOf(await measureSpend(tx, now), now) ??
+          holdOf(await measureSpend(tx, now), now, zone) ??
           (providerHeldUntil(await tx.doc(ProviderLimits), now) === undefined
             ? undefined
             : "provider-limit");
@@ -543,7 +552,7 @@ export const RoundBudget = defineTask<
             ? "run-limit"
             : hold !== undefined
               ? hold
-              : !paused && botWork && !takeRound(state, now) && onlyBotWork
+              : !paused && botWork && !takeRound(state, now, zone) && onlyBotWork
                 ? "daily-cap"
                 : undefined;
         if (reason === undefined) {

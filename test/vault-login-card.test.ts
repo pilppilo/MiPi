@@ -1266,7 +1266,7 @@ describe("a login card's read paths (MIPI-119)", () => {
         type: "input",
         // Names the page the tests fetch, so MiPi has seen it (MIPI-202).
         content: stampInput(
-          "owner",
+          "Owner",
           "read my forum inbox, and https://news.example/today",
           undefined,
         ),

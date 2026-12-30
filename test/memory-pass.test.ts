@@ -1,3 +1,4 @@
+import { AgentSettings } from "../src/agent/settings.ts";
 /**
  * The background memory pass (M8 slice 3): reading the reply, which lines it reads, and the runtime on a real harness
  * with a faux model and its own clock: when it asks the model, when it doesn't, and what it saves.
@@ -45,7 +46,8 @@ import {
   passLines,
   passRequest,
 } from "../src/extensions/builtin/memory/memory-pass.ts";
-import { afterNextChicagoMidnight, chicagoDay, Proactive } from "../src/agent/proactive.ts";
+import { afterNextMidnight, capDay } from "../src/lib/cap-day.ts";
+import { Proactive } from "../src/agent/proactive.ts";
 import { measureSpend, Spend } from "../src/agent/spend.ts";
 import { formatScheduledInstruction } from "../src/protocol.ts";
 import { botInput } from "../src/agent/bot-messages.ts";
@@ -440,7 +442,7 @@ describe("the memory pass", () => {
       await agent.harness.commit(async (tx) => {
         delete (await tx.doc(Spend)).paused;
         (await tx.doc(MemoryPassDoc)).cap = {
-          day: chicagoDay(agent.clock.now),
+          day: capDay(agent.clock.now),
           count: PASS_DAILY_CAP,
         };
       }, ctx);
@@ -448,6 +450,18 @@ describe("the memory pass", () => {
       const capped = await chat(agent, "I like juice.", "web:3");
       idle(agent);
       expect(await agent.pass.pass(capped.id)).toBe(false);
+      const zone = "Asia/Tokyo";
+      await agent.harness.commit(async (tx) => {
+        (await tx.doc(AgentSettings)).timeZone = zone;
+        (await tx.doc(MemoryPassDoc)).cap = {
+          day: capDay(agent.clock.now, zone),
+          count: PASS_DAILY_CAP,
+        };
+      }, ctx);
+      expect(await agent.pass.pass(capped.id)).toBe(false);
+      expect((await marks(agent.harness))[String(capped.id)]).toMatchObject({
+        notBefore: afterNextMidnight(agent.clock.now, zone),
+      });
 
       const plain = await agent.harness.createConversation(
         { ownership: { kind: "ownerless" } },
@@ -647,7 +661,7 @@ describe("the memory pass", () => {
     }
   });
 
-  it("doesn't ask while paused, and waits for Chicago midnight over the spend cap (M9)", async () => {
+  it("doesn't ask while paused, and waits for UTC midnight over the spend cap (M9)", async () => {
     const agent = await openAgent([say("Noted."), lessons("Likes tea")]);
     try {
       const conversation = await chat(agent, "I like tea.", "web:1");
@@ -671,7 +685,7 @@ describe("the memory pass", () => {
       }, ctx);
       expect(await agent.pass.pass(conversation.id)).toBe(false);
       await agent.pass.run();
-      expect(agent.pass.wake().at).toBe(afterNextChicagoMidnight(agent.clock.now));
+      expect(agent.pass.wake().at).toBe(afterNextMidnight(agent.clock.now));
       expect(agent.requests).toHaveLength(1);
     } finally {
       await agent.close();
@@ -689,7 +703,7 @@ describe("the memory pass", () => {
       idle(agent);
       await limit(0);
       expect(await agent.pass.pass(id)).toBe(false);
-      const midnight = afterNextChicagoMidnight(agent.clock.now);
+      const midnight = afterNextMidnight(agent.clock.now);
       expect((await marks(agent.harness))[String(id)]).toMatchObject({
         notBefore: midnight,
         heldFor: "spend-cap",
@@ -698,7 +712,7 @@ describe("the memory pass", () => {
       await agent.harness.commit(async (tx) => {
         const proactive = await tx.doc(Proactive);
         proactive.limit = 1;
-        proactive.cap = { day: chicagoDay(agent.clock.now), count: 1, noticeSent: false };
+        proactive.cap = { day: capDay(agent.clock.now), count: 1, noticeSent: false };
       }, ctx);
       await limit(1);
       await agent.pass.start();
@@ -720,6 +734,34 @@ describe("the memory pass", () => {
       expect(await agent.pass.pass(id)).toBe(true);
       expect((await memory(agent.harness)).lessons).toHaveLength(1);
       expect((await marks(agent.harness))[String(id)]).not.toHaveProperty("heldFor");
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it("keeps a daily-cap wait when the zone that already applied is saved (MDIST-6)", async () => {
+    const agent = await openAgent([say("Noted.")]);
+    try {
+      const { id } = await chat(agent, "I like tea.", "web:1");
+      idle(agent);
+      await agent.harness.commit(async (tx) => {
+        (await tx.doc(MemoryPassDoc)).cap = {
+          day: capDay(agent.clock.now),
+          count: PASS_DAILY_CAP,
+        };
+      }, ctx);
+      expect(await agent.pass.pass(id)).toBe(false);
+      const wakeIn = async (zone: string) => {
+        await agent.harness.commit(async (tx) => {
+          (await tx.doc(AgentSettings)).timeZone = zone;
+        }, ctx);
+        await agent.pass.start();
+        return agent.pass.wake().at;
+      };
+      const midnight = afterNextMidnight(agent.clock.now);
+      expect(await wakeIn("UTC")).toBe(midnight);
+      // Another zone has another midnight, so the pass looks again.
+      expect(await wakeIn("Asia/Tokyo")).toBeLessThan(midnight);
     } finally {
       await agent.close();
     }

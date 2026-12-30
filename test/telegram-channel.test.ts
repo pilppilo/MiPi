@@ -87,6 +87,7 @@ interface Agent {
 }
 
 interface AgentOptions {
+  readonly profile?: { ownerName: string; timeZone: string };
   readonly responses?: readonly FauxResponseStep[];
   readonly planResetAt?: number;
   readonly send?: SendBehaviour;
@@ -168,8 +169,12 @@ async function openAgent(
   const channel = new TelegramChannelRuntime({
     diag: { emit: (event) => diag.push(event) },
     harness,
-    owner: "jerome",
-    timeZone: "America/Chicago",
+    get owner() {
+      return options.profile?.ownerName ?? "jerome";
+    },
+    get timeZone() {
+      return options.profile?.timeZone ?? "America/Chicago";
+    },
     profile: "default",
     profiles: PROFILES,
     version: "0.0.0-test",
@@ -650,7 +655,9 @@ describe("Telegram /bot (COD-197)", () => {
           );
           return fauxAssistantMessage([fauxText(text)]);
         };
+      const profile = { ownerName: "jerome", timeZone: "America/Chicago" };
       const agent = await openAgent(storage, {
+        profile,
         responses: [reply("Milk noted."), reply("Eggs noted."), reply("Milk and eggs.")],
       });
       try {
@@ -671,9 +678,15 @@ describe("Telegram /bot (COD-197)", () => {
           )
         ).wait(ctx);
         await agent.settle();
+        profile.ownerName = "Sam";
+        profile.timeZone = "Asia/Tokyo";
+        const editedAt = clock.now;
         await agent.channel.admit(text(3, "What's on the list?"));
         await agent.settle();
 
+        expect(seen.at(-1)?.at(-1)).toBe(
+          stampInput("Sam", "What's on the list?", "Asia/Tokyo", editedAt),
+        );
         // One transcript, both doors' messages in order, as the web shows it.
         expect(await userTexts(agent.harness, groceries)).toEqual([
           "Add milk",

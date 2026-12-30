@@ -51,11 +51,11 @@ export type AddressToolKind = "found" | "answered";
 /** Where a composition's addresses come from. */
 export type AddressSources = {
   readonly tools: ReadonlyMap<string, AddressToolKind>;
-  /** The owner's name as their messages are stamped (`ownerName`): only an exact match is the owner's message. */
-  readonly owner: string;
+  /** The names the owner's messages are stamped with (`ownerNames`): only an exact match is the owner's message. */
+  readonly owners: readonly string[];
 };
 
-export const NO_ADDRESS_SOURCES: AddressSources = { tools: new Map(), owner: "" };
+export const NO_ADDRESS_SOURCES: AddressSources = { tools: new Map(), owners: [] };
 
 const bound = new WeakMap<Extension, AddressSources>();
 
@@ -115,14 +115,14 @@ const hashesOf = (url: URL): string[] => {
 const newest = (hashes: ReadonlySet<string>, max: number): string[] => [...hashes].slice(-max);
 
 /** What the owner wrote in an entry: their message, or the instruction of a reminder. Neither for any other sender. */
-function ownersText(entry: EntryRecord, owner: string): string | undefined {
+function ownersText(entry: EntryRecord, names: readonly string[]): string | undefined {
   if (!UserEntry.is(entry)) return undefined;
   const message = entry.model?.[0];
   if (message?.role !== "user") return undefined;
   const { text, stamp } = parseStamp(userInputText(message.content));
   // A reminder's instruction is the owner's own, or was approved word for word where the chat held private data.
   if (stamp === undefined) return parseScheduledInstruction(text);
-  return stamp.speaker === owner ? text : undefined;
+  return names.includes(stamp.speaker) ? text : undefined;
 }
 
 type Known = {
@@ -168,7 +168,7 @@ async function current(
         brought = new Set(carried.map(([hash]) => hash));
         continue;
       }
-      const owners = ownersText(entry, sources.owner);
+      const owners = ownersText(entry, sources.owners);
       if (owners !== undefined) {
         for (const { url } of addressesIn(owners, { bareHosts: true })) add(url);
         continue;

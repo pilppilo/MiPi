@@ -8,24 +8,8 @@
  */
 import { formatStamp } from "../protocol.ts";
 
-export const DEFAULT_TIME_ZONE = "America/Chicago";
-
-/**
- * The owner's time zone (`MIPI_TIMEZONE`) for one agent. Passed explicitly, never kept in module state, so two agents
- * or two tests can't change each other's stamps. Invalid or missing zones fall back to `DEFAULT_TIME_ZONE`.
- */
-export function ownerTimeZone(timeZone: string | undefined): string {
-  return timeZone !== undefined && isTimeZone(timeZone) ? timeZone : DEFAULT_TIME_ZONE;
-}
-
-function isTimeZone(timeZone: string): boolean {
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone });
-    return true;
-  } catch {
-    return false;
-  }
-}
+import { ownerTimeZone } from "../lib/when.ts";
+export { DEFAULT_TIME_ZONE, ownerTimeZone } from "../lib/when.ts";
 
 /** `Sun, Nov 22, 2026, 12:40 CST`: minute precision, with the zone. An invalid zone falls back to the default. */
 export function localTime(at: number, timeZone: string | undefined): string {

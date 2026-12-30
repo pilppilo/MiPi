@@ -120,7 +120,7 @@ async function openAgent(sql: SqlStorage, fetcher: (request: Request) => Respons
   const input = { text: "go" };
   /** The owner names an address in the next turns' messages, so MiPi has seen it (MIPI-202). */
   const ownerNames = (url: string) => {
-    input.text = stampInput("owner", `Read ${url}`, undefined);
+    input.text = stampInput("Owner", `Read ${url}`, undefined);
   };
   const turn = async (
     id: ConversationId,

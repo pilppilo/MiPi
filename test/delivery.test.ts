@@ -16,7 +16,7 @@ import { BotHops } from "../src/agent/bot-hops.ts";
 import { BotReplies } from "../src/agent/bot-messages.ts";
 import { CAP_NOTICE, Proactive, reconcileAnswers } from "../src/agent/proactive.ts";
 import { Spend, SPEND_NOTICE } from "../src/agent/spend.ts";
-import { chicagoDay } from "../src/lib/cap-day.ts";
+import { capDay } from "../src/lib/cap-day.ts";
 import { TelegramOutbox } from "../src/doors/telegram/outbox.ts";
 import { TelegramChannel } from "../src/doors/telegram/state.ts";
 import { WebPushOutbox } from "../src/doors/web-push/outbox.ts";
@@ -133,8 +133,8 @@ describe("delivery", () => {
         // The run cap used up and the spend cap reached, both today.
         const proactive = await tx.doc(Proactive);
         proactive.limit = 1;
-        proactive.cap = { day: chicagoDay(NOON), count: 1, noticeSent: false };
-        Object.assign(await tx.doc(Spend), { day: chicagoDay(NOON), spent: 2, limit: 1 });
+        proactive.cap = { day: capDay(NOON), count: 1, noticeSent: false };
+        Object.assign(await tx.doc(Spend), { day: capDay(NOON), spent: 2, limit: 1 });
       }, ctx);
 
       // A crash after the notice was enqueued, before the commit ends: nothing of it is stored.
@@ -159,11 +159,11 @@ describe("delivery", () => {
       }
       const replies = (await harness.snapshot(TelegramOutbox, ctx))?.replies ?? [];
       expect(replies.map(({ id, chatId, chunks }) => [id, chatId, chunks[0]?.text])).toEqual([
-        [`cap:${chicagoDay(NOON)}`, CHAT, CAP_NOTICE],
-        [`spend-cap:${chicagoDay(NOON)}`, CHAT, SPEND_NOTICE],
+        [`cap:${capDay(NOON)}`, CHAT, CAP_NOTICE],
+        [`spend-cap:${capDay(NOON)}`, CHAT, SPEND_NOTICE],
       ]);
       expect((await harness.snapshot(Proactive, ctx))?.cap?.noticeSent).toBe(true);
-      expect((await harness.snapshot(Spend, ctx))?.noticeDay).toBe(chicagoDay(NOON));
+      expect((await harness.snapshot(Spend, ctx))?.noticeDay).toBe(capDay(NOON));
     } finally {
       await harness.close(ctx);
     }

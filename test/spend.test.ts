@@ -1,3 +1,4 @@
+import { refreshCapClock } from "../src/agent/gates.ts";
 /**
  * The daily spend cap and the pause switch (M9, COD-193): today's spend measured from every conversation's `pi.usage`,
  * the cap holding reminders and their runs, and `MIPI_PAUSED` holding everything. MiPi's real harness with a faux
@@ -11,7 +12,8 @@ import {
 import type { Usage } from "@earendil-works/pi-ai";
 import { type Harness, recordUsage, UsageDoc } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
-import { afterNextChicagoMidnight, CAP_NOTICE, Proactive } from "../src/agent/proactive.ts";
+import { AgentSettings } from "../src/agent/settings.ts";
+import { CAP_NOTICE, Proactive } from "../src/agent/proactive.ts";
 import {
   holdOf,
   measureSpend,
@@ -24,7 +26,7 @@ import {
 } from "../src/agent/spend.ts";
 import { BATCH_WINDOW_MS } from "../src/doors/telegram/channel.ts";
 import { TelegramChannel } from "../src/doors/telegram/state.ts";
-import { chicagoDay } from "../src/lib/cap-day.ts";
+import { capDay, afterNextMidnight } from "../src/lib/cap-day.ts";
 import {
   type ReminderInput,
   ScheduledReminder,
@@ -148,7 +150,7 @@ describe("settings", () => {
   });
 
   it("holds background work when paused, or once today's spend reaches the cap", () => {
-    const day = chicagoDay(NOON);
+    const day = capDay(NOON);
     expect(holdOf({ spent: 5 }, NOON)).toBeUndefined();
     expect(holdOf({ spent: 0.99, day, limit: 1 }, NOON)).toBeUndefined();
     expect(holdOf({ spent: 1, day, limit: 1 }, NOON)).toBe("spend-cap");
@@ -205,7 +207,7 @@ describe("measuring", () => {
         }, ctx);
         await spendOn(harness, root.id, 3);
         expect(await measure(harness)).toMatchObject({
-          day: chicagoDay(NOON),
+          day: capDay(NOON),
           spent: 0,
           lastTotal: 3,
         });
@@ -242,13 +244,16 @@ describe("measuring", () => {
       try {
         const { harness } = agent;
         const root = await harness.root(ctx);
+        await harness.commit(async (tx) => {
+          (await tx.doc(AgentSettings)).timeZone = ZONE;
+        }, ctx);
         await measure(harness, late);
         await spendOn(harness, root.id, 0.4);
         expect(await measure(harness, late)).toMatchObject({ day: "2026-11-01", spent: 0.4 });
-        const next = afterNextChicagoMidnight(late);
+        const next = afterNextMidnight(late, ZONE);
         expect(next).toBe(Date.UTC(2026, 10, 2, 6, 0, 1));
         // Before any measure on the new day, it has spent nothing.
-        expect(spentToday((await harness.snapshot(Spend, ctx))!, next)).toBe(0);
+        expect(spentToday((await harness.snapshot(Spend, ctx))!, next, ZONE)).toBe(0);
         await spendOn(harness, root.id, 0.1);
         expect(await measure(harness, next)).toMatchObject({ day: "2026-11-02" });
         expect((await harness.snapshot(Spend, ctx))?.spent).toBeCloseTo(0.1, 10);
@@ -324,8 +329,18 @@ describe("the spend cap", () => {
         await agent.advance(60_000);
         const waiting = await reminders(agent.harness);
         expect(waiting.find(({ input }) => input.id === "reminder:web")?.checkpoint).toMatchObject({
-          at: afterNextChicagoMidnight(clock.now),
+          at: afterNextMidnight(clock.now),
         });
+        const zone = "Europe/Paris";
+        await agent.harness.commit(async (tx) => {
+          (await tx.doc(AgentSettings)).timeZone = zone;
+          await refreshCapClock(tx, zone);
+        }, ctx);
+        await agent.advance(1000);
+        expect(
+          (await reminders(agent.harness)).find(({ input }) => input.id === "reminder:web")
+            ?.checkpoint,
+        ).toMatchObject({ at: afterNextMidnight(clock.now, zone) });
         expect(waiting.find(({ input }) => input.id === "reminder:rep")?.checkpoint).toMatchObject({
           sent: 0,
           skippedCap: 1,
@@ -453,7 +468,7 @@ describe("pause", () => {
         ]);
         const waiting = await reminders(agent.harness);
         expect(waiting.find(({ input }) => input.id === "reminder:web")?.checkpoint).toMatchObject({
-          at: afterNextChicagoMidnight(clock.now),
+          at: afterNextMidnight(clock.now),
         });
         expect(waiting.find(({ input }) => input.id === "reminder:rep")?.checkpoint).toMatchObject({
           sent: 0,

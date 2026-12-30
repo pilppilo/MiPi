@@ -18,7 +18,7 @@ import { TelegramOutbox } from "../src/doors/telegram/outbox.ts";
 import { TelegramChannel } from "../src/doors/telegram/state.ts";
 import { WebPushOutbox } from "../src/doors/web-push/outbox.ts";
 import { WebPushSubscriptions } from "../src/doors/web-push/state.ts";
-import { chicagoDay } from "../src/lib/cap-day.ts";
+import { capDay } from "../src/lib/cap-day.ts";
 import { parseClientCommand } from "../src/protocol.ts";
 
 const NOON = Date.UTC(2026, 11, 21, 18);
@@ -88,7 +88,7 @@ describe("a raised cap reached again the same day", () => {
   it("tells the owner again, under a new id, only when the new cap left room", async () => {
     const { harness, commit, connectors } = await open();
     const { delivery } = connectors;
-    const day = chicagoDay(NOON);
+    const day = capDay(NOON);
     const ids = async () =>
       (await harness.snapshot(TelegramOutbox, ctx))?.replies.map(({ id }) => id) ?? [];
     /** The cap notices queued for the owner's device; the owner's own warning goes only where they wrote. */
@@ -153,7 +153,7 @@ describe("a raised cap reached again the same day", () => {
       );
 
       // The next day starts with plain ids.
-      const next = chicagoDay(NOON + DAY);
+      const next = capDay(NOON + DAY);
       await commit(async (tx) => {
         (await tx.doc(Proactive)).cap = { day: next, count: 60, noticeSent: false };
         Object.assign(await tx.doc(Spend), { day: next, spent: 5 });
@@ -179,7 +179,7 @@ describe("replies a cap held", () => {
     await commit(async (tx) => {
       const proactive = await tx.doc(Proactive);
       proactive.limit = limit;
-      proactive.cap = { day: chicagoDay(Date.now()), count: limit, noticeSent: true };
+      proactive.cap = { day: capDay(Date.now()), count: limit, noticeSent: true };
       (await tx.doc(BotReplies)).pending = [
         { id: "answer:1", target: mainId, name: "Walker", text: "Done.", hop: 1 },
       ] as never;
@@ -283,9 +283,7 @@ describe("replies a cap held", () => {
       await agent.answers.releaseHeldReplies();
       expect(await agent.waiting()).toBe(1);
       const replies = (await agent.harness.snapshot(TelegramOutbox, ctx))?.replies ?? [];
-      expect(replies.map(({ id }) => id)).toEqual(
-        cap === 0 ? [] : [`cap:${chicagoDay(Date.now())}`],
-      );
+      expect(replies.map(({ id }) => id)).toEqual(cap === 0 ? [] : [`cap:${capDay(Date.now())}`]);
     } finally {
       await agent.close();
     }

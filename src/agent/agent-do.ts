@@ -1,3 +1,4 @@
+import { knownZone, zoneName } from "../lib/when.ts";
 import { admitChecked, imageBytes } from "./admission.ts";
 import { fromBase64 } from "../lib/vault-key.ts";
 import { MAX_IMAGE, raster } from "../lib/chat-images.ts";
@@ -96,7 +97,8 @@ import {
   AgentSettings,
   configureModel,
   DEFAULT_THINKING_LEVEL,
-  type ModelDefaults,
+  type AgentDefaults,
+  renameOwner,
   withOwnHost,
   withOwnOrigin,
 } from "./settings.ts";
@@ -149,7 +151,7 @@ import {
   SPEND_DOC_KIND,
 } from "./spend.ts";
 import { bindLimitRecorder, PROVIDER_LIMIT_DOC_KIND } from "./limits.ts";
-import { isPausedNow } from "./gates.ts";
+import { isPausedNow, refreshCapClock } from "./gates.ts";
 import { AnswerSettlement } from "./answers.ts";
 import { type LaneCaps, readHolds, readUsage, SessionHoldsTracker } from "./usage.ts";
 import { ProviderUsageCache } from "./providers.ts";
@@ -558,7 +560,13 @@ export class MipiAgent extends DurableObject<Env> {
   /** The agent as composed at the last start: core, the built-in extensions, the profile table. */
   #composition: AgentComposition | undefined;
   #modelList!: ModelList;
-  #modelDefaults: Readonly<ModelDefaults> = {};
+  #modelDefaults: Readonly<AgentDefaults> = {};
+  get #ownerProfile() {
+    return {
+      ownerName: ownerName(this.#modelDefaults.ownerName ?? this.env.MIPI_OWNER),
+      timeZone: ownerTimeZone(this.#modelDefaults.timeZone),
+    };
+  }
   /** Applies the owner's provider settings to `#models` (COD-270). Made once per `#models`: it remembers the defaults. */
   #providers: ProviderRuntime | undefined;
   #providerConfig: ProviderConfig = EMPTY_PROVIDER_CONFIG;
@@ -2215,10 +2223,13 @@ export class MipiAgent extends DurableObject<Env> {
         this.#diag,
       );
       // Tasks (scheduled deliveries) read the owner's time zone from the session, not from module state.
-      const timeZone = ownerTimeZone(this.env.MIPI_TIMEZONE);
+      const timeZone = this.env.MIPI_TIMEZONE;
       await harness.commit(async (tx) => {
         const settings = await tx.doc(AgentSettings);
-        if (settings.timeZone !== timeZone) settings.timeZone = timeZone;
+        if (settings.timeZone !== undefined && !knownZone(settings.timeZone))
+          delete settings.timeZone;
+        if (settings.timeZone === undefined && timeZone !== undefined && knownZone(timeZone))
+          settings.timeZone = zoneName(timeZone);
       }, BACKGROUND_CONTEXT);
       const agentSettings = await harness.snapshot(AgentSettings, BACKGROUND_CONTEXT);
       this.#modelDefaults = agentSettings ?? {};
@@ -2335,7 +2346,7 @@ export class MipiAgent extends DurableObject<Env> {
               change.record.kind === AGENT_SETTINGS_KIND
             ) {
               // The published settings revision is immutable, committed, and available to synchronous policy reads.
-              this.#modelDefaults = change.value as Readonly<ModelDefaults>;
+              this.#modelDefaults = change.value as Readonly<AgentDefaults>;
             }
             if (change.type === "entry") {
               const { conversationId, id } = change.value;
@@ -2360,7 +2371,8 @@ export class MipiAgent extends DurableObject<Env> {
           const holdsMayChange = publication.changes.some(
             (change) =>
               change.type === "document" &&
-              (change.record?.kind === SPEND_DOC_KIND ||
+              (change.record?.kind === AGENT_SETTINGS_KIND ||
+                change.record?.kind === SPEND_DOC_KIND ||
                 change.record?.kind === PROVIDER_LIMIT_DOC_KIND),
           );
           if (this.#connections().length > 0 && holdsMayChange && !botsChanged) {
@@ -2460,10 +2472,15 @@ export class MipiAgent extends DurableObject<Env> {
       await this.#applyDailyRunCap(harness);
       await this.#applySpendSettings(harness);
       await this.#restoreViews();
+      const profile = () => this.#ownerProfile;
       const telegram = new TelegramChannelRuntime({
         harness,
-        owner: ownerName(this.env.MIPI_OWNER),
-        timeZone: this.env.MIPI_TIMEZONE,
+        get owner() {
+          return profile().ownerName;
+        },
+        get timeZone() {
+          return profile().timeZone;
+        },
         profile: startingProfile("telegram", profileOrDefault(this.env.MIPI_PROFILE)),
         profiles,
         version: MIPI_VERSION,
@@ -2594,7 +2611,9 @@ export class MipiAgent extends DurableObject<Env> {
       this.#relay = new RelayRuntime({
         harness,
         providers: composition.providers,
-        timeZone: this.env.MIPI_TIMEZONE,
+        get timeZone() {
+          return profile().timeZone;
+        },
         profile: startingProfile("relay", profileOrDefault(this.env.MIPI_PROFILE)),
         profiles,
         armAlarm: () => this.#alarm.schedule({ ...harness.wake(), active: true }),
@@ -2919,7 +2938,7 @@ export class MipiAgent extends DurableObject<Env> {
     const client = pair[0];
     const server = pair[1];
     this.ctx.acceptWebSocket(server, [WEB_SOCKET_TAG]);
-    setConnectionState(server, { username: ownerName(this.env.MIPI_OWNER) });
+    setConnectionState(server, { username: this.#ownerProfile.ownerName });
     try {
       await this.#connect(server);
       this.#diag.emit({
@@ -3603,9 +3622,9 @@ export class MipiAgent extends DurableObject<Env> {
         await this.#alarm.schedule({ ...this.#harness.wake(), active: true });
 
         const text = stampInput(
-          ownerName(this.env.MIPI_OWNER),
+          this.#ownerProfile.ownerName,
           command.content,
-          this.env.MIPI_TIMEZONE,
+          this.#ownerProfile.timeZone,
         );
         const submission = await this.#runControl!.exclusive(conversation.id, () =>
           this.#harness.commit(async (tx) => {
@@ -3699,7 +3718,7 @@ export class MipiAgent extends DurableObject<Env> {
           conversation,
           command.submissionId,
           webRequest(command.requestId),
-          (text) => stampInput(ownerName(this.env.MIPI_OWNER), text, this.env.MIPI_TIMEZONE),
+          (text) => stampInput(this.#ownerProfile.ownerName, text, this.#ownerProfile.timeZone),
         );
         this.#send(socket, {
           type: "command.result",
@@ -3760,8 +3779,21 @@ export class MipiAgent extends DurableObject<Env> {
           }
           // Back to the lane's model: it must still be there (a provider setting may have turned it off).
           if (defaultModel === null) this.#requireModel(this.#composition!.fallbackModel);
-          const committed = await this.#harness.commit(async (tx): Promise<ModelDefaults> => {
+          let zoneChanged = false;
+          const committed = await this.#harness.commit(async (tx): Promise<AgentDefaults> => {
             const settings = await tx.doc(AgentSettings);
+            if (command.ownerProfile !== undefined) {
+              renameOwner(
+                settings,
+                ownerName(settings.ownerName ?? this.env.MIPI_OWNER),
+                command.ownerProfile.ownerName,
+              );
+              zoneChanged = ownerTimeZone(settings.timeZone) !== command.ownerProfile.timeZone;
+              if (zoneChanged) {
+                await refreshCapClock(tx, command.ownerProfile.timeZone);
+              }
+              settings.timeZone = command.ownerProfile.timeZone;
+            }
             if (defaultModel === null) delete settings.defaultModel;
             else if (defaultModel !== undefined) settings.defaultModel = { ...defaultModel };
             if (defaultThinkingLevel === null) delete settings.defaultThinkingLevel;
@@ -3770,6 +3802,10 @@ export class MipiAgent extends DurableObject<Env> {
             if (compaction === null) delete settings.compaction;
             else if (compaction !== undefined) settings.compaction = { ...compaction };
             return {
+              ownerName: settings.ownerName,
+              pastOwnerNames:
+                settings.pastOwnerNames === undefined ? undefined : [...settings.pastOwnerNames],
+              timeZone: settings.timeZone,
               defaultModel:
                 settings.defaultModel === undefined ? undefined : { ...settings.defaultModel },
               defaultThinkingLevel: settings.defaultThinkingLevel,
@@ -3778,6 +3814,18 @@ export class MipiAgent extends DurableObject<Env> {
             };
           }, BACKGROUND_CONTEXT);
           this.#modelDefaults = committed;
+          if (command.ownerProfile !== undefined) {
+            for (const connection of this.#connections()) {
+              const state = connectionState(connection);
+              if (state !== undefined)
+                setConnectionState(connection, {
+                  ...state,
+                  username: command.ownerProfile.ownerName,
+                });
+            }
+            // The wake already counts what `refreshCapClock` woke, so an idle agent gets no heartbeat.
+            if (zoneChanged) await this.#alarm.schedule(this.#harness.wake());
+          }
           const options = await this.#options(committed);
           this.#broadcast({ type: "options.updated", options });
           this.#send(socket, {
@@ -3801,7 +3849,7 @@ export class MipiAgent extends DurableObject<Env> {
             // Pure: the next config, and the provider whose Vault key must go with this change. It runs on a
             // snapshot before the commit and again inside it, so it must not write anything (raw Vault SQL included).
             const plan = (
-              settings: Readonly<ModelDefaults & { ownHosts?: readonly string[] }>,
+              settings: Readonly<AgentDefaults & { ownHosts?: readonly string[] }>,
               stored: unknown,
               report: (error: unknown) => void,
             ): { readonly next: ProviderConfig; readonly removeKey?: string } => {
@@ -4227,7 +4275,7 @@ export class MipiAgent extends DurableObject<Env> {
   }
 
   /** What the web pickers offer. A failed live model list leaves the model picker empty, with the reason. */
-  async #options(committed?: Readonly<ModelDefaults>): Promise<ModelOptions> {
+  async #options(committed?: Readonly<AgentDefaults>): Promise<ModelOptions> {
     let models: ModelOptions["models"] = [];
     let modelsError: string | undefined;
     let live: ReadonlySet<string> = new Set();
@@ -4320,6 +4368,7 @@ export class MipiAgent extends DurableObject<Env> {
       ),
     );
     return {
+      ownerProfile: this.#ownerProfile,
       models,
       profiles,
       providers,

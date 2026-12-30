@@ -1,3 +1,4 @@
+import { AgentSettings } from "../../../agent/settings.ts";
 import { RAW_ENTRY_BATCH } from "../../../agent/entry-pages.ts";
 /**
  * The background memory pass (M8 slice 3): once a conversation has been idle for `MEMORY_IDLE_MS`, one short request to
@@ -49,7 +50,8 @@ import {
 } from "../../../agent/gates.ts";
 import { sideCall, usageKey } from "../../../agent/side-calls.ts";
 import { listVisible, OWNER_SCOPE, visiblePage } from "../../../agent/visibility.ts";
-import { afterNextChicagoMidnight, chicagoDay } from "../../../lib/cap-day.ts";
+import { afterNextMidnight, capDay } from "../../../lib/cap-day.ts";
+import { ownerTimeZone } from "../../../lib/when.ts";
 import { entryTouches } from "../../../agent/untrusted.ts";
 import type { Origins } from "../../../agent/origin.ts";
 import type { CommitChanges } from "../../../agent/wake-sources.ts";
@@ -65,7 +67,7 @@ type Tx = Parameters<typeof configure>[0];
 export const MEMORY_IDLE_MS = 30 * 60_000;
 /** The most lessons one pass saves. */
 export const PASS_MAX_LESSONS = 3;
-/** Passes that call the model, per Chicago day, across all conversations. */
+/** Passes that call the model, per local day, across all conversations. */
 export const PASS_DAILY_CAP = 20;
 /** How much of the range the model reads, newest first, in characters. */
 export const PASS_READ_CHARS = 40_000;
@@ -87,7 +89,9 @@ export type PassMark = {
    * `notBefore` waits for the spend cap, so it counts only while the cap holds (MIPI-180): the owner may raise it before
    * midnight. An older build ignores this and waits.
    */
-  heldFor?: "spend-cap";
+  heldFor?: "spend-cap" | "daily-cap";
+  /** The zone whose midnight `notBefore` waits for; absent on a mark an older build wrote. */
+  heldZone?: string;
 };
 
 export type MemoryPassState = {
@@ -235,23 +239,29 @@ function dueAt(
   mark: PassMark | undefined,
   /** Whether the spend cap holds now: a wait for it ends with it, whatever time was stored. */
   spendHeld: boolean,
+  zone: string,
 ): number | undefined {
   if (activity.entry <= (mark?.entry ?? 0)) return undefined;
-  const over = mark?.heldFor === "spend-cap" && !spendHeld;
+  const over =
+    (mark?.heldFor === "spend-cap" && !spendHeld) ||
+    (mark?.heldFor !== undefined && ownerTimeZone(mark.heldZone) !== zone);
   return Math.max(activity.at + MEMORY_IDLE_MS, over ? 0 : (mark?.notBefore ?? 0));
 }
 
-/** A mark put off until `notBefore`: its failures stay, and only a wait for the spend cap is tagged as one. */
+/** A mark put off until `notBefore`: its failures stay, and only a wait for a daily cap is tagged as one. */
 const putOff = (
   mark: PassMark | undefined,
   entry: number,
   notBefore: number,
-  hold?: Hold,
+  hold?: Hold | "daily-cap",
+  zone?: string,
 ): PassMark => ({
   entry,
   ...(mark?.failures === undefined ? {} : { failures: mark.failures }),
   notBefore,
-  ...(hold === "spend-cap" ? { heldFor: hold } : {}),
+  ...(hold === "spend-cap" || hold === "daily-cap"
+    ? { heldFor: hold, ...(zone === undefined ? {} : { heldZone: zone }) }
+    : {}),
 });
 
 /** What a pass decided before any request. */
@@ -294,7 +304,8 @@ export async function planPass(
   const mark = markOf(state, conversationId);
   const activity = await newestActivity(tx, conversationId);
   if (activity === undefined) return { kind: "skip", reason: "empty" };
-  const due = dueAt(activity, mark, (await heldAsMeasured(tx, now)) === "spend-cap");
+  const zone = ownerTimeZone((await tx.doc(AgentSettings)).timeZone);
+  const due = dueAt(activity, mark, (await heldAsMeasured(tx, now)) === "spend-cap", zone);
   if (due === undefined) return { kind: "skip", reason: "nothing new" };
   if (due > now) return { kind: "later", at: due, reason: "not idle yet" };
   // Moves the mark past a range that has nothing to save, in this commit.
@@ -347,24 +358,24 @@ export async function planPass(
   if (external) return advance(to, "external input");
   if (!hasUser) return advance(to, "no message from a person");
   // The range waits in these cases, so what was said in it can still be saved later.
-  const wait = (at: number, reason: string, hold?: Hold): PassPlan => {
-    setMark(state, conversationId, putOff(mark, from, at, hold));
+  const wait = (at: number, reason: string, hold?: Hold | "daily-cap"): PassPlan => {
+    setMark(state, conversationId, putOff(mark, from, at, hold, zone));
     return { kind: "later", at, reason };
   };
   const memory = await tx.doc(MemoryDoc);
   // Full: nothing is written, and the wake leaves the pass out until a lesson is forgotten (`#earliest`), so it never
   // wakes just to wait again.
   if (memory.lessons.length >= MAX_LESSONS) return { kind: "skip", reason: "memory full" };
-  // Paused (`MIPI_PAUSED`): as above. Over the spend cap: the range waits for Chicago midnight (M9), or until
+  // Paused (`MIPI_PAUSED`): as above. Over the spend cap: the range waits for local midnight (M9), or until
   // the owner raises the cap (`heldFor`).
   const hold = await heldAsMeasured(tx, now);
   if (hold === "paused") return { kind: "skip", reason: "paused" };
   if (hold !== undefined)
     return wait(await heldUntil(tx, hold, now), hold === "spend-cap" ? "spend cap" : hold, hold);
-  // Today's passes used: the range waits for Chicago midnight, so the alarm doesn't come straight back for it.
-  const day = chicagoDay(now);
+  // Today's passes used: the range waits for local midnight, so the alarm doesn't come straight back for it.
+  const day = capDay(now, zone);
   const used = state.cap?.day === day ? state.cap.count : 0;
-  if (used >= PASS_DAILY_CAP) return wait(afterNextChicagoMidnight(now), "daily cap");
+  if (used >= PASS_DAILY_CAP) return wait(afterNextMidnight(now, zone), "daily cap", "daily-cap");
   state.cap = { day, count: used + 1 };
   return {
     kind: "ask",
@@ -505,10 +516,11 @@ export class MemoryPassRuntime {
     const { harness } = this.#options;
     const memory = await harness.snapshot(MemoryDoc, context);
     if ((memory?.lessons.length ?? 0) >= MAX_LESSONS) return undefined;
-    // Paused: no wake until the agent starts again unpaused. Over the spend cap: nothing before Chicago midnight (M9).
+    // Paused: no wake until the agent starts again unpaused. Over the spend cap: nothing before local midnight (M9).
     const hold = await backgroundHoldNow(harness, this.#now());
     if (hold.paused) return undefined;
     const notBefore = hold.until;
+    const zone = ownerTimeZone((await harness.snapshot(AgentSettings, context))?.timeZone);
     const state = (await harness.snapshot(MemoryPassDoc, context)) ?? { marks: {} };
     // Closed meanwhile (an export or restore began): no commit into a closing harness.
     if (this.#closed) return undefined;
@@ -529,7 +541,7 @@ export class MemoryPassRuntime {
     }, context);
     let earliest: number | undefined;
     for (const { id, entry, at: activeAt } of activities) {
-      const at = dueAt({ entry, at: activeAt }, markOf(state, id), hold.spendHeld);
+      const at = dueAt({ entry, at: activeAt }, markOf(state, id), hold.spendHeld, zone);
       if (at !== undefined && (earliest === undefined || at < earliest)) earliest = at;
     }
     return earliest === undefined || notBefore === undefined
@@ -642,7 +654,8 @@ export class MemoryPassRuntime {
           const now = this.#now();
           const hold = await heldAsMeasured(tx, now);
           const until = hold === undefined ? now : await heldUntil(tx, hold, now);
-          setMark(state, conversationId, putOff(mark, plan.from, until, hold));
+          const zone = ownerTimeZone((await tx.doc(AgentSettings)).timeZone);
+          setMark(state, conversationId, putOff(mark, plan.from, until, hold, zone));
           return;
         }
         const failures = (mark?.failures ?? 0) + 1;

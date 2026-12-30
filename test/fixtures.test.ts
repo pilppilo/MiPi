@@ -1,3 +1,4 @@
+import { AgentSettings } from "../src/agent/settings.ts";
 /// <reference types="vite/client" />
 /**
  * Every committed fixture database (`test/fixtures/db/*.json`, one per release from 0.1.0-beta.1) restored into a
@@ -206,6 +207,7 @@ describe("fixture databases", () => {
           ctx,
         );
         try {
+          expect((await harness.snapshot(AgentSettings, ctx))?.timeZone).toBe("America/Chicago");
           const lessons = (await harness.snapshot(MemoryDoc, ctx))?.lessons ?? [];
           expect(lessons.map(({ text }) => text)).toEqual(
             expect.arrayContaining(["The owner drinks tea, not coffee."]),

@@ -6,6 +6,7 @@ import type { CompactionPolicy, ModelRef, ModelThinkingLevel } from "./pi/shared
 import { AgentDoc, configure, type ConversationId, type Tx, defineDoc } from "./pi/durable.ts";
 import { clampThinkingLevel, type Api, type Model } from "./pi/models.ts";
 import { conversationCompaction } from "./pi/compaction.ts";
+import { ownerName } from "../lib/identity.ts";
 
 export type ModelDefaults = {
   defaultModel?: ModelRef;
@@ -13,13 +14,36 @@ export type ModelDefaults = {
   compaction?: Partial<CompactionPolicy>;
 };
 
+export type AgentDefaults = ModelDefaults & {
+  ownerName?: string;
+  /** Names the owner's older messages are stamped with, so a rename never makes them someone else's. */
+  pastOwnerNames?: string[];
+  timeZone?: string;
+};
+
+/** Saves the owner's new name and remembers the one their messages carried until now. */
+export function renameOwner(settings: AgentDefaults, current: string, next: string): void {
+  settings.ownerName = next;
+  if (current === next) return;
+  const past = settings.pastOwnerNames ?? [];
+  if (!past.includes(current)) settings.pastOwnerNames = [...past, current];
+}
+
+/** Every name the owner's messages are stamped with. */
+export const ownerNames = (
+  settings: Readonly<AgentDefaults>,
+  legacy: string | undefined,
+): readonly string[] => [
+  ownerName(settings.ownerName ?? legacy),
+  ...(settings.pastOwnerNames ?? []),
+];
+
 export const DEFAULT_THINKING_LEVEL: ModelThinkingLevel = "low";
 
 export const AGENT_SETTINGS_KIND = "app.settings";
 
 export const AgentSettings = defineDoc<
-  ModelDefaults & {
-    timeZone?: string;
+  AgentDefaults & {
     /** The profiles' tool lists when every conversation was last given its profile's tools (`syncProfileTools`). */
     profileTools?: string;
     /** The model catalog when conversations were last moved off retired models (`replaceRetiredModels`, MIPI-105). */

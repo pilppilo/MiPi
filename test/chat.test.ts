@@ -32,7 +32,8 @@ import { ProviderLimits } from "../src/agent/limits.ts";
 import { BotReplies } from "../src/agent/bot-messages.ts";
 import { Proactive } from "../src/agent/proactive.ts";
 import { Spend } from "../src/agent/spend.ts";
-import { chicagoDay } from "../src/lib/cap-day.ts";
+import { AgentSettings } from "../src/agent/settings.ts";
+import { capDay } from "../src/lib/cap-day.ts";
 import { MEMORY_IDLE_MS } from "../src/extensions/builtin/memory/memory-pass.ts";
 import worker from "../src/worker/index.ts";
 import { SessionClient } from "../src/client/session/session-client.ts";
@@ -346,7 +347,7 @@ describe("chat application", () => {
       ),
     ]);
     expect(alicePresence.usernames).toEqual([]);
-    expect(bobPresence.usernames).toEqual(["jerome"]);
+    expect(bobPresence.usernames).toEqual(["Owner"]);
 
     aliceSocket.send(
       JSON.stringify({ type: "presence.typing", conversationId: main, typing: false }),
@@ -365,12 +366,22 @@ describe("chat application", () => {
       }),
     );
 
-    const aliceText = "[jerome]\nStart the plan";
+    const aliceText = "[Owner]\nStart the plan";
     await Promise.all([
       aliceMessages.untilView(main, (view) => submittedTexts(view).includes(aliceText)),
       bobMessages.untilView(main, (view) => submittedTexts(view).includes(aliceText)),
     ]);
 
+    aliceSocket.send(
+      JSON.stringify({
+        type: "settings.update",
+        requestId: "edit-profile",
+        ownerProfile: { ownerName: "[Sam]", timeZone: "Asia/Tokyo" },
+      }),
+    );
+    await bobMessages.nextMatching<Extract<ServerEvent, { type: "options.updated" }>>(
+      ({ type }) => type === "options.updated",
+    );
     bobSocket.send(
       JSON.stringify({
         type: "prompt.submit",
@@ -380,11 +391,29 @@ describe("chat application", () => {
       }),
     );
 
-    const bobText = "[jerome]\nAdd the risks";
+    const bobText = "[Sam]\nAdd the risks";
     await Promise.all([
       aliceMessages.untilView(main, (view) => submittedTexts(view).includes(bobText)),
       bobMessages.untilView(main, (view) => submittedTexts(view).includes(bobText)),
     ]);
+
+    // The earlier name is stored, so what was sent under it still counts as the owner's.
+    const settings = await runInDurableObject(
+      env.AGENT.getByName(sessionId),
+      async (_instance, state) => {
+        const reader = await Harness.open(
+          await openDurableObjectSqliteStorage(state.storage),
+          { ...createHarnessOptions(), readOnly: true },
+          BACKGROUND_CONTEXT,
+        );
+        try {
+          return await reader.snapshot(AgentSettings, BACKGROUND_CONTEXT);
+        } finally {
+          await reader.close(BACKGROUND_CONTEXT);
+        }
+      },
+    );
+    expect(settings).toMatchObject({ ownerName: "Sam", pastOwnerNames: ["Owner"] });
 
     aliceSocket.close(1000, "test complete");
     bobSocket.close(1000, "test complete");
@@ -504,6 +533,21 @@ describe("chat application", () => {
     }
     expect(alarm).toBeGreaterThan(Date.now() + MEMORY_IDLE_MS - 60_000);
     expect(alarm).toBeLessThanOrEqual(Date.now() + MEMORY_IDLE_MS);
+
+    // A new name wakes nothing, so an idle agent stays idle.
+    socket.send(
+      JSON.stringify({
+        type: "settings.update",
+        requestId: "idle-rename",
+        ownerProfile: { ownerName: "Sam", timeZone: "UTC" },
+      }),
+    );
+    await messages.nextMatching<{ type: string; requestId?: string }>(
+      (message) => message.type === "command.result" && message.requestId === "idle-rename",
+    );
+    expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(
+      alarm,
+    );
     socket.close(1000, "test complete");
   });
 
@@ -552,7 +596,7 @@ describe("chat application", () => {
     expect(await reopenedMessages.skipConnectFrames()).toBe(main);
     expect(
       submittedTexts(reopenedMessages.views.get(main)).filter(
-        (text) => text === "[jerome]\nOnly once",
+        (text) => text === "[Owner]\nOnly once",
       ),
     ).toHaveLength(1);
     reopenedSocket.close(1000, "test complete");
@@ -950,6 +994,7 @@ describe("chat application", () => {
       const second = await open("model-settings-2");
       const initialOptions = (await first.run({ type: "options.list" })).options;
       expect(initialOptions).toMatchObject({
+        ownerProfile: { ownerName: "Owner", timeZone: "UTC" },
         defaultModel: initial,
         defaultThinkingLevel: clampThinkingLevel(
           catalog.find(({ id }) => id === initial.modelId)!,
@@ -2605,12 +2650,12 @@ describe("chat application", () => {
     );
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ sessionId: "jerome", url: "/sessions/jerome" });
+    expect(await response.json()).toEqual({ sessionId: "default", url: "/sessions/default" });
 
     const again = await exports.default.fetch(
       withSpikeToken("https://example.com/api/sessions", { method: "POST" }),
     );
-    expect(await again.json()).toEqual({ sessionId: "jerome", url: "/sessions/jerome" });
+    expect(await again.json()).toEqual({ sessionId: "default", url: "/sessions/default" });
   });
 
   it("routes only the owner's session and never opens another object", async () => {
@@ -2625,7 +2670,7 @@ describe("chat application", () => {
 
   it("opens a session WebSocket with MiPi", async () => {
     const response = await exports.default.fetch(
-      withSpikeToken("https://example.com/api/sessions/jerome", {
+      withSpikeToken("https://example.com/api/sessions/default", {
         headers: { Upgrade: "websocket" },
       }),
     );
@@ -2918,7 +2963,7 @@ describe("chat application", () => {
     );
     expect(restored.conversationId).toBe(created.conversationId);
     await messages.untilView(created.conversationId!, (view) =>
-      submittedTexts(view).includes("[jerome]\nContinue here"),
+      submittedTexts(view).includes("[Owner]\nContinue here"),
     );
     socket.close(1000, "test complete");
   });
@@ -2946,9 +2991,9 @@ describe("chat application", () => {
         (message) =>
           message.type === "presence.typing" &&
           message.conversationId === main &&
-          message.usernames?.includes("jerome") === true,
+          message.usernames?.includes("Owner") === true,
       ),
-    ).resolves.toMatchObject({ usernames: ["jerome"] });
+    ).resolves.toMatchObject({ usernames: ["Owner"] });
 
     await evictDurableObject(env.AGENT.getByName(sessionId));
     bobSocket.send(
@@ -2964,9 +3009,9 @@ describe("chat application", () => {
         (message) =>
           message.type === "presence.typing" &&
           message.conversationId === main &&
-          message.usernames?.includes("jerome") === true,
+          message.usernames?.includes("Owner") === true,
       ),
-    ).resolves.toMatchObject({ usernames: ["jerome"] });
+    ).resolves.toMatchObject({ usernames: ["Owner"] });
 
     aliceSocket.close(1000, "test complete");
     bobSocket.close(1000, "test complete");
@@ -3705,7 +3750,7 @@ describe("chat application", () => {
   });
 
   it("serves archived photos and limits a fork to inherited photos before its boundary", async () => {
-    const sessionId = env.MIPI_OWNER;
+    const sessionId = "default";
     const data =
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     const { parent, child, other, fork, first, last, privateEntry } = await seedSession(
@@ -3848,7 +3893,7 @@ describe("the holds on session snapshots (MIPI-81)", () => {
         ? Promise.resolve(new Response("down", { status: 503 }))
         : fetcher(input, init),
     );
-    const day = chicagoDay(Date.now());
+    const day = capDay(Date.now());
     /** Every conversation's cost as `cost`, with today's count started at nothing under a $1 cap. */
     const seedCost = (cost: number) =>
       seedSession(sessionId, createHarnessOptions(), async (harness) => {
@@ -3933,7 +3978,7 @@ describe("the holds on session snapshots (MIPI-81)", () => {
         ? Promise.resolve(new Response("down", { status: 503 }))
         : fetcher(input, init),
     );
-    const day = chicagoDay(Date.now());
+    const day = capDay(Date.now());
     const connect = async () => {
       const response = await openSession(sessionSocketUrl(sessionId, "Alice", "caps"));
       const socket = response.webSocket!;

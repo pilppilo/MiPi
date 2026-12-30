@@ -15,7 +15,7 @@ import { Proactive } from "../src/agent/proactive.ts";
 import { Spend } from "../src/agent/spend.ts";
 import { ScheduledReminder } from "../src/extensions/builtin/reminders/reminder-task.ts";
 import { DeliverScheduledInstruction } from "../src/extensions/builtin/reminders/schedule-task.ts";
-import { afterNextChicagoMidnight } from "../src/lib/cap-day.ts";
+import { afterNextMidnight } from "../src/lib/cap-day.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -273,7 +273,7 @@ describe("heartbeat status", () => {
           (await tx.doc(Proactive)).limit = 0;
         }, ctx);
         const read = () => readHeartbeat(harness, sql, readers, now);
-        const midnight = afterNextChicagoMidnight(now);
+        const midnight = afterNextMidnight(now);
         expect(await read()).toMatchObject({
           lastProactiveRun: { at: now - 4 * HOUR, outcome: "quiet" },
           activeSchedules: 2,

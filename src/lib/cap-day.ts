@@ -1,25 +1,27 @@
-/**
- * The day MiPi's daily limits count in: the owner's calendar day in Chicago. The run cap (M6), the memory pass's cap
- * (M8) and the spend cap (M9) all start afresh at Chicago midnight. Here, with no Pi imports, so every one of them can
- * share it without importing the others.
- */
-import { zonedMoment } from "./when.ts";
+import { ownerTimeZone, zonedMoment } from "./when.ts";
 
-/** The caps' day is the owner's calendar day. */
-export const CAP_ZONE = "America/Chicago";
+const formats = new Map<string, Intl.DateTimeFormat>();
 
-const dayFormat = new Intl.DateTimeFormat("en-CA", {
-  timeZone: CAP_ZONE,
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-});
+/** The owner's calendar day, shared by the run, spend and memory-pass caps. */
+export function capDay(now: number, timeZone?: string): string {
+  const zone = ownerTimeZone(timeZone);
+  let format = formats.get(zone);
+  if (format === undefined) {
+    format = new Intl.DateTimeFormat("en-CA", {
+      timeZone: zone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    if (formats.size >= 32) formats.delete(formats.keys().next().value!);
+    formats.set(zone, format);
+  }
+  return format.format(now);
+}
 
-/** The Chicago calendar day of `now`, as `YYYY-MM-DD`. */
-export const chicagoDay = (now: number): string => dayFormat.format(now);
-
-/** A second past the next Chicago midnight, so a wake right on the boundary is already in the new day. */
-export function afterNextChicagoMidnight(now: number): number {
-  const [year, month, day] = chicagoDay(now).split("-").map(Number) as [number, number, number];
-  return zonedMoment(year, month, day + 1, 0, 0, CAP_ZONE) + 1_000;
+/** A second past local midnight, including days shorter or longer than 24 hours. */
+export function afterNextMidnight(now: number, timeZone?: string): number {
+  const zone = ownerTimeZone(timeZone);
+  const [year, month, day] = capDay(now, zone).split("-").map(Number) as [number, number, number];
+  return zonedMoment(year, month, day + 1, 0, 0, zone) + 1_000;
 }

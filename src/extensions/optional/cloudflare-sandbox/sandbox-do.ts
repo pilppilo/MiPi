@@ -1,3 +1,4 @@
+import { agentObjectId } from "../../../lib/identity.ts";
 /**
  * `MipiSandbox`: the cloud sandbox's container (MIPI-25), one Durable Object per sandbox. It runs the `browser` image
  * (plain headful Chromium behind noVNC), proxies the owner's Live View to it, and drives the browser for the agent over
@@ -444,7 +445,7 @@ export class MipiSandbox extends DurableObject<Env> implements SandboxBrowser {
       ]);
       if (clear) {
         await this.#pendingSave;
-        await this.env.BROWSER_PROFILES?.delete(await profilePath(this.env.MIPI_OWNER));
+        await this.env.BROWSER_PROFILES?.delete(await profilePath(agentObjectId(this.env)));
       }
       return { kind: "stopped" };
     });

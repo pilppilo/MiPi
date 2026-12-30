@@ -10,9 +10,8 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import type { Harness } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
+import { afterNextMidnight, capDay } from "../src/lib/cap-day.ts";
 import {
-  afterNextChicagoMidnight,
-  chicagoDay,
   MIXED_FALLBACK,
   parseDailyRunCap,
   Proactive,
@@ -153,21 +152,21 @@ describe("daily cap", () => {
     };
     // 23:30 in Chicago is already the next day in UTC.
     const late = Date.UTC(2026, 10, 24, 5, 30);
-    expect(chicagoDay(late)).toBe("2026-11-23");
-    expect(takeRound(state, late)).toBe(true);
-    expect(takeRound(state, late)).toBe(true);
-    expect(takeRound(state, late)).toBe(false);
+    expect(capDay(late, ZONE)).toBe("2026-11-23");
+    expect(takeRound(state, late, ZONE)).toBe(true);
+    expect(takeRound(state, late, ZONE)).toBe(true);
+    expect(takeRound(state, late, ZONE)).toBe(false);
     expect(state.cap).toEqual({ day: "2026-11-23", count: 2, noticeSent: false });
-    const reset = afterNextChicagoMidnight(late);
+    const reset = afterNextMidnight(late, ZONE);
     expect(reset).toBe(Date.UTC(2026, 10, 24, 6, 0, 1));
-    expect(takeRound(state, reset)).toBe(true);
+    expect(takeRound(state, reset, ZONE)).toBe(true);
     expect(state.cap).toEqual({ day: "2026-11-24", count: 1, noticeSent: false });
     // Across a DST change: the first Sunday of November 2026 is Nov 1.
-    expect(afterNextChicagoMidnight(Date.UTC(2026, 10, 1, 4, 0))).toBe(
+    expect(afterNextMidnight(Date.UTC(2026, 10, 1, 4, 0), ZONE)).toBe(
       Date.UTC(2026, 10, 1, 5, 0, 1),
     );
     state.limit = 0;
-    expect(takeRound(state, reset)).toBe(false);
+    expect(takeRound(state, reset, ZONE)).toBe(false);
   });
 });
 
@@ -374,7 +373,7 @@ describe("proactive runs", () => {
         ...said("The pot boils.", "Drink up.", "Drink again.", "Plants done."),
       ]);
       try {
-        const used = { day: chicagoDay(clock.now), count: limit, noticeSent: false };
+        const used = { day: capDay(clock.now), count: limit, noticeSent: false };
         await agent.harness.commit(async (tx) => {
           Object.assign(await tx.doc(Proactive), { limit, cap: used });
         }, ctx);
@@ -670,7 +669,7 @@ describe("proactive runs", () => {
         const web = waiting.find(({ input }) => input.id === "reminder:web");
         expect(web?.checkpoint).toMatchObject({
           // Asleep until a second past midnight; it sends when it wakes.
-          at: afterNextChicagoMidnight(clock.now),
+          at: afterNextMidnight(clock.now),
         });
         const repeat = waiting.find(({ input }) => input.id === "reminder:rep");
         expect(repeat?.checkpoint).toMatchObject({ sent: 0, skippedCap: 1 });

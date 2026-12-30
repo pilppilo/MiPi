@@ -610,13 +610,13 @@ describe("browser backends", () => {
     });
   });
 
-  it("keeps the sandbox backend off without its binding or the owner's name", () => {
+  it("requires the sandbox binding but accepts the default installation identity", () => {
     expect(sandboxBrowserBackend.create(() => undefined)).toBeUndefined();
     expect(
       sandboxBrowserBackend.create((name) =>
         name === "SANDBOX" ? { getByName: () => ({}) } : undefined,
       ),
-    ).toBeUndefined();
+    ).toBeDefined();
     expect(
       sandboxBrowserBackend.create((name) => (name === "SANDBOX" ? "a string" : "jerome")),
     ).toBeUndefined();
@@ -891,7 +891,7 @@ async function openAgent(
   const from: { door: string; text: string } = { door: "web", text: "go" };
   /** The owner names an address in the next turns' messages, so MiPi has seen it (MIPI-202). */
   const ownerNames = (url: string) => {
-    from.text = stampInput("owner", `Open ${url}`, undefined);
+    from.text = stampInput("Owner", `Open ${url}`, undefined);
   };
   /** Starts a turn that makes `calls`, and returns what waits for it to end with their results. */
   const start = async (id: ConversationId, ...calls: ReturnType<typeof fauxToolCall>[]) => {

@@ -143,7 +143,7 @@ async function open(storage = new MemoryStorage(), config: Partial<AgentConfig> 
         {
           type: "input",
           requestId: `web:${sent++}`,
-          content: stampInput("owner", text, undefined),
+          content: stampInput("Owner", text, undefined),
         },
         ctx,
       );
@@ -154,7 +154,7 @@ async function open(storage = new MemoryStorage(), config: Partial<AgentConfig> 
         {
           type: "input",
           requestId: `web:${sent++}`,
-          content: stampInput("owner", `plan ${JSON.stringify({ entries })}`, undefined),
+          content: stampInput("Owner", `plan ${JSON.stringify({ entries })}`, undefined),
         },
         ctx,
       );

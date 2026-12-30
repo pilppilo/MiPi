@@ -2127,7 +2127,7 @@ export function Diagnostics({ diagnostics }: { readonly diagnostics: readonly To
   );
 }
 
-/** `jerome · Fri, Nov 27, 2026, 16:32 CST`: the stamp the model read, shown as a quiet line above the message. */
+/** `Owner · Fri, Nov 27, 2026, 16:32 CST`: the stamp the model read, shown as a quiet line above the message. */
 export function MessageStamp({
   stamp,
   type,

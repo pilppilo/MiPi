@@ -50,14 +50,29 @@ const UNITS: Record<string, number> = {
 
 /** Whether a time zone name is one this system knows. */
 export function knownZone(zone: string): boolean {
+  if (!/^[A-Za-z]/.test(zone)) return false;
+  if (clocks.has(zone)) return true;
   try {
-    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    clockIn(zone);
 
     return true;
   } catch {
     return false;
   }
 }
+
+/**
+ * A known zone's name in its usual letter case (`asia/tokyo` is `Asia/Tokyo`). Only the case may change: an engine can
+ * resolve a name to its older alias (`Asia/Kolkata` to `Asia/Calcutta`), and then the owner's own name stays.
+ */
+export function zoneName(zone: string): string {
+  const resolved = clockIn(zone).resolvedOptions().timeZone;
+  return resolved.toLowerCase() === zone.toLowerCase() ? resolved : zone;
+}
+
+export const DEFAULT_TIME_ZONE = "UTC";
+export const ownerTimeZone = (zone?: string): string =>
+  zone !== undefined && knownZone(zone) ? zone : DEFAULT_TIME_ZONE;
 
 /** One formatter per zone: making one costs far more than using it, and a repeat's next times use it hundreds of times. */
 const clocks = new Map<string, Intl.DateTimeFormat>();
@@ -77,6 +92,7 @@ function clockIn(zone: string): Intl.DateTimeFormat {
       second: "numeric",
       weekday: "short",
     });
+    if (clocks.size >= 32) clocks.delete(clocks.keys().next().value!);
     clocks.set(zone, format);
   }
 

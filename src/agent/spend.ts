@@ -1,3 +1,4 @@
+import { AgentSettings } from "./settings.ts";
 // Pattern adapted from pi-pocket src/server/spend.ts @ 2f060f2, MIT © 2026 Tanner Middleton (see LICENSES/pi-pocket.txt)
 /**
  * The daily spend cap and the pause switch (M9). Both are the agent's, so every door and every kind of background
@@ -6,7 +7,7 @@
  * - **Spend.** Pi Durable records each conversation's own spend in `pi.usage`, and MiPi's side calls (titles, the
  *   memory pass) add theirs there too (`recordUsage`). A measure sums every conversation, task-owned ones included,
  *   and adds what grew since the last measure to today's count. The count only grows, so a conversation whose usage
- *   disappears never gives spend back, and it starts afresh at Chicago midnight. Costs are pi-ai's list prices: an
+ *   disappears never gives spend back, and it starts afresh at local midnight. Costs are pi-ai's list prices: an
  *   estimate, whatever the provider bills. The first measure only records where the total stands.
  * - **The cap** (dollars: the owner's from Settings → Usage, or else the lane's `MIPI_DAILY_SPEND_CAP`) holds work nobody asked for at that moment: reminders, the memory
  *   pass, model-written titles. The owner's own messages still go through; the first one over the cap each day gets
@@ -18,12 +19,12 @@
  */
 import { type Cursor, defineDoc, type Tx, UsageDoc, type UsageState } from "./pi/durable.ts";
 import type { Delivery, DeliveryDestination } from "./delivery.ts";
-import { chicagoDay } from "../lib/cap-day.ts";
+import { capDay } from "../lib/cap-day.ts";
 import { noticeId } from "../lib/notice-id.ts";
 import type { DailyCapsChange } from "../protocol.ts";
 
 export type SpendState = {
-  /** The Chicago day `spent` counts. */
+  /** The local day `spent` counts. */
   day?: string;
   /** Dollars spent on `day`, as far as MiPi measured: list-price estimates from `pi.usage`. */
   spent: number;
@@ -128,13 +129,13 @@ export async function totalCost(tx: Tx): Promise<number> {
 }
 
 /** Today's spend as of the last measure: nothing yet on a day not measured. */
-export const spentToday = (state: Readonly<SpendState>, now: number): number =>
-  state.day === chicagoDay(now) ? state.spent : 0;
+export const spentToday = (state: Readonly<SpendState>, now: number, zone?: string): number =>
+  state.day === capDay(now, zone) ? state.spent : 0;
 
 /** Whether work nobody asked for at that moment is held now, and why. Changes nothing. */
-export function holdOf(state: Readonly<SpendState>, now: number): Hold | undefined {
+export function holdOf(state: Readonly<SpendState>, now: number, zone?: string): Hold | undefined {
   if (state.paused === true) return "paused";
-  if (state.limit !== undefined && spentToday(state, now) >= state.limit) return "spend-cap";
+  if (state.limit !== undefined && spentToday(state, now, zone) >= state.limit) return "spend-cap";
   return undefined;
 }
 
@@ -151,7 +152,7 @@ export async function measureSpend(
 ): Promise<SpendState> {
   const total = scanned ?? (await totalCost(tx));
   const state = await tx.doc(Spend);
-  const day = chicagoDay(now);
+  const day = capDay(now, (await tx.doc(AgentSettings)).timeZone);
   const grown = state.lastTotal === undefined ? 0 : Math.max(0, total - state.lastTotal);
   const spent = (state.day === day ? state.spent : 0) + grown;
   if (state.day !== day) state.day = day;
@@ -197,8 +198,9 @@ export async function setSpendCap(
   if (state.limit === limit) return;
   if (limit === undefined) delete state.limit;
   else state.limit = limit;
-  if (limit !== undefined && spentToday(state, now) >= limit) return;
-  const day = chicagoDay(now);
+  const zone = (await tx.doc(AgentSettings)).timeZone;
+  if (limit !== undefined && spentToday(state, now, zone) >= limit) return;
+  const day = capDay(now, zone);
   const held = state.noticeDay === day;
   const owner = state.ownerNoticeDay === day;
   if (!held && !owner) return;
@@ -231,7 +233,7 @@ export async function noticeSpend(
   prefer: DeliveryDestination | undefined,
   now: number,
 ): Promise<void> {
-  const day = chicagoDay(now);
+  const day = capDay(now, (await tx.doc(AgentSettings)).timeZone);
   if (state.noticeDay === day) return;
   const told = await delivery.tellOwner(
     tx,
@@ -256,14 +258,14 @@ export async function warnOwnerOverCap(
   destination: DeliveryDestination,
   now: number,
 ): Promise<boolean> {
-  const day = chicagoDay(now);
+  const day = capDay(now, (await tx.doc(AgentSettings)).timeZone);
   const stored = await tx.doc(Spend);
   // No cap, or told today already: no need to read every conversation's usage.
   if (stored.limit === undefined || stored.paused === true || stored.ownerNoticeDay === day) {
     return false;
   }
   const state = await measureSpend(tx, now);
-  if (holdOf(state, now) !== "spend-cap") return false;
+  if (holdOf(state, now, (await tx.doc(AgentSettings)).timeZone) !== "spend-cap") return false;
   const queued = await delivery.send(
     tx,
     destination,

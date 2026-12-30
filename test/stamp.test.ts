@@ -24,6 +24,8 @@ describe("the message stamp", () => {
       ["bot:Planner", CHICAGO],
       ["PiDu", "Europe/Helsinki"],
       ["Jérôme · home", "Asia/Kolkata"],
+      // A name that ends like a stamp is still the whole name.
+      ["Sam · Mon, Jan 1, 2026, 00:00 UTC", CHICAGO],
     ] as const) {
       const written = stampInput(speaker, "Hello\nthere", zone, AT);
       const { text, stamp } = parseStamp(written);

@@ -19,7 +19,8 @@ import {
 import { activeLimits, limitText, ProviderLimits } from "./limits.ts";
 import { AgentSettings } from "./settings.ts";
 import type { ProviderUsageCache } from "./providers.ts";
-import { chicagoDay } from "../lib/cap-day.ts";
+import { ownerTimeZone } from "../lib/when.ts";
+import { capDay } from "../lib/cap-day.ts";
 import type {
   HoldReason,
   ModelUsageRow,
@@ -37,14 +38,14 @@ async function holdsIn(
 ): Promise<{ held?: HoldReason; limits: readonly ProviderLimitNotice[] }> {
   const spend = await tx.doc(Spend);
   const active = activeLimits(await tx.doc(ProviderLimits), now);
-  const zone = active.length === 0 ? undefined : (await tx.doc(AgentSettings)).timeZone;
+  const zone = (await tx.doc(AgentSettings)).timeZone;
   const limits = active.map(({ provider, entry }) => ({
     provider,
     label: entry.label,
     ...(entry.resetAt === undefined ? {} : { resetAt: entry.resetAt }),
     text: limitText({ kind: "usage", label: entry.label }, entry, zone),
   }));
-  const held = holdOf(spend, now) ?? (limits.length > 0 ? "provider-limit" : undefined);
+  const held = holdOf(spend, now, zone) ?? (limits.length > 0 ? "provider-limit" : undefined);
   return { ...(held === undefined ? {} : { held }), limits };
 }
 
@@ -239,8 +240,8 @@ export async function readUsage(
   } = {},
 ): Promise<UsageReadout> {
   const { laneCaps, isUnpriced } = options;
-  const day = chicagoDay(now);
   const own = await harness.commit(async (tx) => {
+    const timeZone = ownerTimeZone((await tx.doc(AgentSettings)).timeZone);
     const rollup = await rollUpUsage(tx);
     // Measured first, so the holds below see today's count; a stale read writes nothing.
     if (options.fresh !== false) await measureSpend(tx, now, rollup.total);
@@ -248,8 +249,9 @@ export async function readUsage(
     const { held, limits } = await holdsIn(tx, now);
     const tools = rollup.tools();
     return {
-      day,
-      spent: spentToday(spend, now),
+      day: capDay(now, timeZone),
+      timeZone,
+      spent: spentToday(spend, now, timeZone),
       ...(spend.limit === undefined ? {} : { cap: spend.limit }),
       ...(laneCaps === undefined ? {} : { capDefault: laneCaps.spend ?? null }),
       ...(spend.limitOverride === undefined ? {} : { capCustom: true as const }),

@@ -1,3 +1,5 @@
+import { isReservedName, MAX_USERNAME_CHARACTERS, normalizeUsername } from "./lib/identity.ts";
+import { knownZone, zoneName } from "./lib/when.ts";
 import { type Attachment, MAX_FILES, MAX_UPLOAD, decodedLength } from "./lib/chat-images.ts";
 import {
   HTTP_METHODS,
@@ -130,10 +132,10 @@ export const formatStamp = (speaker: string, time: string): string => `[${speake
 /**
  * A stamp at the very start of a message. The speaker holds no `]` (doors strip brackets from names) and the time must
  * look exactly like `localTime()`'s (`Sun, Nov 22, 2026, 12:40 CST`), so ordinary text that only starts with a bracket,
- * or a bracketed note before a stamp, is never taken for one.
+ * or a bracketed note before a stamp, is never taken for one. The last time counts, so a name may hold one itself.
  */
 const STAMP =
-  /^\[([^\]\n]+?) · ((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), [A-Z][a-z]{2} \d{1,2}, \d{4}, \d{2}:\d{2} [^\]\n]+)\]\n/;
+  /^\[([^\]\n]+) · ((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), [A-Z][a-z]{2} \d{1,2}, \d{4}, \d{2}:\d{2} [^\]\n]+)\]\n/;
 
 export interface Stamp {
   /** Who sent it: the owner's name, `bot:<name>`, the relay's speaker. */
@@ -651,7 +653,45 @@ export interface ModelProviderChoice extends Choice {
   readonly liveModelsChecked?: true;
 }
 
+export interface OwnerProfile {
+  readonly ownerName: string;
+  readonly timeZone: string;
+}
+
+/** The profile an agent reports. Its zone may be newer than this browser's list, so any name is taken as it is. */
+function readOwnerProfile(value: unknown): OwnerProfile {
+  if (
+    !isRecord(value) ||
+    typeof value.ownerName !== "string" ||
+    value.ownerName.trim() === "" ||
+    typeof value.timeZone !== "string" ||
+    value.timeZone.trim() === ""
+  ) {
+    throw new Error("Options owner profile is invalid");
+  }
+  return { ownerName: value.ownerName, timeZone: value.timeZone };
+}
+
+/** The profile the owner saves. */
+function parseOwnerProfile(value: unknown): OwnerProfile {
+  if (
+    !isRecord(value) ||
+    typeof value.ownerName !== "string" ||
+    Array.from(value.ownerName.trim().normalize("NFKC")).length > MAX_USERNAME_CHARACTERS
+  ) {
+    throw new InvalidClientCommand("Use a display name of 1–40 characters.");
+  }
+  onlyKeys(value, ["ownerName", "timeZone"], "Owner profile");
+  const ownerName = normalizeUsername(value.ownerName);
+  if (!ownerName) throw new InvalidClientCommand("Enter a display name.");
+  if (typeof value.timeZone !== "string" || !knownZone(value.timeZone)) {
+    throw new InvalidClientCommand("Enter an IANA time zone such as Europe/London.");
+  }
+  return { ownerName, timeZone: zoneName(value.timeZone) };
+}
+
 export interface ModelOptions extends Omit<LegacyOptions, "models" | "defaultModel"> {
+  readonly ownerProfile?: OwnerProfile;
   readonly models: readonly ModelChoice[];
   readonly providers: readonly ModelProviderChoice[];
   readonly tools: readonly Choice[];
@@ -668,6 +708,7 @@ export interface ModelOptions extends Omit<LegacyOptions, "models" | "defaultMod
 
 /** Omitted fields stay as they are. Null clears a saved setting; compaction replaces its whole override. */
 export type ModelDefaultsPatch = {
+  readonly ownerProfile?: OwnerProfile;
   readonly defaultModel?: ModelRef | null;
   readonly defaultThinkingLevel?: ModelThinkingLevel | null;
   readonly compaction?: Partial<CompactionPolicy> | null;
@@ -758,7 +799,8 @@ export interface ToolUsageRow extends UsageCounters {
  * usage by model and tool (MIPI-81).
  */
 export interface UsageReadout {
-  /** The Chicago day the figures count, `YYYY-MM-DD`. */
+  readonly timeZone?: string;
+  /** The local day the figures count, `YYYY-MM-DD`. */
   readonly day: string;
   /** Dollars MiPi spent today by its own estimate (pi-ai list prices), whatever the provider bills. */
   readonly spent: number;
@@ -2247,6 +2289,9 @@ function parseModelOptions(value: Record<string, unknown>): ModelOptions {
     throw new Error("Options compaction defaults are incomplete");
   }
   return {
+    ...(value.ownerProfile === undefined
+      ? {}
+      : { ownerProfile: readOwnerProfile(value.ownerProfile) }),
     models: parseModelChoices(value.models),
     profiles: parseChoices(value.profiles, "options.profiles"),
     providers: parseModelProviders(value.providers),
@@ -2413,6 +2458,8 @@ export const parseUsageReadout = (value: unknown): UsageReadout => {
   if (
     !isRecord(value) ||
     typeof value.day !== "string" ||
+    (value.timeZone !== undefined &&
+      (typeof value.timeZone !== "string" || value.timeZone.trim() === "")) ||
     !isRecord(value.runs) ||
     !Array.isArray(value.providers) ||
     (value.models !== undefined && !Array.isArray(value.models)) ||
@@ -2422,6 +2469,7 @@ export const parseUsageReadout = (value: unknown): UsageReadout => {
   }
   return {
     day: value.day,
+    ...(value.timeZone === undefined ? {} : { timeZone: value.timeZone }),
     spent: finite(value.spent, "usage spent"),
     ...(value.cap === undefined ? {} : { cap: finite(value.cap, "usage cap") }),
     ...(value.capDefault === undefined
@@ -3324,6 +3372,11 @@ export function parseClientCommand(message: string): ClientCommand {
       };
     }
     case "settings.update": {
+      const ownerProfile =
+        value.ownerProfile === undefined ? undefined : parseOwnerProfile(value.ownerProfile);
+      if (ownerProfile !== undefined && isReservedName(ownerProfile.ownerName)) {
+        throw new InvalidClientCommand("MiPi uses that name for another sender. Choose another.");
+      }
       const defaultModel = parseOptionalOverride(value.defaultModel, parseModelRef);
       const defaultThinkingLevel = parseOptionalOverride(
         value.defaultThinkingLevel,
@@ -3331,6 +3384,7 @@ export function parseClientCommand(message: string): ClientCommand {
       );
       const compaction = parseOptionalOverride(value.compaction, parseCompaction);
       if (
+        ownerProfile === undefined &&
         defaultModel === undefined &&
         defaultThinkingLevel === undefined &&
         compaction === undefined
@@ -3340,6 +3394,7 @@ export function parseClientCommand(message: string): ClientCommand {
       return {
         type: value.type,
         requestId,
+        ...(ownerProfile === undefined ? {} : { ownerProfile }),
         ...(defaultModel === undefined ? {} : { defaultModel }),
         ...(defaultThinkingLevel === undefined ? {} : { defaultThinkingLevel }),
         ...(compaction === undefined ? {} : { compaction }),
