@@ -48,7 +48,6 @@ import {
   beginSignIn,
   cutTools,
   keepFirstTools,
-  noDcrReason,
   ownHostsIn,
   type PlugPatch,
   prepareSignIn,
@@ -241,6 +240,8 @@ function noDcrText(
   url: string,
   matches: readonly SecretMatch[],
   lead: string,
+  /** Why, in MiPi's own words, naming the host. */
+  reason: string,
   next: string,
 ): string {
   const tokens =
@@ -248,7 +249,7 @@ function noDcrText(
       ? `This bot can already use ${secretList(matches)}: ${next}, naming it.`
       : `Ask the owner for one with vault_request_secret (it must allow POST to ${host}), or they add it in Settings → Vault; then ${next}.`;
   return [
-    `${lead}${noDcrReason(host)}.`,
+    `${lead}${reason}.`,
     "There are two ways to connect it:",
     `1. Fastest: an API key or personal access token for ${host}, kept in the Vault.${keyHintFor(url)} ${tokens}`,
     "2. The owner registers an OAuth app with the service, then adds its client ID (and client secret, if it has one) in Settings → Plugs → Advanced.",
@@ -743,6 +744,7 @@ async function addAuto(
                 plan.url,
                 suggestedSecrets(api, manager, plan.url, plan.bots),
                 "Nothing was added: ",
+                prepared.reason,
                 'add it again with plug_add, auth "secret" and that secret',
               )
             : `Adding the plug refused: ${prepared.reason}. Nothing was added.`,
@@ -918,6 +920,7 @@ export const plugAddTool: ToolRegistration = {
                   plan.url,
                   suggestedSecrets(api, manager, plan.url, plan.bots),
                   "Nothing was added: ",
+                  prepared.reason,
                   'add it again with plug_add, auth "secret" and that secret',
                 )
               : `Adding the plug refused: ${prepared.reason}. Nothing was added.`,
@@ -1022,6 +1025,7 @@ export const plugConnectTool: ToolRegistration = {
             plug.url,
             suggestedSecrets(api, manager, plug.url, plug.bots),
             `Signing in to ${plug.name} failed: `,
+            started.reason,
             `switch the plug with plug_update, auth "secret" and that secret`,
           ),
           true,

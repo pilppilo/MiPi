@@ -5,7 +5,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import type { McpHttpReply, McpPost } from "../src/extensions/optional/plugs/mcp.ts";
-import { probeAuth } from "../src/extensions/optional/plugs/ops.ts";
+import { prepareSignIn, probeAuth } from "../src/extensions/optional/plugs/ops.ts";
 import {
   forgetSession,
   listTools,
@@ -271,6 +271,75 @@ describe("what the client gets wrong for MiPi", () => {
     expect(probes()).toBe(2);
   });
 
+  it("sends nothing more once the version probe ended the matter", async () => {
+    const page = (body: string, cut: boolean): McpHttpReply => ({
+      kind: "response",
+      status: 200,
+      headers: [["content-type", "text/event-stream"]],
+      body,
+      cut,
+    });
+    const endings: Record<string, McpHttpReply> = {
+      ask: { kind: "ask" },
+      "no answer in time": { kind: "failed", reason: "no answer within 10 seconds" },
+      "a refused redirect": { kind: "refused", reason: "a redirect", sent: true },
+      "a redirect handed back": status(302),
+      "the older transport": page("event: endpoint\ndata: /messages\n\n", false),
+      "too large": page("data: x", true),
+    };
+    for (const [name, ending] of Object.entries(endings)) {
+      const asked: string[] = [];
+      forgetSession(name);
+      const outcome = await mcpRequest(
+        name,
+        URL_,
+        async (body) => {
+          asked.push((JSON.parse(body) as Rpc).method);
+          return ending;
+        },
+        "tools/call",
+        { name: "a" },
+      );
+      expect([name, asked]).toEqual([name, ["server/discover"]]);
+      expect(["ask", "failed", "refused"]).toContain(outcome.kind);
+    }
+  });
+
+  it("shares one new handshake among calls whose first one was stopped to ask", async () => {
+    const server = older((rpc) => json(rpc, { result: { content: [] } }));
+    const gate = Promise.withResolvers<void>();
+    let first = true;
+    const post: McpPost = async (body, headers) => {
+      if (first) {
+        first = false;
+        await gate.promise;
+        return { kind: "ask" };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return server.post(body, headers);
+    };
+    forgetSession("waiting");
+    const calls = [1, 2, 3, 4].map(() =>
+      mcpRequest("waiting", URL_, post, "tools/call", { name: "a" }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    gate.resolve();
+    expect((await Promise.all(calls)).map(({ kind }) => kind)).toEqual([
+      "ask",
+      "result",
+      "result",
+      "result",
+    ]);
+    expect(server.methods().filter((method) => method === "initialize")).toHaveLength(1);
+  });
+
+  it("doesn't take an empty error beside a result for the server's own error", async () => {
+    const server = older((rpc) => json(rpc, { result: { content: [] }, error: null }));
+    forgetSession("null error");
+    const outcome = await mcpRequest("null error", URL_, server.post, "tools/call", { name: "a" });
+    expect(outcome.kind).not.toBe("error");
+  });
+
   it("never takes an answer the client refuses for a tool that didn't run", async () => {
     const server = newer(() => ({ resultType: "surprise", words: "SECRET server words" }));
     forgetSession("odd");
@@ -409,6 +478,20 @@ describe("signing in on the official client", () => {
     }
   });
 
+  it("reads the sign-in's address from a refusal, however long its page", async () => {
+    const asked: string[] = [];
+    await signIn({}, (url) => {
+      asked.push(url.pathname);
+      return url.pathname === "/mcp"
+        ? new Response("x".repeat(70 * 1024), {
+            status: 401,
+            headers: { "WWW-Authenticate": `Bearer resource_metadata="${new URL("/meta", URL_)}"` },
+          })
+        : undefined;
+    });
+    expect(asked).toContain("/meta");
+  });
+
   it("looks past a guessed address that redirects or answers with a page, to the site's own", async () => {
     const root = "https://mcp.sdk.example";
     for (const guess of [
@@ -474,6 +557,7 @@ describe("signing in on the official client", () => {
   it("refuses to register at an address that isn't one, instead of failing", async () => {
     expect(await register("not an address", BACK, [], async () => made())).toMatchObject({
       kind: "refused",
+      reason: expect.stringContaining("isn't an address"),
     });
   });
   const made = () => Response.json({ client_id: "c-1" }, { status: 201 });
@@ -520,6 +604,37 @@ describe("signing in on the official client", () => {
     const redirected = await registering([() => Response.redirect(`${AS}/r2`, 307)], "read");
     expect(redirected.scopes).toHaveLength(1);
     expect(redirected.outcome).toMatchObject({ temporary: true });
+  });
+
+  it("tells the owner why, through the sign-in MiPi prepares", async () => {
+    vi.stubGlobal("fetch", async () =>
+      Response.json(
+        { client_id: "shared", redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] },
+        { status: 201 },
+      ),
+    );
+    try {
+      expect(
+        await prepareSignIn({
+          url: URL_,
+          name: "Names",
+          origin: "https://mipi.example",
+          ownHosts: [],
+          discovered: {
+            resource: URL_,
+            authorizationEndpoint: `${AS}/authorize`,
+            tokenEndpoint: `${AS}/token`,
+            registrationEndpoint: `${AS}/register`,
+          },
+        }),
+      ).toMatchObject({
+        kind: "refused",
+        noDcr: true,
+        reason: expect.stringMatching(/^mcp\.sdk\.example .*apps on its own list/),
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("refuses a client that a service hands out for its own list of apps, as Namecheap does", async () => {

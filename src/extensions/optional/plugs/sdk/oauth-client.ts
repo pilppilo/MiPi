@@ -14,6 +14,8 @@ import {
   RegistrationRejectedError,
   startAuthorization,
 } from "@modelcontextprotocol/client";
+import { FETCH_TIMEOUT_MS } from "../../../../agent/outbound.ts";
+import { fetchNoRedirect } from "../../../../lib/fetch-no-redirect.ts";
 import { MIPI_VERSION } from "../../../../version.ts";
 import { INITIALIZE_VERSION } from "../mcp.ts";
 import {
@@ -93,6 +95,39 @@ const tolerated =
     });
 
 /**
+ * The challenge a plug answers an unsigned request with, or null. Its page is never read, however long: only the header
+ * counts.
+ */
+async function askUnsigned(
+  plugUrl: string,
+  ownHosts: readonly string[],
+  fetcher: Fetcher,
+): Promise<string | null> {
+  if (addressRefusal(plugUrl, ownHosts) !== undefined) return null;
+  try {
+    const response = await fetchNoRedirect(
+      plugUrl,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: probeBody(),
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      },
+      fetcher,
+    );
+    await response.body?.cancel().catch(() => undefined);
+    return response.status === 401 || response.status === 403
+      ? response.headers.get("WWW-Authenticate")
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Finds a plug's sign-in. The plug's own answer to an unsigned request names its metadata (`WWW-Authenticate`
  * `resource_metadata`); failing that, its well-known address. The metadata must be for this plug. A service with no
  * protected resource metadata at all (MCP 2025-03-26) has its authorization server at its own origin.
@@ -104,13 +139,7 @@ export async function discover(
 ): Promise<{ readonly kind: "found"; readonly discovered: Discovered } | Refused> {
   const fetch = safeFetch(ownHosts, fetcher);
   const plug = new URL(plugUrl);
-  const probe = await fetch(plugUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-    body: probeBody(),
-  }).catch(() => undefined);
-  const challenge =
-    probe?.status === 401 || probe?.status === 403 ? probe.headers.get("WWW-Authenticate") : null;
+  const challenge = await askUnsigned(plugUrl, ownHosts, fetcher);
   const named = challengeParameter(challenge, "resource_metadata");
   // The plug's own pointer must be an address: one that isn't is refused, never guessed around.
   const pointed = named === undefined ? undefined : URL.parse(named, plugUrl);
@@ -220,6 +249,8 @@ export async function register(
   tokenAuthMethods?: readonly string[],
   scope?: string,
 ): Promise<{ readonly kind: "registered"; readonly client: Client } | RegisterRefused> {
+  const problem = addressRefusal(endpoint, ownHosts);
+  if (problem !== undefined) return refused(`the registration endpoint: ${problem}`);
   const fetch = safeFetch(ownHosts, fetcher);
   const metadata = {
     client_name: "MiPi",

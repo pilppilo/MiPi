@@ -133,7 +133,7 @@ class Wire {
 
   readonly fetch = async (_input: string | URL, init: RequestInit = {}): Promise<Response> => {
     // The listening stream (`GET`) and a session's end (`DELETE`): never sent.
-    if (init.method !== "POST") return new Response(null, { status: 405 });
+    if (init.method?.toUpperCase() !== "POST") return new Response(null, { status: 405 });
     const body = String(init.body);
     const rpc = JSON.parse(body) as Rpc;
     const method = rpc.method ?? "";
@@ -170,7 +170,7 @@ class Wire {
     this.last = { method, reply, found };
     if (found.kind !== "message") {
       // No answer to the version probe: an older server, which the client then greets the older way.
-      if (method === "server/discover" && found.kind === "none")
+      if (method === "server/discover" && found.kind === "none" && !reply.cut)
         return new Response(null, { status: 404 });
       throw new WireStopped();
     }
@@ -250,8 +250,9 @@ function failure(wire: Wire): McpOutcome {
   }
   if (reply.status >= 300) return { kind: "refused", reason: REDIRECTED, mayHaveRun: true };
   // Only an error the server itself sent: a client's own would read as a tool that never ran.
-  if (found?.kind === "message" && found.message["error"] !== undefined) {
-    const { code, message } = isRecord(found.message["error"]) ? found.message["error"] : {};
+  const said = found?.kind === "message" ? found.message["error"] : undefined;
+  if (isRecord(said)) {
+    const { code, message } = said;
     return {
       kind: "error",
       code: typeof code === "number" ? code : 0,
@@ -339,10 +340,12 @@ async function open(
   post: McpPost,
   extra: Readonly<Record<string, string>>,
 ): Promise<Opened> {
-  const kept = sessions.get(key);
-  if (kept !== undefined) return { kind: "open", kept };
-  const inFlight = opening.get(key);
-  if (inFlight !== undefined) {
+  // Twice: when the first one fails, the calls that waited for it share the next one too, instead of racing their own.
+  for (let wait = 0; wait < 2; wait++) {
+    const kept = sessions.get(key);
+    if (kept !== undefined) return { kind: "open", kept };
+    const inFlight = opening.get(key);
+    if (inFlight === undefined) break;
     const shared = await inFlight;
     if (shared.kind === "open") return shared;
   }
@@ -458,7 +461,7 @@ export async function mcpRequest(
       }
       // What the server can do may have changed: ask again next time. (A 2025 server says so with its 404.) Not when the
       // Vault asked first, nor on the server's own error to a call: neither says anything about that.
-      const answered = found?.kind === "message" && found.message["error"] !== undefined;
+      const answered = found?.kind === "message" && isRecord(found.message["error"]);
       if (
         kept.kind === "discovered" &&
         reply?.kind !== "ask" &&
