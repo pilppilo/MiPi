@@ -27,6 +27,7 @@ const LOOSE = {
   installation: { window: 60, max: 1000 },
   challenge: { window: 60, max: 1000 },
   pending: 500,
+  networks: 1000,
 };
 
 const memory = new DatabaseSync(":memory:");
@@ -314,6 +315,7 @@ const from = (address, more = {}) => ({ "cf-connecting-ip": address, ...more });
 
 test("one address is limited, across a restart, whatever else it sends", async () => {
   const lab = await installation({
+    ...LOOSE,
     address: { window: 60, max: 5 },
     installation: { window: 60, max: 1000 },
   });
@@ -333,6 +335,7 @@ test("one address is limited, across a restart, whatever else it sends", async (
 
 test("the installation is limited over all addresses, and a passkey still gets in", async () => {
   const lab = await installation({
+    ...LOOSE,
     address: { window: 60, max: 3 },
     installation: { window: 8, max: 10 },
   });
@@ -690,7 +693,10 @@ test("a network is one IPv4 address or one IPv6 /64", () => {
   assert.equal(network("2001:db8:0:1::5"), network("2001:0db8:0:1:ffff:1:2:3"));
   assert.notEqual(network("2001:db8:0:1::5"), network("2001:db8:0:2::5"));
   assert.equal(network("::1"), "0:0:0:0::/64");
-  assert.equal(network(null), "unknown");
+  assert.equal(network("2001:db8:0:1:0:0:203.0.113.7"), network("2001:db8:0:1::5"));
+  // Outside Cloudflare anyone can send this header, so nonsense must not throw or make a key of its own.
+  for (const bad of [null, "", "x", "1:2:3:4:5::6:7:8:9", "1::2::3", "g::1", "1:2:3", "999.1.1.1"])
+    assert.equal(network(bad), "unknown", String(bad));
 });
 
 test("a stranger who uses up the limit can't lock the owner out, across a restart", async () => {
@@ -716,7 +722,7 @@ test("a stranger who uses up the limit can't lock the owner out, across a restar
 });
 
 test("strangers from many addresses can't fill the storage or push out a recovery", async () => {
-  const lab = await installation({ ...LOOSE, pending: 5 });
+  const lab = await installation({ ...LOOSE, pending: 5, networks: 8 });
   const { codes, enrollment, ask, answer, login, claimed } = passkeyFlow(lab);
   const phone = device("owner.test");
   const [code] = await (await codes(await claimed(phone))).json();
@@ -733,6 +739,73 @@ test("strangers from many addresses can't fill the storage or push out a recover
   for (let i = 0; i < 30; i++) await ask(from(`203.0.113.${i}`));
   await lab.stop();
   assert.equal(lab.stored(`SELECT count(*) AS n FROM ${PREFIX}verification`)[0].n, 5);
+  assert.equal(lab.stored(`SELECT count(*) AS n FROM ${PREFIX}limits`)[0].n, 8);
+});
+
+test("a flood from many addresses can't reset the limit on passwords over all of them", async () => {
+  const lab = await installation({
+    ...LOOSE,
+    installation: { window: 600, max: 3 },
+    networks: 5,
+  });
+  const at = lab.at("separate");
+  assert.equal((await at.claim(from("198.51.100.1"))).status, 200);
+  for (let i = 0; i < 2; i++)
+    assert.equal((await at.signIn("wrong password", from(`198.51.100.${i + 2}`))).status, 401);
+  assert.equal((await at.signIn("wrong password", from("198.51.100.9"))).status, 429);
+  for (let i = 0; i < 20; i++)
+    await at.auth("/passkey/generate-authenticate-options", undefined, from(`203.0.113.${i}`));
+  assert.equal((await at.signIn("wrong password", from("198.51.100.10"))).status, 429);
+  await lab.stop();
+});
+
+test("a sign-in challenge allows one check, right or wrong", async () => {
+  const lab = await installation();
+  const { send, ask, claimed } = passkeyFlow(lab);
+  const phone = device("owner.test");
+  await claimed(phone);
+  const post = (cookie, response) =>
+    send("/api/auth/passkey/verify-authentication", {
+      method: "POST",
+      headers: { origin, "content-type": "application/json", cookie },
+      body: JSON.stringify({ response }),
+    });
+  const asked = await ask();
+  const right = phone.sign(await asked.json());
+  const signature = Buffer.from(right.response.signature, "base64url");
+  signature[signature.length - 1] ^= 1;
+  const wrong = {
+    ...right,
+    response: { ...right.response, signature: signature.toString("base64url") },
+  };
+  assert.equal((await post(cookieOf(asked), wrong)).status, 401);
+  const again = await post(cookieOf(asked), right);
+  assert.deepEqual([again.status, (await again.json()).code], [400, "CHALLENGE_NOT_FOUND"]);
+
+  const next = await ask();
+  const answer = phone.sign(await next.json());
+  const statuses = await Promise.all(
+    Array.from({ length: 8 }, async () => (await post(cookieOf(next), answer)).status),
+  );
+  assert.deepEqual(statuses.toSorted(), [200, ...Array(7).fill(400)]);
+  await lab.stop();
+});
+
+test("a recovery code works in a browser that is still signed in", async () => {
+  const lab = await installation();
+  const { codes, enrollment, login, listed, claimed } = passkeyFlow(lab);
+  const lost = device("owner.test");
+  const cookie = await claimed(lost);
+  const [first] = await (await codes(cookie)).json();
+  // Signed in too long ago to add a passkey, which is when a code is needed.
+  const late = { "x-lab-later": "300001" };
+  const next = device("owner.test");
+  const recover = await enrollment(next, { "x-recovery": first, cookie, ...late });
+  assert.equal((await recover()).status, 204);
+  assert.equal((await listed(cookie)).status, 403);
+  assert.ok((await login(lost)).status >= 400);
+  assert.equal((await login(next)).status, 200);
+  await lab.stop();
 });
 
 test("wrong codes and tickets write nothing, and never stop the right code", async () => {
@@ -941,10 +1014,12 @@ test("two devices removing each other at the same time leave one that works", as
   assert.equal((await (await enrollment(phones[1], { cookie: cookies[0] }))()).status, 204);
   cookies.push(cookieOf(await login(phones[1])));
   const [a, b] = await (await listed(cookies[0])).json();
-  const statuses = (await Promise.all([remove(cookies[0], b.id), remove(cookies[1], a.id)])).map(
-    (r) => r.status,
-  );
-  assert.equal(statuses.filter((status) => status === 200).length, 1, statuses.join());
+  // Both have had their session looked up before either removes anything.
+  const meet = { "x-lab-meet": "session" };
+  const statuses = (
+    await Promise.all([remove(cookies[0], b.id, meet), remove(cookies[1], a.id, meet)])
+  ).map((r) => r.status);
+  assert.deepEqual(statuses.toSorted(), [200, 403]);
   const signIns = [];
   for (const phone of phones) signIns.push((await login(phone)).status);
   assert.equal(signIns.filter((status) => status === 200).length, 1, signIns.join());

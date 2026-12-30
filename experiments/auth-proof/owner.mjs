@@ -62,8 +62,11 @@ export async function readBody(request) {
 /**
  * Counts what is allowed per key and window, in storage, so a restart changes nothing. A refused attempt writes nothing.
  * `take` answers for all its buckets at once: one that is full refuses them all.
+ *
+ * At most `networks` addresses are remembered, or a flood from many would fill the storage. The oldest go first: whoever
+ * has that many addresses gets past a limit per address anyway. A key without "|" counts for everyone and stays.
  */
-export function limiter(query, clock = Date.now) {
+export function limiter(query, networks, clock = Date.now) {
   query(
     `CREATE TABLE IF NOT EXISTS ${LIMITS} (key TEXT PRIMARY KEY, count INTEGER NOT NULL, ends INTEGER NOT NULL)`,
   );
@@ -81,6 +84,10 @@ export function limiter(query, clock = Date.now) {
         bucket.key,
         now + bucket.window * 1000,
       );
+    query(
+      `DELETE FROM ${LIMITS} WHERE rowid IN (SELECT rowid FROM ${LIMITS} WHERE instr(key, '|') > 0 ORDER BY rowid DESC LIMIT -1 OFFSET ?)`,
+      networks,
+    );
     return { allowed: true, retryAfter: null };
   };
 }
@@ -93,7 +100,7 @@ export function ownerAuth({ database, query, secret, installer, limits, fail = a
   query(
     `CREATE TABLE IF NOT EXISTS ${OWNER} (id INTEGER PRIMARY KEY CHECK (id = 1), user TEXT NOT NULL)`,
   );
-  const take = limiter(query);
+  const take = limiter(query, limits.networks);
   const owner = () => query(`SELECT user FROM ${OWNER}`)[0]?.user;
 
   /** Better Auth calls this before it handles a request. */

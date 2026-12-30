@@ -104,13 +104,13 @@ Better Auth verifies a new credential before the object lists it as one that cou
 **Limits.** No request waits for another, so a slow or flooding stranger holds nothing.
 
 - A recovery code or ticket is checked before anything else, for one digest and one lookup. A wrong one writes nothing. A right one is never limited, also from an address that is. This relies on the codes being 192 random bits; a short code would need a limit on guesses.
-- A sign-in challenge is the one thing a stranger can make the object store, and each allows one signature check. Each IPv4 address or IPv6 /64 is limited, in storage. Over all addresses nothing is refused: past `pending`, the oldest sign-in challenges go. Enrollment challenges stay.
-- **What remains:** someone on the owner's own address can use up its limit, and many addresses together can overtake a sign-in that is under way, for as long as they keep flooding. Open sessions and recovery codes still work. Every request also counts toward the Free plan's daily quotas, which code in the object can't prevent.
+- A sign-in challenge is the one thing a stranger can make the object store, with the count of who asked. Each allows one signature check, right or wrong. Each IPv4 address or IPv6 /64 is limited, in storage, and at most `networks` of them are remembered: past that the oldest counts go. Over all addresses nothing is refused: past `pending`, the oldest sign-in challenges go. Enrollment challenges stay.
+- **What remains:** someone on the owner's own address can use up its limit, and many addresses together can overtake a sign-in that is under way, for as long as they keep flooding. Open sessions and recovery codes still work. The password policy in `owner.mjs` has the same cap on counts, but none on its stored passkey challenges. Every request also counts toward the Free plan's daily quotas, which code in the object can't prevent.
 
 **Several passkeys.** A sign-in from the last five minutes can add a passkey, list them, remove one or replace the recovery codes. Each session belongs to the passkey it came from.
 
 - Removing a device ends its passkey, its sessions, the recovery codes made from it, and a sign-in or enrollment it has under way. The answer says how many codes are left. The last passkey can't be removed.
-- Recovery replaces every passkey, code, session and challenge in one SQLite transaction, since the owner may not know which device was taken.
+- Recovery replaces every passkey, code, session and challenge in one SQLite transaction, since the owner may not know which device was taken. It works in a browser that is still signed in, too.
 - **What remains:** someone who can unlock a lost device can sign in freshly and add a passkey of their own before it is removed. It shows in the list with its time. They can also remove the owner's other devices and replace the codes.
 
 ## Remaining decisions

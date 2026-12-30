@@ -1,6 +1,7 @@
 // Local experiment only. The installer delivers a one-use ticket through a private
 // channel. This object stores only its digest and trades it for a short-lived cookie.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { isIPv4, isIPv6 } from "node:net";
 import { betterAuth } from "better-auth/minimal";
 import { passkey } from "@better-auth/passkey";
 import { origin } from "./auth.mjs";
@@ -25,11 +26,19 @@ const signInVerify = "POST /api/auth/passkey/verify-authentication";
 const noStore = { "cache-control": "no-store" };
 const refuse = (status = 403, headers = {}) => new Response(null, { status, headers });
 
-/** Who is counted together: one IPv4 address, or the /64 network that an IPv6 user can pick addresses from. */
+/**
+ * Who is counted together: one IPv4 address, or the /64 network that an IPv6 user can pick addresses from. Anything else
+ * shares one key. Only Cloudflare's own header may be trusted: a local runtime must not read it from the request.
+ */
 export function network(address) {
-  if (address === null) return "unknown";
-  if (!address.includes(":") || address.includes(".")) return address.split(":").at(-1);
-  const [left, right] = address.split("::").map((part) => (part === "" ? [] : part.split(":")));
+  const plain = (address ?? "").replace(/^::ffff:(?=[\d.]+$)/i, "");
+  if (isIPv4(plain)) return plain;
+  if (!isIPv6(plain)) return "unknown";
+  // An IPv4 tail stands for the last two groups, which don't count here.
+  const [left, right] = plain
+    .replace(/[\d.]+\.\d+$/, "0:0")
+    .split("::")
+    .map((part) => (part === "" ? [] : part.split(":")));
   const groups =
     right === undefined
       ? left
@@ -73,7 +82,7 @@ export function lifecycle({
   query(
     `CREATE TABLE IF NOT EXISTS ${signIns} (session TEXT PRIMARY KEY, credential TEXT NOT NULL)`,
   );
-  const take = limiter(query, clock);
+  const take = limiter(query, limits.networks, clock);
   const atomic = (fn) => ctx.storage.transactionSync(fn);
   const owned = () => query(`SELECT 1 FROM ${devices} LIMIT 1`).length > 0;
   const counts = (credential) =>
@@ -155,9 +164,11 @@ export function lifecycle({
     });
   }
 
+  const prune = () => query(`DELETE FROM ${challenges} WHERE expiresAt <= ?`, clock());
+
   /**
-   * A challenge is the one thing a stranger can make this object store, and each allows one signature check. Each
-   * network is limited. Over all networks nothing is refused, or strangers could shut the owner out: the oldest
+   * A challenge is the one thing a stranger can make this object store, with the count of who asked, and each
+   * allows one signature check, right or wrong. Each network is limited. Over all networks nothing is refused, or strangers could shut the owner out: the oldest
    * sign-in challenges go instead. Enrollment challenges stay, since asking for one takes a secret.
    */
   function challenge(request) {
@@ -165,7 +176,7 @@ export function lifecycle({
       { key: `challenge|${network(request.headers.get("cf-connecting-ip"))}`, ...limits.challenge },
     ]);
     if (!allowed) return refuse(429, { "retry-after": String(retryAfter) });
-    query(`DELETE FROM ${challenges} WHERE expiresAt <= ?`, clock());
+    prune();
     query(
       `DELETE FROM ${challenges} WHERE rowid IN (SELECT rowid FROM ${challenges} WHERE json_extract(value, '$.type') = 'authentication' ORDER BY rowid DESC LIMIT -1 OFFSET ?)`,
       limits.pending - 1,
@@ -197,13 +208,14 @@ export function lifecycle({
    * again when the passkey is verified and reads what is stored then, since another request may have won.
    */
   async function permit(request) {
-    const signedIn = await sessionOf(request.headers);
     const code = request.headers.get("x-recovery");
     if (code !== null) {
       const hash = digest(code);
       const holds = () => query(`SELECT 1 FROM ${codes} WHERE digest = ?`, hash).length > 0;
-      return signedIn === undefined && holds() ? { kind: "recovery", holds } : undefined;
+      // Also while signed in: that session may be too old to add a passkey, and recovery ends it.
+      return holds() ? { kind: "recovery", holds } : undefined;
     }
+    const signedIn = await sessionOf(request.headers);
     if (signedIn !== undefined)
       return signedIn.fresh
         ? { kind: "add", holds: () => signedInWith(signedIn.id) !== undefined }
@@ -223,7 +235,10 @@ export function lifecycle({
   async function enroll(request, url) {
     const allowed = await permit(request);
     if (allowed === undefined) return refuse();
-    if (request.method === "GET") return auth.handler(request);
+    if (request.method === "GET") {
+      prune();
+      return auth.handler(request);
+    }
     const body = await readJson(request);
     if (body instanceof Response) return body;
     const known = `SELECT 1 FROM ${keys} WHERE credentialID = ?`;
@@ -242,7 +257,7 @@ export function lifecycle({
         if (!allowed.holds() || query(known, credentialID).length !== 1) return false;
         if (allowed.kind !== "add") {
           // Setup and recovery start over: nothing that got in before still does.
-          query(`UPDATE ${state} SET ticket = NULL, grantHash = NULL`);
+          query(`UPDATE ${state} SET ticket = NULL, grantHash = NULL, grantExpires = NULL`);
           for (const old of [codes, sessions, signIns, challenges, devices])
             query(`DELETE FROM ${old}`);
           query(`DELETE FROM ${keys} WHERE id IS NOT ?`, id);
@@ -287,11 +302,11 @@ export function lifecycle({
    * how many codes are left, so the owner can be told to make new ones.
    */
   async function removeDevice(session, credential) {
-    // Another device may have removed this one since its session was looked up.
-    if (signedInWith(session) === undefined) return refuse();
-    if (!counts(credential)) return refuse(404);
-    if (query(`SELECT count(*) AS n FROM ${devices}`)[0].n === 1) return refuse(409);
-    atomic(() => {
+    const answer = atomic(() => {
+      // Another device may have removed this one since its session was looked up.
+      if (signedInWith(session) === undefined) return refuse();
+      if (!counts(credential)) return refuse(404);
+      if (query(`SELECT count(*) AS n FROM ${devices}`)[0].n === 1) return refuse(409);
       query(
         `DELETE FROM ${sessions} WHERE id IN (SELECT session FROM ${signIns} WHERE credential = ?)`,
         credential,
@@ -300,10 +315,11 @@ export function lifecycle({
       query(`DELETE FROM ${codes} WHERE issuer = ?`, credential);
       query(`DELETE FROM ${keys} WHERE credentialID = ?`, credential);
       query(`DELETE FROM ${devices} WHERE credential = ?`, credential);
+      const [{ n }] = query(`SELECT count(*) AS n FROM ${codes}`);
+      return Response.json({ codes: n }, { headers: noStore });
     });
-    const [{ n }] = query(`SELECT count(*) AS n FROM ${codes}`);
     await fail("removed");
-    return Response.json({ codes: n }, { headers: noStore });
+    return answer;
   }
 
   // No request waits for another one, so a slow or flooding stranger holds nothing. Every check that decides something
@@ -321,6 +337,7 @@ export function lifecycle({
     if (route !== "POST /codes" && route !== "GET /devices" && !removes) return refuse(404);
     const session = await sessionOf(request.headers);
     if (session === undefined) return refuse();
+    await fail("session");
     if (route === "GET /devices") return listDevices(session.id);
     if (!session.fresh) return refuse();
     return removes
