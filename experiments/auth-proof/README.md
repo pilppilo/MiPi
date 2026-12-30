@@ -43,7 +43,7 @@ Cloudflare's pages leave the deciding number open. [Durable Objects limits](http
 
 ```sh
 node cost.mjs                        # every step locally; deploys nothing
-node --test cost-report.test.mjs     # the log reader and the verdict
+node --test cost-report.check.mjs    # the log reader and the verdict
 node cost.mjs --deploy <account id>  # deploys, measures, deletes
 ```
 
