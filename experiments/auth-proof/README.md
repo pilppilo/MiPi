@@ -4,7 +4,7 @@
 
 ## Reproduce
 
-From a checkout of `mdist` with `pnpm install --frozen-lockfile` already run, use Node 24.18 and a locally installed Chromium-based browser. React and React DOM come from the checkout. From this directory run
+From a checkout of `mdist` with `pnpm install --frozen-lockfile` already run, use Node and a locally installed Chromium-based browser. The first run used Node 24.18. The safety and cost tests have run on Node 22, the version in `.node-version`. React and React DOM come from the checkout. From this directory run
 
 ```sh
 npm ci --ignore-scripts
@@ -101,7 +101,7 @@ The passkey-only tests use a separate workerd object (`lifecycle.mjs`) with Bett
 
 Better Auth verifies a new credential before the object lists it as one that counts. The object discards incomplete credentials on restart. The tests stop the object on both sides of commit. Two first claims, and two uses of one recovery code, are also held until both passkeys are verified: one wins and the other gets 403, because what is stored is checked again after the verification.
 
-**A lost installer ticket.** The installer provisions a new ticket the way it did the first, as configuration, so there is no public address to attack. A ticket the object hasn't seen cancels the earlier one, the setup cookie it was traded for and any enrollment under way. The same ticket again changes nothing, and an earlier one can't come back. Once there is an owner, a new ticket does nothing. A digest that is missing or malformed is no ticket: it cancels nothing, so an earlier ticket or a setup under way stays good until it runs out. **So if a stranger completes setup with a stolen ticket first, a new ticket doesn't help:** the installation has to be erased.
+**A lost installer ticket.** The installer provisions a new ticket the way it did the first, as configuration, so there is no public address to attack. A ticket the object hasn't seen cancels the earlier one, the setup cookie it was traded for and any enrollment under way. The same ticket again changes nothing, and an earlier one can't come back. Once there is an owner, a new ticket does nothing. A ticket whose digest is missing or malformed, or whose expiry isn't a number, is no ticket: it cancels nothing, so an earlier ticket or a setup under way stays good until it runs out. **So if a stranger completes setup with a stolen ticket first, a new ticket doesn't help:** the installation has to be erased.
 
 **Limits.** No request waits for another, so a slow or flooding stranger holds nothing.
 

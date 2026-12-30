@@ -95,8 +95,8 @@ export function lifecycle({
     query(`DELETE FROM ${signIns} WHERE session NOT IN (SELECT id FROM ${sessions})`);
     if (owned()) return;
     query(`DELETE FROM ${table("user")}`);
-    // A missing or malformed digest is no ticket at all, so it cancels nothing: a setup under way goes on.
-    if (!isDigest(ticketHash)) return;
+    // Without a well-formed digest and a time it ends, it is no ticket, so it cancels nothing: a setup under way goes on.
+    if (!isDigest(ticketHash) || !Number.isFinite(expires)) return;
     // The installer provisions a replacement the same way as the first ticket, never over the network. A ticket not
     // seen before cancels the earlier one and the setup cookie it was traded for.
     if (query(`INSERT OR IGNORE INTO ${tickets} VALUES (?) RETURNING 1`, ticketHash).length === 0)
@@ -152,7 +152,8 @@ export function lifecycle({
   function exchange(request) {
     // No row until a first usable ticket was provisioned.
     const row = query(`SELECT * FROM ${state}`)[0];
-    if (owned() || row === undefined || row.expires <= clock()) return refuse();
+    // Asks whether time is left, not whether it ran out: an expiry that isn't a number must refuse.
+    if (owned() || row === undefined || !(row.expires > clock())) return refuse();
     if (!matches(request.headers.get("x-ticket"), row.ticket)) return refuse();
     const grant = random();
     query(
