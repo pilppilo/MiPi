@@ -1,0 +1,3432 @@
+{
+  "scrypt": {
+    "N": 32768,
+    "r": 8,
+    "p": 3
+  },
+  "samples": [
+    {
+      "step": "claim",
+      "status": 200,
+      "wall": 573.6376000000018
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 30.630799999999
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 33.26510000000417
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 106.25629999999364
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 22.543100000009872
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 21.64639999999781
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 30.944900000002235
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 23.90439999999944
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 26.59230000000389
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 21.42960000000312
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 22.293600000004517
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 20.461699999999837
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 34.611999999993714
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 20.40790000000561
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 33.803899999998976
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 16.62689999998838
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 32.6304999999993
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 20.271999999997206
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 32.56160000000091
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 18.30210000000079
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 34.95799999999872
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 31.42520000001241
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 19.866399999998976
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 21.813399999999092
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 34.49210000000312
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 33.47980000000098
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 27.793700000009267
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 29.382399999987683
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 61.45780000000377
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 45.92609999999695
+    },
+    {
+      "step": "worker none",
+      "status": 200,
+      "wall": 31.840700000000652
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 58.63929999999527
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 41.398400000005495
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 35.643700000000536
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 38.36579999999958
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 36.247400000007474
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 49.060599999997066
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 33.599300000001676
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 38.265099999989616
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 34.36059999999998
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 37.50890000000072
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 32.453999999997905
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 53.058700000008685
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 49.912100000001374
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 43.14220000000205
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 87.0625
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 83.5917000000045
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 57.427900000009686
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 43.64070000000356
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 39.45019999999204
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 35.665500000002794
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 34.138099999996484
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 46.6704000000027
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 33.14459999999963
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 37.76970000000438
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 34.79820000000473
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 35.92250000000058
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 36.24159999999392
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 40.34309999999823
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 33.07170000000042
+    },
+    {
+      "step": "worker pbkdf2",
+      "status": 200,
+      "wall": 35.18060000000696
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 209.47329999999783
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 181.29339999999502
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 220.1189000000013
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 181.11269999999786
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 187.03699999999662
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 166.59320000000298
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 225.82790000000386
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 195.78160000000207
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 221.9773000000132
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 179.3640000000014
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 306.22290000000794
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 171.87600000000384
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 191.8136999999988
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 190.6201999999903
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 205.70509999999194
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 176.89800000000105
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 204.13459999999031
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 185.81819999999425
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 203.4533999999985
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 172.1435000000056
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 225.45140000000538
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 182.18450000000303
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 201.48489999999583
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 189.064200000008
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 190.17170000000624
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 164.14410000000498
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 217.42390000000887
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 178.5624000000098
+    },
+    {
+      "step": "worker scrypt",
+      "status": 200,
+      "wall": 205.34739999999874
+    },
+    {
+      "step": "worker scrypt",
+      "status": 503,
+      "wall": 174.2259999999951
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 200,
+      "wall": 297.62029999999504
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 46.66680000000633
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 200,
+      "wall": 275.68279999999504
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 64.59340000001248
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 210.6481000000058
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 45.17239999999583
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 49.629000000000815
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 46.25830000000133
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 49.40140000000247
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 46.61500000000524
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 44.75840000000608
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 43.35139999999956
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 46.85000000000582
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 43.02820000000065
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 48.92519999999786
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 46.64639999999781
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 49.51499999999942
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 42.27479999999923
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 47.43540000000212
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 41.06399999999849
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 51.09880000000703
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 43.137000000002445
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 47.05449999999837
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 51.49910000000091
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 67.0222000000067
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 81.41619999999239
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 53.45660000000498
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 60.581400000010035
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 48.71510000000126
+    },
+    {
+      "step": "worker scrypt-js",
+      "status": 503,
+      "wall": 47.15000000000873
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 35.80800000000454
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 33.1872000000003
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 36.19159999999101
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 30.82279999999446
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 29.518700000000536
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 30.35099999999511
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 32.724600000001374
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 31.832300000009127
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 27.049900000012713
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 28.010599999994156
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 29.80449999999837
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 33.77929999999469
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 27.656999999991967
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 30.353900000001886
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 29.66840000000957
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 40.58770000000368
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 38.28230000000622
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 41.799499999993714
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 29.5338999999949
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 34.17119999999704
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 41.58640000000014
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 30.97830000000249
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 30.344800000006217
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 44.376900000002934
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 33.34200000000419
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 34.25660000000789
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 37.43889999999374
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 41.82300000000396
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 38.226800000004005
+    },
+    {
+      "step": "object none",
+      "status": 200,
+      "wall": 44.2954000000027
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 85.18450000000303
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 60.676699999996345
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 53.11719999999332
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 49.22480000001087
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 50.82820000000356
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 59.26499999999942
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 64.50689999999304
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 69.83269999999902
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 52.648099999991246
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 62.50699999999779
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 61.45460000001185
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 61.635599999994156
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 62.137899999986985
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 50.96919999999227
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 49.48550000000978
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 50.52509999999893
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 48.82770000000892
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 48.477799999993294
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 50.084600000001956
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 53.89299999999639
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 49.856299999999464
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 51.05349999999453
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 48.26050000000396
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 48.690300000002026
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 48.85830000000715
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 51.91169999999693
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 52.31750000000466
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 47.863100000002305
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 49.61669999999867
+    },
+    {
+      "step": "object pbkdf2",
+      "status": 200,
+      "wall": 53.15129999999772
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 274.9006999999983
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 267.69199999999546
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 268.4689999999973
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 255.19899999999325
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 255.19610000000102
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 253.9604999999865
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 464.67020000000775
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 236.3640000000014
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 248.06049999999232
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 258.5170999999973
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 262.2091999999975
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 262.4085999999952
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 246.8807000000088
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 246.67819999999483
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 268.81419999999343
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 249.22329999999783
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 455.52610000000277
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 263.2551999999996
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 237.87249999999767
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 240.92879999999423
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 254.28600000000733
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 267.7021999999997
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 232.16049999999814
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 242.34949999999662
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 240.96400000000722
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 249.6518999999971
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 236.74779999999737
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 234.10540000000037
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 247.61750000000757
+    },
+    {
+      "step": "object scrypt",
+      "status": 200,
+      "wall": 258.1774999999907
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 396.1308999999892
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 375.5475000000006
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 436.0207999999984
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 393.209400000007
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 381.64659999999276
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 385.22699999999895
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 387.30479999999807
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 382.7566999999981
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 359.93520000000717
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 383.56930000000284
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 381.0697999999975
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 373.9366999999911
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 364.6953999999969
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 360.04379999999946
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 355.95530000000144
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 434.9178000000102
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 369.1405999999988
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 372.6255999999994
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 375.4542000000074
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 352.67609999999695
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 361.9152000000031
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 386.9837000000116
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 403.8402999999962
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 369.4799999999959
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 366.7078000000038
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 372.71570000000065
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 368.99580000000424
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 357.724000000002
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 388.7075999999943
+    },
+    {
+      "step": "object scrypt-js",
+      "status": 200,
+      "wall": 562.6270999999979
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 419.6493000000046
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 311.5717000000004
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 308.405700000003
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 531.8612999999896
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 308.7186000000074
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 306.1895999999979
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 341.74959999999555
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 319.43760000000475
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 325.37579999999434
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 526.2955000000075
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 310.01909999999043
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 308.0541000000085
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 336.20560000000114
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 315.2192000000068
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 311.6710000000021
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 332.44890000000305
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 320.7317000000039
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 343.2929000000004
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 329.0329000000056
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 321.81699999999546
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 529.1102000000101
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 333.7250000000058
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 318.68880000000354
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 337.07600000000093
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 313.04670000000624
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 305.8929999999964
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 318.2155000000057
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 331.0975999999937
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 325.79009999999835
+    },
+    {
+      "step": "sign-in",
+      "status": 200,
+      "wall": 313.7728999999963
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 275.66549999998824
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 494.2387000000017
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 296.0378000000055
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 329.25939999999537
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 294.06990000000224
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 310.87690000000293
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 293.14910000000964
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 283.7396000000008
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 281.9566999999952
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 304.8157000000065
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 291.46570000000065
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 295.957699999999
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 304.7468999999983
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 318.6876000000193
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 290.39360000001034
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 303.73790000000736
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 308.0581999999995
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 305.70860000001267
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 284.48649999999907
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 309.4512999999861
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 307.069599999988
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 347.07519999999204
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 307.47510000001057
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 332.7375999999931
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 298.36720000000787
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 301.84440000000177
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 283.66280000002007
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 281.63770000002114
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 513.328600000008
+    },
+    {
+      "step": "wrong password",
+      "status": 401,
+      "wall": 296.2534999999916
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 34.37259999997332
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 35.83599999998114
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 41.5056999999797
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 34.710900000005495
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 33.021899999992456
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 31.277900000015507
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 42.51260000001639
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 42.51930000001448
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 60.06789999999455
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 35.072199999995064
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 34.170899999997346
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 43.529999999998836
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 47.26000000000931
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 43.74559999999474
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 33.70339999999851
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 33.94959999999264
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 34.5223999999871
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 34.4885999999824
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 35.056400000001304
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 35.52939999999944
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 41.54859999998007
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 49.86490000001504
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 58.46229999998468
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 37.39459999999963
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 33.0675999999803
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 37.39350000000559
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 32.02770000000601
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 30.78049999999348
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 34.55240000001504
+    },
+    {
+      "step": "session check",
+      "status": 200,
+      "wall": 32.32929999998305
+    },
+    {
+      "step": "passkey setup",
+      "status": 200,
+      "wall": 62.59870000000228
+    },
+    {
+      "step": "passkey setup",
+      "status": 200,
+      "wall": 72.22260000000824
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 59.82829999999376
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 70.30210000000079
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 62.05360000001383
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 68.59460000001127
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 55.531099999992875
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 72.6823999999906
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 61.950900000025285
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 68.10679999997956
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 57.353899999987334
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 70.47410000002128
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 57.94230000002426
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 66.01249999998254
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 67.1140000000014
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 75.27760000000126
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 59.960399999981746
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 66.70170000000508
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 60.675399999978254
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 76.77190000002156
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 67.98569999999017
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 72.02749999999651
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 64.07460000002175
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 72.04800000000978
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 64.75880000001052
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 64.51570000001811
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 58.35910000000149
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 67.56870000000345
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 58.414500000013504
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 65.37919999999576
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 62.33389999999781
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 65.33580000000075
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 56.49350000001141
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 66.16740000000573
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 57.71689999999944
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 67.7789000000048
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 66.46439999999711
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 63.09299999999348
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 71.24929999999586
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 69.94390000001295
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 101.31389999997918
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 69.03029999998398
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 60.600700000009965
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 78.58859999998822
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 60.52129999999306
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 64.25710000001709
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 62.58079999999609
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 73.36710000000312
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 58.30100000000675
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 66.27710000000661
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 57.54159999999683
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 66.1076999999932
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 59.59389999997802
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 67.0743000000075
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 62.29700000002049
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 77.08309999998892
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 58.50830000001588
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 77.08230000000913
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 62.509399999980815
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 65.12570000000414
+    },
+    {
+      "step": "passkey options",
+      "status": 200,
+      "wall": 62.068800000008196
+    },
+    {
+      "step": "passkey sign-in",
+      "status": 200,
+      "wall": 67.54020000001765
+    },
+    {
+      "step": "work during burst",
+      "status": 200,
+      "wall": 2399.1364999999932
+    },
+    {
+      "step": "burst sign-in",
+      "status": 200,
+      "wall": 2424.8612999999896
+    },
+    {
+      "step": "burst sign-in",
+      "status": 200,
+      "wall": 2427.6199000000197
+    },
+    {
+      "step": "burst sign-in",
+      "status": 200,
+      "wall": 2429.8265000000247
+    },
+    {
+      "step": "burst sign-in",
+      "status": 200,
+      "wall": 2433.5645000000077
+    },
+    {
+      "step": "work during burst",
+      "status": 200,
+      "wall": 2309.8129999999946
+    },
+    {
+      "step": "work during burst",
+      "status": 200,
+      "wall": 2251.5513999999966
+    },
+    {
+      "step": "burst sign-in",
+      "status": 200,
+      "wall": 2449.818800000008
+    },
+    {
+      "step": "burst sign-in",
+      "status": 200,
+      "wall": 2454.125700000004
+    },
+    {
+      "step": "burst sign-in",
+      "status": 200,
+      "wall": 2452.1462000000174
+    },
+    {
+      "step": "work during burst",
+      "status": 200,
+      "wall": 2097.3381999999983
+    },
+    {
+      "step": "work during burst",
+      "status": 200,
+      "wall": 2129.0736000000034
+    },
+    {
+      "step": "work during burst",
+      "status": 200,
+      "wall": 1990.9013000000268
+    },
+    {
+      "step": "work during burst",
+      "status": 200,
+      "wall": 2031.8940000000002
+    },
+    {
+      "step": "work during burst",
+      "status": 200,
+      "wall": 2370.123500000016
+    },
+    {
+      "step": "work during burst",
+      "status": 200,
+      "wall": 2201.5725000000093
+    },
+    {
+      "step": "work during burst",
+      "status": 200,
+      "wall": 2243.934899999993
+    },
+    {
+      "step": "burst sign-in",
+      "status": 200,
+      "wall": 2461.2564999999886
+    },
+    {
+      "step": "burst sign-in",
+      "status": 200,
+      "wall": 2457.814000000013
+    },
+    {
+      "step": "burst sign-in",
+      "status": 200,
+      "wall": 2462.06289999999
+    },
+    {
+      "step": "after burst",
+      "status": 200,
+      "wall": 31.407299999991665
+    }
+  ],
+  "events": [
+    {
+      "step": "warm-up",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 14
+    },
+    {
+      "step": "warm-up",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 3,
+      "wall": 4
+    },
+    {
+      "step": "warm-up",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "warm-up",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 9
+    },
+    {
+      "step": "claim",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 271,
+      "wall": 302
+    },
+    {
+      "step": "claim",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 1,
+      "wall": 313
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "worker pbkdf2",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 13,
+      "wall": 13
+    },
+    {
+      "step": "worker pbkdf2",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 15,
+      "wall": 15
+    },
+    {
+      "step": "worker scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 159,
+      "wall": 160
+    },
+    {
+      "step": "worker scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 168,
+      "wall": 168
+    },
+    {
+      "step": "worker scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 183,
+      "wall": 183
+    },
+    {
+      "step": "worker scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 156,
+      "wall": 156
+    },
+    {
+      "step": "worker scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 155,
+      "wall": 156
+    },
+    {
+      "step": "worker scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 186,
+      "wall": 186
+    },
+    {
+      "step": "worker scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 179,
+      "wall": 180
+    },
+    {
+      "step": "worker scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 146,
+      "wall": 146
+    },
+    {
+      "step": "worker scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 186,
+      "wall": 186
+    },
+    {
+      "step": "worker scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 164,
+      "wall": 164
+    },
+    {
+      "step": "worker scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 168,
+      "wall": 168
+    },
+    {
+      "step": "worker scrypt",
+      "place": "worker",
+      "outcome": "exceededCpu",
+      "cpu": 61,
+      "wall": 153
+    },
+    {
+      "step": "worker scrypt-js",
+      "place": "worker",
+      "outcome": "exceededCpu",
+      "cpu": 171,
+      "wall": 173
+    },
+    {
+      "step": "worker scrypt-js",
+      "place": "worker",
+      "outcome": "exceededCpu",
+      "cpu": 10,
+      "wall": 21
+    },
+    {
+      "step": "worker scrypt-js",
+      "place": "worker",
+      "outcome": "exceededCpu",
+      "cpu": 10,
+      "wall": 25
+    },
+    {
+      "step": "worker scrypt-js",
+      "place": "worker",
+      "outcome": "exceededCpu",
+      "cpu": 10,
+      "wall": 23
+    },
+    {
+      "step": "object none",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 1,
+      "wall": 2
+    },
+    {
+      "step": "object none",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "object none",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "object none",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "object none",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "object none",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "object none",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "object none",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "object none",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "object none",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "object none",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 0
+    },
+    {
+      "step": "object none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 11
+    },
+    {
+      "step": "object none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 8
+    },
+    {
+      "step": "object none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 9
+    },
+    {
+      "step": "object none",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 10
+    },
+    {
+      "step": "object pbkdf2",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 20,
+      "wall": 20
+    },
+    {
+      "step": "object pbkdf2",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 21,
+      "wall": 21
+    },
+    {
+      "step": "object pbkdf2",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 32
+    },
+    {
+      "step": "object scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 256
+    },
+    {
+      "step": "object scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 247
+    },
+    {
+      "step": "object scrypt",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 223,
+      "wall": 224
+    },
+    {
+      "step": "object scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 232
+    },
+    {
+      "step": "object scrypt",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 233,
+      "wall": 293
+    },
+    {
+      "step": "object scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 443
+    },
+    {
+      "step": "object scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 216
+    },
+    {
+      "step": "object scrypt",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 218,
+      "wall": 218
+    },
+    {
+      "step": "object scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 229
+    },
+    {
+      "step": "object scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 215
+    },
+    {
+      "step": "object scrypt",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 226,
+      "wall": 227
+    },
+    {
+      "step": "object scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 237
+    },
+    {
+      "step": "object scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 216
+    },
+    {
+      "step": "object scrypt",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 223,
+      "wall": 223
+    },
+    {
+      "step": "object scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 233
+    },
+    {
+      "step": "object scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 217
+    },
+    {
+      "step": "object scrypt",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 222,
+      "wall": 223
+    },
+    {
+      "step": "object scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 233
+    },
+    {
+      "step": "object scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 212
+    },
+    {
+      "step": "object scrypt",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 217,
+      "wall": 218
+    },
+    {
+      "step": "object scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 227
+    },
+    {
+      "step": "object scrypt",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 214
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 354,
+      "wall": 358
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 369
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 345
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 399,
+      "wall": 400
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 411
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 369
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 342,
+      "wall": 342
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 353
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 367
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 351,
+      "wall": 352
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 364
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 340
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 343,
+      "wall": 344
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 357
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 352
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 330,
+      "wall": 331
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 340
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 335
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 346,
+      "wall": 346
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 356
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 341
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 344,
+      "wall": 344
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 355
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 333
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 355,
+      "wall": 355
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 365
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 384
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 351
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 338,
+      "wall": 339
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 344
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 336,
+      "wall": 336
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 346
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 337
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 355,
+      "wall": 356
+    },
+    {
+      "step": "object scrypt-js",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 367
+    },
+    {
+      "step": "sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 300
+    },
+    {
+      "step": "sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 257
+    },
+    {
+      "step": "sign-in",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 218,
+      "wall": 246
+    },
+    {
+      "step": "sign-in",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 231,
+      "wall": 259
+    },
+    {
+      "step": "sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 269
+    },
+    {
+      "step": "sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 251
+    },
+    {
+      "step": "sign-in",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 244,
+      "wall": 272
+    },
+    {
+      "step": "sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 283
+    },
+    {
+      "step": "sign-in",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 236,
+      "wall": 263
+    },
+    {
+      "step": "sign-in",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 230,
+      "wall": 257
+    },
+    {
+      "step": "sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 269
+    },
+    {
+      "step": "sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 255
+    },
+    {
+      "step": "sign-in",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 239,
+      "wall": 266
+    },
+    {
+      "step": "sign-in",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 239,
+      "wall": 266
+    },
+    {
+      "step": "sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 277
+    },
+    {
+      "step": "sign-in",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 232,
+      "wall": 260
+    },
+    {
+      "step": "sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 270
+    },
+    {
+      "step": "sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 277
+    },
+    {
+      "step": "sign-in",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 214,
+      "wall": 241
+    },
+    {
+      "step": "sign-in",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 224,
+      "wall": 251
+    },
+    {
+      "step": "sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 262
+    },
+    {
+      "step": "sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 258
+    },
+    {
+      "step": "wrong password",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 210,
+      "wall": 211
+    },
+    {
+      "step": "wrong password",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 223
+    },
+    {
+      "step": "wrong password",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 1,
+      "wall": 228
+    },
+    {
+      "step": "wrong password",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 216,
+      "wall": 218
+    },
+    {
+      "step": "wrong password",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 231
+    },
+    {
+      "step": "wrong password",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 222
+    },
+    {
+      "step": "wrong password",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 235,
+      "wall": 236
+    },
+    {
+      "step": "wrong password",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 237
+    },
+    {
+      "step": "wrong password",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 223
+    },
+    {
+      "step": "wrong password",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 237
+    },
+    {
+      "step": "wrong password",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 233,
+      "wall": 234
+    },
+    {
+      "step": "wrong password",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 246
+    },
+    {
+      "step": "wrong password",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 234
+    },
+    {
+      "step": "wrong password",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 247
+    },
+    {
+      "step": "wrong password",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 230
+    },
+    {
+      "step": "wrong password",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 242,
+      "wall": 243
+    },
+    {
+      "step": "wrong password",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 256
+    },
+    {
+      "step": "wrong password",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 229
+    },
+    {
+      "step": "wrong password",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 222
+    },
+    {
+      "step": "wrong password",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 238,
+      "wall": 239
+    },
+    {
+      "step": "session check",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 15
+    },
+    {
+      "step": "session check",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 12
+    },
+    {
+      "step": "passkey sign-in",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 4,
+      "wall": 33
+    },
+    {
+      "step": "passkey options",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 2,
+      "wall": 27
+    },
+    {
+      "step": "passkey options",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 36
+    },
+    {
+      "step": "passkey sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 45
+    },
+    {
+      "step": "passkey sign-in",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 4,
+      "wall": 33
+    },
+    {
+      "step": "passkey sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 44
+    },
+    {
+      "step": "passkey options",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 3,
+      "wall": 28
+    },
+    {
+      "step": "burst sign-in",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 283,
+      "wall": 2304
+    },
+    {
+      "step": "work during burst",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 2018
+    },
+    {
+      "step": "burst sign-in",
+      "place": "object",
+      "outcome": "ok",
+      "cpu": 226,
+      "wall": 2017
+    },
+    {
+      "step": "burst sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 2316
+    },
+    {
+      "step": "work during burst",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 2098
+    },
+    {
+      "step": "after burst",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 10
+    },
+    {
+      "step": "burst sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 1,
+      "wall": 2181
+    },
+    {
+      "step": "burst sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 1,
+      "wall": 2194
+    },
+    {
+      "step": "burst sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 2,
+      "wall": 2082
+    },
+    {
+      "step": "burst sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 1,
+      "wall": 2179
+    },
+    {
+      "step": "work during burst",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 1917
+    },
+    {
+      "step": "work during burst",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 1891
+    },
+    {
+      "step": "work during burst",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 2191
+    },
+    {
+      "step": "work during burst",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 1,
+      "wall": 2058
+    },
+    {
+      "step": "work during burst",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 2135
+    },
+    {
+      "step": "burst sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 1,
+      "wall": 2192
+    },
+    {
+      "step": "work during burst",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 2058
+    },
+    {
+      "step": "burst sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 2182
+    },
+    {
+      "step": "burst sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 1,
+      "wall": 2193
+    },
+    {
+      "step": "work during burst",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 1,
+      "wall": 1918
+    },
+    {
+      "step": "work during burst",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 2058
+    },
+    {
+      "step": "burst sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 2076
+    },
+    {
+      "step": "work during burst",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 0,
+      "wall": 1889
+    },
+    {
+      "step": "burst sign-in",
+      "place": "worker",
+      "outcome": "ok",
+      "cpu": 1,
+      "wall": 2150
+    }
+  ]
+}
