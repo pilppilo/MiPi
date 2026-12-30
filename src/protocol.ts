@@ -997,7 +997,6 @@ export const CORE_CAPABILITIES = [
   "run.control",
   "usage",
   "usage.configure",
-  "owner.profile",
   "vault",
   "workers",
 ] as const;

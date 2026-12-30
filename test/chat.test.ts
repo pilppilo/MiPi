@@ -2708,7 +2708,6 @@ describe("chat application", () => {
           "diagnostics",
           "history.search",
           "models.configure",
-          "owner.profile",
           "plans",
           "plugs",
           "presence.visible",
