@@ -29,6 +29,9 @@ importers:
       '@fontsource-variable/manrope':
         specifier: 5.3.0
         version: 5.3.0
+      '@modelcontextprotocol/client':
+        specifier: 2.6.0
+        version: 2.6.0
       '@noble/hashes':
         specifier: 2.4.0
         version: 2.4.0
@@ -50,10 +53,10 @@ importers:
         version: 3.1.0
       '@cloudflare/vite-plugin':
         specifier: 1.72.1
-        version: 1.72.1(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))(workerd@1.20261201.1)(wrangler@4.171.0(@cloudflare/workers-types@5.20261203.1)(@types/node@22.20.7)(vitest@5.1.2(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))))
+        version: 1.72.1(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))(workerd@1.20261201.1)(wrangler@4.171.0(@cloudflare/workers-types@5.20261203.1)(@types/node@22.20.7)(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))))
       '@cloudflare/vitest-plugin':
         specifier: 1.10.3
-        version: 1.10.3(@types/node@22.20.7)(vitest@5.1.2(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)))
+        version: 1.10.3(@types/node@22.20.7)(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)))
       '@cloudflare/workers-types':
         specifier: 5.20261203.1
         version: 5.20261203.1
@@ -86,10 +89,10 @@ importers:
         version: 8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))
+        version: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))
       wrangler:
         specifier: 4.171.0
-        version: 4.171.0(@cloudflare/workers-types@5.20261203.1)(@types/node@22.20.7)(vitest@5.1.2(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)))
+        version: 4.171.0(@cloudflare/workers-types@5.20261203.1)(@types/node@22.20.7)(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)))
       yaml:
         specifier: 2.9.1
         version: 2.9.1
@@ -732,9 +735,21 @@ packages:
     resolution: {integrity: sha512-6QEf6yqFbETdwGITKq57aYoPfX/3K8XFNwsAlx0C1M7o8cb79sv1M3w+tWuWvIcSbNqrLF7OD7YpZMVVz335hQ==}
     engines: {node: '>=20.0.0'}
 
+  '@modelcontextprotocol/client@2.6.0':
+    resolution: {integrity: sha512-I7lOxh0EitQQ8NkzuA7uQ5iF2adnJerxi0TVoLm5ARl7SnlrzpxeO6oH5QjedITWgndGT/j1gJJeUDLbqPOY3A==}
+    engines: {node: '>=20'}
+
+  '@modelcontextprotocol/core@2.6.0':
+    resolution: {integrity: sha512-FQ6rdYfD52Nn+wQCUYi+QpHNvFfiBobEcWyUYsWCo4gbmwHoaDwaTTjRQccRW7d4MtfQgdG1JlNlkGh5OzR5bA==}
+    engines: {node: '>=20'}
+
   '@noble/hashes@2.4.0':
     resolution: {integrity: sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA==}
     engines: {node: '>= 20.19.0'}
+
+  '@opentelemetry/api@1.9.1':
+    resolution: {integrity: sha512-gLyJlPHPZYdAk1JENA9LeHejZe1Ti77/pTeFm/nMXmQH/HFZlcS/O2XJB+L8fkbrNSqhdtlvjBVjxwUYanNH5Q==}
+    engines: {node: '>=8.0.0'}
 
   '@oxc-project/types@0.160.0':
     resolution: {integrity: sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA==}
@@ -1431,6 +1446,10 @@ packages:
     resolution: {integrity: sha512-ei8Aos7ja0weRpFzJnEA9UHJ/7XQmqglbRwnf2ATjcB9Wq874VKH9kfjjirM6UhU2/E5fFYadylyhFldcqSidQ==}
     engines: {node: '>=18'}
 
+  cross-spawn@7.1.2:
+    resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
+    engines: {node: '>= 8'}
+
   csstype@3.2.3:
     resolution: {integrity: sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==}
 
@@ -1517,6 +1536,14 @@ packages:
   event-target-shim@5.0.1:
     resolution: {integrity: sha512-i/2XbnSz/uxRCU6+NdVJgKWDTM427+MqYbkQzD321DuCQJUqOuJKIA0IM2+W2xtYHdKOmZ4dR6fExsd4SXL+WQ==}
     engines: {node: '>=6'}
+
+  eventsource-parser@3.1.2:
+    resolution: {integrity: sha512-/5t4SYyW9BKNYLq0xUpyZlEILwcKHo60oz4fQWIUuLiWuP1rCOfEj+yKX2Yby2dgwFW+Uz3mGPN+VUKIXq+FYA==}
+    engines: {node: '>=18.0.0'}
+
+  eventsource@3.0.7:
+    resolution: {integrity: sha512-CRT1WTyuQoD771GW56XEZFQ/ZoSfWid1alKGDYMmkt2yl8UXrVR4pspqWNEcqKvVIzg6PAltWjxcSSPrboA4iA==}
+    engines: {node: '>=18.0.0'}
 
   expect-type@1.4.0:
     resolution: {integrity: sha512-KfYbmpRm0VbLjEvVa9yGwCi9GI34xvi7A/HXYWQO65CSD2u3MczUJSuwXKFIxlGsgBQizV9q5J9NHj4VG0n+pA==}
@@ -1643,8 +1670,14 @@ packages:
   import-meta-resolve@4.2.0:
     resolution: {integrity: sha512-Iqv2fzaTQN28s/FwZAoFq0ZSs/7hMAHJVX+w8PZl3cY19Pxk6jFFalxQoIfW2826i/fDLXv8IiEZRIT0lDuWcg==}
 
+  isexe@2.0.0:
+    resolution: {integrity: sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==}
+
   jju@1.4.0:
     resolution: {integrity: sha512-8wb9Yw966OSxApiCt0K3yNJL8pnNeIv+OEq2YMidz4FKP6nonSRoOXc80iXY4JaN2FC11B9qsNmDsm+ZOfMROA==}
+
+  jose@6.3.1:
+    resolution: {integrity: sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg==}
 
   json-bigint@1.0.0:
     resolution: {integrity: sha512-SiPv/8VpZuWbvLSMtTDU8hEfrZWg/mH/nV/b4o0CYbSxu1UIQPLdwKOCIyLQX+VIPO5vrLX3i8qtqFyhdPSUSQ==}
@@ -1890,6 +1923,10 @@ packages:
       react:
         optional: true
 
+  path-key@3.1.1:
+    resolution: {integrity: sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q==}
+    engines: {node: '>=8'}
+
   path-to-regexp@6.3.0:
     resolution: {integrity: sha512-Yhpw4T9C6hPpgPeA28us07OJeqZ5EzQTkbfwuhsUg0c237RomFoETJgmp2sa3F/41gfLE6G5cqcYwznmeEeOlQ==}
 
@@ -1902,6 +1939,10 @@ packages:
   picomatch@4.0.7:
     resolution: {integrity: sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==}
     engines: {node: '>=12'}
+
+  pkce-challenge@5.0.2:
+    resolution: {integrity: sha512-vCc54+qyIfKC5e2UN28AZKElwqjLINgiIV3RKI8pDu93TjaAJoB3QrgMzEBouy8yOKsXVXdAinO1QArJf9x5WA==}
+    engines: {node: '>=16.20.0'}
 
   postcss@8.5.34:
     resolution: {integrity: sha512-P1Qzj0XXZjMda74C7qiVnBG90UKNbyNUAOeQRBW8X63RsIMV57gevRqjnkELdwtZ/S2/uQFksJhmwuN8xShLPw==}
@@ -1964,6 +2005,14 @@ packages:
     peerDependenciesMeta:
       '@types/node':
         optional: true
+
+  shebang-command@2.0.0:
+    resolution: {integrity: sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA==}
+    engines: {node: '>=8'}
+
+  shebang-regex@3.0.0:
+    resolution: {integrity: sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A==}
+    engines: {node: '>=8'}
 
   shell-quote@1.12.0:
     resolution: {integrity: sha512-PcByqNyT/38F2kDNi006HAMRJaULuBzq/FOsw3qdZvX/GA9W/jamDaRskgHjubHiftXK5sIFxLNkvrXUwcof6Q==}
@@ -2134,6 +2183,11 @@ packages:
 
   whatwg-url@5.0.0:
     resolution: {integrity: sha512-saE57nupxk6v3HY35+jzBwYa0rKSy0XR8JSxZPwgLr7ys0IBzhGviA1/TUGJLmSVqs8pb9AnvICXEuOHLprYTw==}
+
+  which@2.0.2:
+    resolution: {integrity: sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==}
+    engines: {node: '>= 8'}
+    hasBin: true
 
   why-is-node-running@3.2.1:
     resolution: {integrity: sha512-Tb2FUhB4vUsGQlfSquQLYkApkuPAFQXGFzxWKHHumVz2dK+X1RUm/HnID4+TfIGYJ1kTcwOaCk/buYCEJr6YjQ==}
@@ -2514,13 +2568,13 @@ snapshots:
     optionalDependencies:
       workerd: 1.20261201.1
 
-  '@cloudflare/vite-plugin@1.72.1(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))(workerd@1.20261201.1)(wrangler@4.171.0(@cloudflare/workers-types@5.20261203.1)(@types/node@22.20.7)(vitest@5.1.2(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))))':
+  '@cloudflare/vite-plugin@1.72.1(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))(workerd@1.20261201.1)(wrangler@4.171.0(@cloudflare/workers-types@5.20261203.1)(@types/node@22.20.7)(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))))':
     dependencies:
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261201.1)
       miniflare: 5.20261201.0-beta(@types/node@22.20.7)
       unenv: 2.0.0-rc.24
       vite: 8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)
-      wrangler: 4.171.0(@cloudflare/workers-types@5.20261203.1)(@types/node@22.20.7)(vitest@5.1.2(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)))
+      wrangler: 4.171.0(@cloudflare/workers-types@5.20261203.1)(@types/node@22.20.7)(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)))
       ws: 8.23.1
     transitivePeerDependencies:
       - '@types/node'
@@ -2529,12 +2583,12 @@ snapshots:
       - utf-8-validate
       - workerd
 
-  '@cloudflare/vitest-plugin@1.10.3(@types/node@22.20.7)(vitest@5.1.2(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)))':
+  '@cloudflare/vitest-plugin@1.10.3(@types/node@22.20.7)(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)))':
     dependencies:
       cjs-module-lexer: 1.2.3
       esbuild: 0.28.2
       miniflare: 5.20261201.0-beta(@types/node@22.20.7)
-      vitest: 5.1.2(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))
+      vitest: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))
       zod: 4.6.6
     transitivePeerDependencies:
       - '@types/node'
@@ -2559,14 +2613,14 @@ snapshots:
 
   '@cloudflare/workers-types@5.20261203.1': {}
 
-  '@cloudflare/workers-utils@0.61.0(vitest@5.1.2(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)))':
+  '@cloudflare/workers-utils@0.61.0(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)))':
     dependencies:
       '@cspotcode/source-map-support': 0.8.1
       chalk: 5.3.0
       dotenv: 16.3.1
       undici: 7.30.2
     optionalDependencies:
-      vitest: 5.1.2(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))
+      vitest: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))
 
   '@cspotcode/source-map-support@0.8.1':
     dependencies:
@@ -2875,7 +2929,24 @@ snapshots:
       tinyglobby: 0.2.17
       yaml: 2.9.1
 
+  '@modelcontextprotocol/client@2.6.0':
+    dependencies:
+      '@modelcontextprotocol/core': 2.6.0
+      '@opentelemetry/api': 1.9.1
+      cross-spawn: 7.1.2
+      eventsource: 3.0.7
+      eventsource-parser: 3.1.2
+      jose: 6.3.1
+      pkce-challenge: 5.0.2
+      zod: 4.6.6
+
+  '@modelcontextprotocol/core@2.6.0':
+    dependencies:
+      zod: 4.6.6
+
   '@noble/hashes@2.4.0': {}
+
+  '@opentelemetry/api@1.9.1': {}
 
   '@oxc-project/types@0.160.0': {}
 
@@ -3307,6 +3378,12 @@ snapshots:
 
   cookie@1.1.1: {}
 
+  cross-spawn@7.1.2:
+    dependencies:
+      path-key: 3.1.1
+      shebang-command: 2.0.0
+      which: 2.0.2
+
   csstype@3.2.3: {}
 
   data-uri-to-buffer@4.0.1: {}
@@ -3396,6 +3473,12 @@ snapshots:
   event-target-polyfill@0.0.4: {}
 
   event-target-shim@5.0.1: {}
+
+  eventsource-parser@3.1.2: {}
+
+  eventsource@3.0.7:
+    dependencies:
+      eventsource-parser: 3.1.2
 
   expect-type@1.4.0: {}
 
@@ -3553,7 +3636,11 @@ snapshots:
 
   import-meta-resolve@4.2.0: {}
 
+  isexe@2.0.0: {}
+
   jju@1.4.0: {}
+
+  jose@6.3.1: {}
 
   json-bigint@1.0.0:
     dependencies:
@@ -3766,6 +3853,8 @@ snapshots:
     optionalDependencies:
       react: 19.3.1
 
+  path-key@3.1.1: {}
+
   path-to-regexp@6.3.0: {}
 
   pathe@2.0.3: {}
@@ -3773,6 +3862,8 @@ snapshots:
   picocolors@1.1.1: {}
 
   picomatch@4.0.7: {}
+
+  pkce-challenge@5.0.2: {}
 
   postcss@8.5.34:
     dependencies:
@@ -3870,6 +3961,12 @@ snapshots:
       '@img/sharp-win32-x64': 0.35.5
       '@types/node': 22.20.7
 
+  shebang-command@2.0.0:
+    dependencies:
+      shebang-regex: 3.0.0
+
+  shebang-regex@3.0.0: {}
+
   shell-quote@1.12.0: {}
 
   sisteransi@2.0.0: {}
@@ -3951,7 +4048,7 @@ snapshots:
       napi-windows-process-start-time: 0.1.0
       yaml: 2.9.1
 
-  vitest@5.1.2(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)):
+  vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.1.2(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))
@@ -3968,6 +4065,7 @@ snapshots:
       vite: 8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)
       why-is-node-running: 3.2.1
     optionalDependencies:
+      '@opentelemetry/api': 1.9.1
       '@types/node': 22.20.7
       happy-dom: 21.0.4
     transitivePeerDependencies:
@@ -3986,6 +4084,10 @@ snapshots:
       tr46: 0.0.3
       webidl-conversions: 3.0.1
 
+  which@2.0.2:
+    dependencies:
+      isexe: 2.0.0
+
   why-is-node-running@3.2.1: {}
 
   workerd@1.20261201.1:
@@ -3996,11 +4098,11 @@ snapshots:
       '@cloudflare/workerd-linux-arm64': 1.20261201.1
       '@cloudflare/workerd-windows-64': 1.20261201.1
 
-  wrangler@4.171.0(@cloudflare/workers-types@5.20261203.1)(@types/node@22.20.7)(vitest@5.1.2(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))):
+  wrangler@4.171.0(@cloudflare/workers-types@5.20261203.1)(@types/node@22.20.7)(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))):
     dependencies:
       '@cloudflare/kv-asset-handler': 0.5.1
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261201.1)
-      '@cloudflare/workers-utils': 0.61.0(vitest@5.1.2(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)))
+      '@cloudflare/workers-utils': 0.61.0(vitest@5.1.2(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(happy-dom@21.0.4)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1)))
       '@cspotcode/source-map-support': 0.8.1
       '@types/yargs': 17.0.24
       cloudflare: 5.2.0

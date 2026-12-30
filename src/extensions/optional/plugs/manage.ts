@@ -39,7 +39,8 @@ import { type AskFacts, urlRefusal } from "../../../agent/vault-policy.ts";
 import { attribute, clip, defang } from "../../../lib/fence.ts";
 import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
 import { defaultPlugName, directoryEntryFor } from "./directory.ts";
-import { listTools, publicPost, sessionKey } from "./mcp.ts";
+import { publicPost, sessionKey } from "./mcp.ts";
+import { listTools } from "./sdk/mcp-client.ts";
 import {
   addPlugIn,
   afterRemove,
@@ -425,7 +426,7 @@ async function listFirstTools(
           facts: manager.facts,
           ownHosts: manager.ownHosts,
         });
-  const listed = await listTools(sessionKey(plug), post, staticHeadersOf(plug));
+  const listed = await listTools(sessionKey(plug), plug.url, post, staticHeadersOf(plug));
   // Recorded with where it came from as the plug stands (MIPI-154): one set to public results only records nothing.
   const source = plugOriginSource(plug);
   if (

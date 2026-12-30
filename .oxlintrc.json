@@ -11,6 +11,10 @@
             "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
           },
           {
+            "group": ["@modelcontextprotocol/*", "@modelcontextprotocol/**"],
+            "message": "Only src/extensions/optional/plugs/sdk/ imports the official MCP client (MIPI-261), so an upgrade is fixed in one folder."
+          },
+          {
             "group": ["**/doors/telegram/state*", "**/doors/telegram/outbox*"],
             "message": "Only the Telegram door reads or writes its documents (COD-210). Core reaches its inputs and chats through the door's registrations (src/doors/telegram/index.ts); the composition root may name the door's runtime and sender."
           },
@@ -46,6 +50,10 @@
                 "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
               },
               {
+                "group": ["@modelcontextprotocol/*", "@modelcontextprotocol/**"],
+                "message": "Only src/extensions/optional/plugs/sdk/ imports the official MCP client (MIPI-261), so an upgrade is fixed in one folder."
+              },
+              {
                 "group": ["**/extensions/**", "**/doors/**"],
                 "message": "Core imports no door or extension (COD-208, COD-210): only the composition root (agent-do.ts, composition.ts) names them. Reach a feature through a connector."
               },
@@ -68,6 +76,10 @@
               {
                 "group": ["@earendil-works/*", "@earendil-works/**"],
                 "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
+              },
+              {
+                "group": ["@modelcontextprotocol/*", "@modelcontextprotocol/**"],
+                "message": "Only src/extensions/optional/plugs/sdk/ imports the official MCP client (MIPI-261), so an upgrade is fixed in one folder."
               },
               {
                 "group": ["**/doors/telegram/state*", "**/doors/telegram/outbox*"],
@@ -109,6 +121,10 @@
                 "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
               },
               {
+                "group": ["@modelcontextprotocol/*", "@modelcontextprotocol/**"],
+                "message": "Only src/extensions/optional/plugs/sdk/ imports the official MCP client (MIPI-261), so an upgrade is fixed in one folder."
+              },
+              {
                 "group": [
                   "./telegram*",
                   "./relay*",
@@ -126,6 +142,36 @@
     },
     {
       "files": ["src/extensions/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["@earendil-works/*", "@earendil-works/**"],
+                "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
+              },
+              {
+                "group": ["@modelcontextprotocol/*", "@modelcontextprotocol/**"],
+                "message": "Only src/extensions/optional/plugs/sdk/ imports the official MCP client (MIPI-261), so an upgrade is fixed in one folder."
+              },
+              {
+                "group": [
+                  "**/doors/**",
+                  "**/agent/agent-do*",
+                  "**/agent/composition*",
+                  "**/client/**",
+                  "**/worker/**"
+                ],
+                "message": "An extension imports only core (COD-208): never a door, the composition root, or another extension (scripts/check-boundaries.ts)."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/extensions/optional/plugs/sdk/**"],
       "rules": {
         "no-restricted-imports": [
           "error",
@@ -160,6 +206,10 @@
               {
                 "group": ["@earendil-works/*", "@earendil-works/**"],
                 "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
+              },
+              {
+                "group": ["@modelcontextprotocol/*", "@modelcontextprotocol/**"],
+                "message": "Only src/extensions/optional/plugs/sdk/ imports the official MCP client (MIPI-261), so an upgrade is fixed in one folder."
               },
               {
                 "group": [
@@ -214,6 +264,10 @@
                 "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
               },
               {
+                "group": ["@modelcontextprotocol/*", "@modelcontextprotocol/**"],
+                "message": "Only src/extensions/optional/plugs/sdk/ imports the official MCP client (MIPI-261), so an upgrade is fixed in one folder."
+              },
+              {
                 "group": [
                   "**/doors/web-push/state*",
                   "**/doors/web-push/outbox*",
@@ -255,6 +309,10 @@
                 "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
               },
               {
+                "group": ["@modelcontextprotocol/*", "@modelcontextprotocol/**"],
+                "message": "Only src/extensions/optional/plugs/sdk/ imports the official MCP client (MIPI-261), so an upgrade is fixed in one folder."
+              },
+              {
                 "group": [
                   "**/doors/telegram/state*",
                   "**/doors/telegram/outbox*",
@@ -292,6 +350,10 @@
               {
                 "group": ["@earendil-works/*", "@earendil-works/**"],
                 "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
+              },
+              {
+                "group": ["@modelcontextprotocol/*", "@modelcontextprotocol/**"],
+                "message": "Only src/extensions/optional/plugs/sdk/ imports the official MCP client (MIPI-261), so an upgrade is fixed in one folder."
               },
               {
                 "group": [
@@ -340,6 +402,10 @@
                 "message": "Import Pi Durable, pi-ai, pi-schema, and chord through src/agent/pi/ (durable.ts, shared.ts, …) so an upgrade is fixed in one folder."
               },
               {
+                "group": ["@modelcontextprotocol/*", "@modelcontextprotocol/**"],
+                "message": "Only src/extensions/optional/plugs/sdk/ imports the official MCP client (MIPI-261), so an upgrade is fixed in one folder."
+              },
+              {
                 "group": ["**/doors/telegram/state*", "**/doors/telegram/outbox*"],
                 "message": "Only the Telegram door reads or writes its documents (COD-210). Core reaches its inputs and chats through the door's registrations (src/doors/telegram/index.ts); the composition root may name the door's runtime and sender."
               },
@@ -377,6 +443,10 @@
               {
                 "group": ["@earendil-works/*", "@earendil-works/**"],
                 "message": "The web client reaches Pi Durable, pi-ai and chord only through the wire contract (src/protocol.ts, COD-246)."
+              },
+              {
+                "group": ["@modelcontextprotocol/*", "@modelcontextprotocol/**"],
+                "message": "Only src/extensions/optional/plugs/sdk/ imports the official MCP client (MIPI-261), so an upgrade is fixed in one folder."
               },
               {
                 "group": ["**/agent/**", "**/doors/**", "**/extensions/**", "**/worker/**"],

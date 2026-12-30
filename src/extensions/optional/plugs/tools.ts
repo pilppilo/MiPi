@@ -50,7 +50,8 @@ import { actionOf } from "../../../lib/change-line.ts";
 import { MAY_HAVE_RUN, SERVICE } from "../../../lib/failed-call.ts";
 import { attribute, clip, defang } from "../../../lib/fence.ts";
 import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
-import { type McpOutcome, type McpPost, mcpRequest, publicPost, sessionKey } from "./mcp.ts";
+import { type McpOutcome, type McpPost, publicPost, sessionKey } from "./mcp.ts";
+import { mcpRequest } from "./sdk/mcp-client.ts";
 import { callReads, toolReads } from "./reads.ts";
 import {
   argumentProblem,
@@ -801,6 +802,7 @@ async function callPlug(
       });
   const outcome = await mcpRequest(
     sessionKey(plug),
+    plug.url,
     post,
     "tools/call",
     { name: tool.name, arguments: toolArgs },

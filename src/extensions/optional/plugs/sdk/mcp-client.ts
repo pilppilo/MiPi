@@ -1,0 +1,462 @@
+/**
+ * MCP requests through the official client (MIPI-261). The client speaks the protocol; MiPi keeps what is its own:
+ *
+ * - **It never sees a secret.** The transport has no `authProvider`. Its `fetch` is a `Wire` over the caller's `McpPost`,
+ *   so the Vault adds the token, asks and scrubs, and the client gets only the answer.
+ * - **Nothing stays open.** Each request has its own client and transport, closed when it ends. The transport opens a
+ *   listening stream (`GET`) after every handshake; the wire answers that itself with 405, which means "no such stream".
+ * - **The handshake is kept, not the client.** A kept 2025 handshake is played back to the next client from memory, so it
+ *   knows what the server can do without asking again. A bare `sessionId` would skip the handshake, and the client would
+ *   then think that the server has no tools. A 2026-07-28 server has no session: its `server/discover` answer is kept.
+ * - **An answer is found before the client sees it.** The client would wait out its timeout for an answer that a finished
+ *   body doesn't hold, and would reconnect to a stream that ended early. The wire reads the whole body, hands over the one
+ *   answer in it, and stops there when it has none.
+ * - **What came of a request is read from the wire**, never from the client's error, whose text may be the server's.
+ */
+import {
+  Client,
+  type DiscoverResult,
+  ProtocolError,
+  type StandardSchemaV1,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
+import type { SendWatch } from "../../../../agent/outbound.ts";
+import { MIPI_VERSION } from "../../../../version.ts";
+import {
+  clipped,
+  findAnswer,
+  type McpHttpReply,
+  type McpOutcome,
+  type McpPost,
+  PROTOCOL_VERSIONS,
+  REDIRECTED,
+  statusFailure,
+} from "../mcp.ts";
+import { readResponse } from "./safe-fetch.ts";
+
+/** The most `tools/list` pages read in one refresh. */
+const MAX_LIST_PAGES = 10;
+/** Past every sender's own deadline (a renewed token included), so the sender's answer always comes first. */
+const REQUEST_TIMEOUT_MS = 120_000;
+/** A server's handshake, kept in memory. */
+type Kept =
+  | {
+      readonly kind: "session";
+      readonly protocolVersion: string;
+      readonly sessionId: string | undefined;
+      /** The `initialize` result, played back to the next client. */
+      readonly result: Readonly<Record<string, unknown>>;
+    }
+  | {
+      readonly kind: "discovered";
+      readonly protocolVersion: string;
+      readonly discover: DiscoverResult;
+    };
+
+/**
+ * Handshakes by plug, in memory only: a cold start or an evicted object just shakes hands again. Keyed by the plug's id
+ * and address, so an edited address never reuses an old server's session.
+ */
+const sessions = new Map<string, Kept>();
+
+/** Handshakes in flight, by plug: calls that start together share one instead of racing two. */
+const opening = new Map<string, Promise<Opened>>();
+
+/** Forgets a plug's session (its address or sign-in changed, or it was removed). */
+export function forgetSession(key: string): void {
+  sessions.delete(key);
+  opening.delete(key);
+}
+
+type Rpc = { readonly id?: string | number; readonly method?: string };
+
+/** The wire refused to go on: why is in its record. */
+class WireStopped extends Error {}
+
+/**
+ * An `initialize` answer with what the client insists on. MCP requires both, but a server that leaves them out works, and
+ * MiPi uses neither.
+ */
+function greeted(message: Record<string, unknown>): Record<string, unknown> {
+  const { result } = message;
+  if (result === null || typeof result !== "object") return message;
+  return {
+    ...message,
+    result: { capabilities: {}, serverInfo: { name: "unknown", version: "0" }, ...result },
+  };
+}
+
+/** One client's `fetch`: every `POST` goes through the caller's `McpPost`, and the last answer is on record. */
+class Wire {
+  readonly #post: McpPost;
+  readonly #extra: Readonly<Record<string, string>>;
+  readonly #kept: Kept | undefined;
+  /** The request this wire is for. A handshake's own messages are sent without its body limit and unwatched. */
+  readonly #target: string | undefined;
+  readonly #maxRawBytes: number | undefined;
+  readonly #watch: SendWatch | undefined;
+  last:
+    | {
+        readonly method: string;
+        readonly reply: McpHttpReply;
+        /** The answer in it, once found. */
+        readonly found?: ReturnType<typeof findAnswer>;
+      }
+    | undefined;
+
+  constructor(
+    post: McpPost,
+    extra: Readonly<Record<string, string>>,
+    options: {
+      readonly kept?: Kept;
+      readonly target?: string;
+      readonly maxRawBytes?: number | undefined;
+      readonly watch?: SendWatch | undefined;
+    } = {},
+  ) {
+    this.#post = post;
+    this.#extra = extra;
+    this.#kept = options.kept;
+    this.#target = options.target;
+    this.#maxRawBytes = options.maxRawBytes;
+    this.#watch = options.watch;
+  }
+
+  readonly fetch = async (_input: string | URL, init: RequestInit = {}): Promise<Response> => {
+    // The listening stream (`GET`) and a session's end (`DELETE`): never sent.
+    if (init.method !== "POST") return new Response(null, { status: 405 });
+    const body = String(init.body);
+    const rpc = JSON.parse(body) as Rpc;
+    const method = rpc.method ?? "";
+    // Sent when MiPi gives up on an answer that already came in full: nothing is running to cancel.
+    if (method === "notifications/cancelled") return new Response(null, { status: 202 });
+    const played = this.#playBack(rpc, method);
+    if (played !== undefined) return played;
+
+    const own = method === this.#target;
+    const headers: Record<string, string> = { ...this.#extra };
+    // The client's own headers win over a plug's static ones, whatever their case.
+    for (const [name, value] of new Headers(init.headers)) {
+      for (const given of Object.keys(headers)) {
+        if (given.toLowerCase() === name) delete headers[given];
+      }
+      headers[name] = value;
+    }
+    const reply = await this.#post(
+      body,
+      headers,
+      own ? this.#maxRawBytes : undefined,
+      own ? this.#watch : undefined,
+    );
+    this.last = { method, reply };
+    if (reply.kind !== "response") throw new WireStopped();
+    // The Vault hands a change's redirect back as it is. Whatever its body says, it isn't this request's answer.
+    if (reply.status >= 300 && reply.status < 400) throw new WireStopped();
+    if (reply.cut && own && this.#maxRawBytes !== undefined) throw new WireStopped();
+    if (rpc.id === undefined || reply.status >= 400) {
+      return readResponse(reply.body, reply.status, reply.headers);
+    }
+    const contentType = reply.headers.find(([name]) => name.toLowerCase() === "content-type")?.[1];
+    const found = findAnswer(reply.body, contentType, rpc.id);
+    this.last = { method, reply, found };
+    if (found.kind !== "message") {
+      // No answer to the version probe: an older server, which the client then greets the older way.
+      if (method === "server/discover") return new Response(null, { status: 404 });
+      throw new WireStopped();
+    }
+    const sessionId = reply.headers.find(([name]) => name.toLowerCase() === "mcp-session-id")?.[1];
+    return Response.json(
+      method === "initialize" ? greeted(found.message) : found.message,
+      sessionId === undefined ? {} : { headers: { "mcp-session-id": sessionId } },
+    );
+  };
+
+  /** The kept handshake's answer to a new client's, or undefined when the message must go out. */
+  #playBack(rpc: Rpc, method: string): Response | undefined {
+    if (this.#kept?.kind !== "session") return undefined;
+    if (method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (method !== "initialize") return undefined;
+    const { sessionId, result } = this.#kept;
+    return Response.json(
+      { jsonrpc: "2.0", id: rpc.id, result },
+      sessionId === undefined ? {} : { headers: { "mcp-session-id": sessionId } },
+    );
+  }
+}
+
+/** Runs `use` with a client of its own, closed when it ends. */
+async function withClient<T>(
+  url: string,
+  wire: Wire,
+  use: (client: Client, transport: StreamableHTTPClientTransport) => Promise<T>,
+  negotiate: boolean,
+): Promise<T> {
+  const client = new Client(
+    { name: "MiPi", version: MIPI_VERSION },
+    {
+      capabilities: {},
+      supportedProtocolVersions: [...PROTOCOL_VERSIONS],
+      versionNegotiation: { mode: negotiate ? "auto" : "legacy" },
+    },
+  );
+  const transport = new StreamableHTTPClientTransport(new URL(url), {
+    fetch: wire.fetch,
+    onInsufficientScope: "throw",
+  });
+  try {
+    return await use(client, transport);
+  } finally {
+    await client.close().catch(() => undefined);
+    await transport.close().catch(() => undefined);
+  }
+}
+
+/** What a failed request came to, from the wire's record. `error` tells only a server's own JSON-RPC error apart. */
+function failure(wire: Wire, error: unknown): McpOutcome {
+  const last = wire.last;
+  if (last === undefined) return { kind: "failed", reason: "the request couldn't be made" };
+  const { method, reply, found } = last;
+  switch (reply.kind) {
+    case "ask":
+      return reply;
+    case "refused": {
+      const { sent, reason } = reply;
+      return { kind: "refused", reason, ...(sent === true ? { mayHaveRun: true } : {}) };
+    }
+    case "failed":
+      return { ...reply, mayHaveRun: true };
+    case "response":
+      break;
+    default: {
+      const _: never = reply;
+      return { kind: "failed", reason: "unknown reply", mayHaveRun: true };
+    }
+  }
+  if (reply.status >= 400) {
+    return statusFailure(reply, method === "initialize" || method === "server/discover");
+  }
+  if (reply.status >= 300) return { kind: "refused", reason: REDIRECTED, mayHaveRun: true };
+  if (error instanceof ProtocolError) {
+    return { kind: "error", code: error.code, message: clipped(error.message, 500) };
+  }
+  if (found?.kind === "legacy") {
+    return {
+      kind: "refused",
+      reason: "the server uses the older HTTP+SSE transport, which MiPi doesn't support",
+      mayHaveRun: true,
+    };
+  }
+  if (found?.kind === "message" && method === "initialize") {
+    const version = (found.message["result"] as { protocolVersion?: unknown } | undefined)
+      ?.protocolVersion;
+    return {
+      kind: "refused",
+      reason: `the server speaks MCP ${typeof version === "string" ? clipped(version, 40) : "of an unknown version"}; MiPi speaks ${PROTOCOL_VERSIONS.join(", ")}`,
+    };
+  }
+  return {
+    kind: "failed",
+    reason: reply.cut
+      ? "the server's answer was too large"
+      : "the server sent no answer MiPi could read",
+    mayHaveRun: true,
+  };
+}
+
+type Opened = McpOutcome | { readonly kind: "open"; readonly kept: Kept };
+
+async function shakeHands(
+  key: string,
+  url: string,
+  post: McpPost,
+  extra: Readonly<Record<string, string>>,
+): Promise<Opened> {
+  const wire = new Wire(post, extra);
+  try {
+    return await withClient(
+      url,
+      wire,
+      async (client, transport) => {
+        await client.connect(transport, { timeout: REQUEST_TIMEOUT_MS });
+        const protocolVersion = client.getNegotiatedProtocolVersion() ?? "";
+        const discover = client.getDiscoverResult();
+        const kept: Kept =
+          discover === undefined
+            ? {
+                kind: "session",
+                protocolVersion,
+                sessionId: transport.sessionId,
+                result: {
+                  protocolVersion,
+                  capabilities: client.getServerCapabilities() ?? {},
+                  serverInfo: client.getServerVersion(),
+                },
+              }
+            : { kind: "discovered", protocolVersion, discover };
+        sessions.set(key, kept);
+        return { kind: "open", kept } as const;
+      },
+      true,
+    );
+  } catch (error) {
+    return failure(wire, error);
+  }
+}
+
+/**
+ * A plug's handshake: the kept one, the one another call is making now, or a new one. One that another call started is
+ * shared only when it succeeds: it went out with that call's sign-in and approval, so a refusal or an ask is that call's
+ * answer, and this one shakes hands on its own instead.
+ */
+async function open(
+  key: string,
+  url: string,
+  post: McpPost,
+  extra: Readonly<Record<string, string>>,
+): Promise<Opened> {
+  const kept = sessions.get(key);
+  if (kept !== undefined) return { kind: "open", kept };
+  const inFlight = opening.get(key);
+  if (inFlight !== undefined) {
+    const shared = await inFlight;
+    if (shared.kind === "open") return shared;
+  }
+  const mine = shakeHands(key, url, post, extra);
+  opening.set(key, mine);
+  try {
+    return await mine;
+  } finally {
+    if (opening.get(key) === mine) opening.delete(key);
+  }
+}
+
+/** How a handshake failed, as the outcome of the request it was for: that one never went out. */
+function notSent(outcome: McpOutcome): McpOutcome {
+  switch (outcome.kind) {
+    case "refused":
+    case "failed":
+      return { kind: outcome.kind, reason: outcome.reason };
+    case "result":
+    case "error":
+    case "ask":
+      return outcome;
+    default: {
+      const _: never = outcome;
+      return outcome;
+    }
+  }
+}
+
+/** Any result, as the server sent it: MiPi checks tools and results itself, one at a time. */
+const ANY_RESULT: StandardSchemaV1<unknown, unknown> = {
+  "~standard": { version: 1, vendor: "mipi", validate: (value) => ({ value }) },
+};
+
+/**
+ * One MCP request to a plug: shakes hands when there is no kept handshake, and once more when the server forgot its
+ * session. `watch` hears of the request itself, never of a handshake.
+ */
+export async function mcpRequest(
+  key: string,
+  url: string,
+  post: McpPost,
+  method: "tools/list" | "tools/call",
+  params: Record<string, unknown> | undefined,
+  extra: Readonly<Record<string, string>> = {},
+  maxRawBytes?: number,
+  watch?: SendWatch,
+): Promise<McpOutcome> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const opened = await open(key, url, post, extra);
+    if (opened.kind !== "open") return notSent(opened);
+    const { kept } = opened;
+    const wire = new Wire(post, extra, {
+      kept,
+      target: method,
+      maxRawBytes: method === "tools/call" ? maxRawBytes : undefined,
+      watch,
+    });
+    try {
+      const result = await withClient(
+        url,
+        wire,
+        async (client, transport) => {
+          await client.connect(
+            transport,
+            kept.kind === "discovered"
+              ? { prior: { kind: "modern", discover: kept.discover } }
+              : { prior: { kind: "legacy" } },
+          );
+          return client.request(
+            { method, ...(params === undefined ? {} : { params }) },
+            ANY_RESULT,
+            {
+              timeout: REQUEST_TIMEOUT_MS,
+            },
+          );
+        },
+        false,
+      );
+      return { kind: "result", result, protocolVersion: kept.protocolVersion };
+    } catch (error) {
+      const reply = wire.last?.reply;
+      // A session the server forgot: start again, once.
+      if (
+        kept.kind === "session" &&
+        kept.sessionId !== undefined &&
+        reply?.kind === "response" &&
+        reply.status === 404
+      ) {
+        await watch?.turnedAway();
+        sessions.delete(key);
+        continue;
+      }
+      return failure(wire, error);
+    }
+  }
+  return { kind: "failed", reason: "the server kept forgetting MiPi's session" };
+}
+
+/** Every tool a server lists, across its pages (at most `MAX_LIST_PAGES`). */
+export async function listTools(
+  key: string,
+  url: string,
+  post: McpPost,
+  extra: Readonly<Record<string, string>> = {},
+): Promise<
+  | {
+      readonly kind: "tools";
+      readonly tools: readonly unknown[];
+      readonly protocolVersion: string;
+      /** The server offered another page past `MAX_LIST_PAGES`. */
+      readonly more: boolean;
+    }
+  | Exclude<McpOutcome, { readonly kind: "result" }>
+> {
+  const tools: unknown[] = [];
+  let cursor: string | undefined;
+  let protocolVersion = "";
+  // A server that hands back a cursor it already gave would only repeat itself: stop there.
+  const seen = new Set<string>();
+  let more = false;
+  for (let page = 0; page < MAX_LIST_PAGES; page++) {
+    const outcome = await mcpRequest(
+      key,
+      url,
+      post,
+      "tools/list",
+      cursor === undefined ? undefined : { cursor },
+      extra,
+    );
+    if (outcome.kind !== "result") return outcome;
+    protocolVersion = outcome.protocolVersion;
+    const result = (outcome.result ?? {}) as { tools?: unknown; nextCursor?: unknown };
+    if (Array.isArray(result.tools)) tools.push(...result.tools);
+    if (typeof result.nextCursor !== "string" || result.nextCursor === "") break;
+    if (seen.has(result.nextCursor)) break;
+    seen.add(result.nextCursor);
+    cursor = result.nextCursor;
+    more = page === MAX_LIST_PAGES - 1;
+  }
+  return { kind: "tools", tools, protocolVersion, more };
+}

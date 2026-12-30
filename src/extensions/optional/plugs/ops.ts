@@ -12,21 +12,19 @@ import type { Vault } from "../../../agent/vault.ts";
 import type { AgentVault } from "../../../agent/vault-connector.ts";
 import { urlRefusal } from "../../../agent/vault-policy.ts";
 import { MIPI_VERSION } from "../../../version.ts";
-import { findAnswer, forgetSession, PROTOCOL_VERSIONS, publicPost, sessionKey } from "./mcp.ts";
+import { findAnswer, PROTOCOL_VERSIONS, publicPost, sessionKey } from "./mcp.ts";
 import { acceptedPermissions, forgetReviews } from "./review.ts";
 import {
-  authorizeUrl,
   type Client,
-  discover,
   type Discovered,
   documentClient,
   manualClient,
-  newPkce,
   OAUTH_STATE_TTL_MS,
   type Pending,
   type PendingWake,
-  register,
 } from "./oauth.ts";
+import { forgetSession } from "./sdk/mcp-client.ts";
+import { authorizeUrl, discover, register } from "./sdk/oauth-client.ts";
 import {
   type CachedTool,
   keptTool,
@@ -259,6 +257,7 @@ export async function prepareSignIn(options: {
     ownHosts,
     (input, init) => fetch(input, init),
     discovered.tokenAuthMethods,
+    discovered.scope,
   );
   if (registered.kind === "refused") {
     // A registration that failed on the way (no answer, a 5xx) says nothing about the service: try again later.
@@ -279,6 +278,13 @@ export async function prepareSignIn(options: {
   return { kind: "ready", ready: { discovered, client: registered.client } };
 }
 
+/** A fresh `state`: 32 random bytes, base64url. */
+const newState = (): string =>
+  btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+
 /**
  * Starts a prepared sign-in for a kept OAuth plug: keeps what the return needs in the Vault for ten minutes, bound to
  * a fresh `state`, and answers with the address the owner's browser goes to.
@@ -293,12 +299,13 @@ export async function beginSignIn(options: {
   const { plug, vault, wake } = options;
   const { discovered, client } = options.ready;
   const redirectUri = redirectUriOf(options.origin);
-  const pkce = await newPkce();
+  const state = newState();
+  const { url, verifier } = await authorizeUrl(discovered, client, redirectUri, state);
   const pending: Pending = {
     plugId: plug.id,
     plugUrl: plug.url,
     redirectUri,
-    verifier: pkce.verifier,
+    verifier,
     resource: discovered.resource,
     authorizationEndpoint: discovered.authorizationEndpoint,
     tokenEndpoint: discovered.tokenEndpoint,
@@ -316,7 +323,7 @@ export async function beginSignIn(options: {
     ...(wake === undefined ? {} : { wake }),
   };
   const kept = await vault.putOAuthPending(
-    pkce.state,
+    state,
     JSON.stringify(pending),
     OAUTH_STATE_TTL_MS,
     plugHost(plug),
@@ -324,7 +331,7 @@ export async function beginSignIn(options: {
   if (!kept) {
     return { kind: "refused", reason: "The Vault is locked: it can't keep a sign-in", status: 409 };
   }
-  return { kind: "started", authorizeUrl: authorizeUrl(discovered, client, redirectUri, pkce) };
+  return { kind: "started", authorizeUrl: url };
 }
 
 /**
@@ -398,7 +405,8 @@ export async function probeAuth(url: string, ownHosts: readonly string[]): Promi
       id,
       method: "initialize",
       params: {
-        protocolVersion: PROTOCOL_VERSIONS[0],
+        // The newest a plain `initialize` can ask for: later versions have no handshake.
+        protocolVersion: PROTOCOL_VERSIONS.find((version) => version < "2026"),
         capabilities: {},
         clientInfo: { name: "MiPi", version: MIPI_VERSION },
       },

@@ -28,13 +28,11 @@ import { type SecretCaller, Vault } from "../src/agent/vault.ts";
 import type { OAuthPolicy } from "../src/lib/vault.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { plugsExtension } from "../src/extensions/optional/plugs/index.ts";
-import { forgetSession } from "../src/extensions/optional/plugs/mcp.ts";
+import { forgetSession } from "../src/extensions/optional/plugs/sdk/mcp-client.ts";
+import { discover, register } from "../src/extensions/optional/plugs/sdk/oauth-client.ts";
 import { directoryEntryFor } from "../src/extensions/optional/plugs/directory.ts";
 import {
   challengeParameter,
-  discover,
-  metadataAddresses,
-  register,
   registrationAuth,
   resourceCovers,
 } from "../src/extensions/optional/plugs/oauth.ts";
@@ -735,15 +733,6 @@ describe("finding a service's sign-in", () => {
     ).toBe("https://a.example/m");
     expect(challengeParameter("Bearer scope=read", "scope")).toBe("read");
     expect(challengeParameter(null, "scope")).toBeUndefined();
-    expect(metadataAddresses("https://as.example")).toEqual([
-      "https://as.example/.well-known/oauth-authorization-server",
-      "https://as.example/.well-known/openid-configuration",
-    ]);
-    expect(metadataAddresses("https://as.example/tenant/")).toEqual([
-      "https://as.example/.well-known/oauth-authorization-server/tenant",
-      "https://as.example/.well-known/openid-configuration/tenant",
-      "https://as.example/tenant/.well-known/openid-configuration",
-    ]);
     expect(resourceCovers(MCP, MCP)).toBe(true);
     expect(resourceCovers(`https://${HOST}`, MCP)).toBe(true);
     expect(resourceCovers(`https://${HOST}/mc`, MCP)).toBe(false);
