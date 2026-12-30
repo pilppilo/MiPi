@@ -31,11 +31,35 @@ The nested npm lock pins the lab dependencies. `npm audit` reported zero known v
 
 ## Runtime and cost
 
-A single warm password sign-in on a busy Windows host took 262 ms wall time and 125 ms process CPU in Node. The local workerd request took 367 ms wall time in that run. These samples include the handler and storage. The parent Node CPU counter cannot measure workerd. The minified standalone server bundle was about 974 kB before compression. This excludes MiPi, the test client and any production integration. The browser-targeted bundle imports `node:async_hooks` and `node:crypto`. The installed password utility uses scrypt with N = 16384, r = 16, p = 1 and a 64-byte output. The Node export uses native scrypt and the browser export uses the JS implementation. No password parameters were reduced.
+A single warm password sign-in on a busy Windows host took 262 ms wall time and 125 ms process CPU in Node. The local workerd request took 367 ms wall time in that run. These samples include the handler and storage. The parent Node CPU counter cannot measure workerd. The minified standalone server bundle was about 974 kB before compression. This excludes MiPi, the test client and any production integration. The browser-targeted bundle imports `node:async_hooks` and `node:crypto`. The installed password utility uses scrypt with N = 16384, r = 16, p = 1 and a 64-byte output. Under the `workerd` condition the bundle uses the native one from `node:crypto`; only the plain browser export is JS. No password parameters were reduced.
 
 [Workers Free](https://developers.cloudflare.com/workers/platform/limits/) lists 10 ms CPU per invocation. [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/limits/) list 30 seconds of CPU by default per request. Measure them separately. The [Node compatibility documentation](https://developers.cloudflare.com/workers/runtime-apis/nodejs/) describes default enablement at the checkout's compatibility date. The imports still matter for runtimes without those APIs.
 
 A local pass cannot establish deployed Free compatibility. [Distribution rules](../../docs/mdist.md) prohibit deployment from this branch. On a separately authorized disposable Free installation, keep the outer Worker thin and run authentication in the object. Record cold and warm CPU, wall time, peak memory, SQLite reads and writes, throttling and errors separately for claim, valid and invalid passwords, passkeys, session lookup and recovery. Exercise bursts and check whether model turns, alarms and sockets are delayed. Leave password authentication unapproved until that evidence exists.
+
+## Free plan cost
+
+Cloudflare's pages leave the deciding number open. [Durable Objects limits](https://developers.cloudflare.com/durable-objects/platform/limits/) list 30 seconds of CPU per request, and also say objects have the same per-invocation limits as Workers, which is 10 ms on Free. `cost.mjs` settles it with a throwaway Worker.
+
+```sh
+node cost.mjs                        # every step locally; deploys nothing
+node --test cost-report.test.mjs     # the log reader and the verdict
+node cost.mjs --deploy <account id>  # deploys, measures, deletes
+```
+
+**Before the deployed run**
+
+1. Use a Cloudflare account on the Free plan with no MiPi in it. The script stops if it finds a Worker named `mipi` or `mipi-staging`. On a paid account the result means nothing.
+2. Open **Workers & Pages** there once, so the account has its `workers.dev` address. Copy the account id from that page.
+3. From the root of the checkout, sign in under a name of its own, which leaves the usual Wrangler sign-in alone: `pnpm exec wrangler auth create mdist-34`.
+
+**What it does.** It asks for a typed yes, deploys `mdist-34-auth-cost` with random secrets and a made-up owner, sends about 420 requests, and reads the CPU time and outcome of each from Cloudflare's own log. Every request needs a random key, so nobody else can use the Worker. It is deleted at the end, also after an error or Ctrl+C. If that fails, the script prints the command to run. `cost-results.json` holds steps, times and outcomes only. Afterward, `pnpm exec wrangler auth delete mdist-34` removes the sign-in.
+
+**How to read it.** The same password hash runs in the plain Worker and in the object. If the Worker is cut off and the object isn't, the object has the larger limit and password sign-in fits. If neither is cut off, the account probably isn't on Free and the script says so. The other rows cover passkeys, session checks, the lighter PBKDF2 step from MDIST-8's draft, and ten sign-ins at once.
+
+**Known from the local run (Linux, Node 22).** All steps pass. One password sign-in takes about 56 ms, a session check 2 ms and a passkey sign-in 3 ms. During ten sign-ins at once, other work in the same object waited about 0.4 seconds, because the hash holds the object's only thread. In MiPi that object is the whole agent, so sign-in attempts need a strict limit before the hash runs.
+
+**Not covered:** peak memory (only an out-of-memory outcome would show), rows read and written, a cold start on its own, recovery, and rate limits.
 
 ## Remaining decisions
 
