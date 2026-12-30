@@ -1,6 +1,6 @@
 # MDIST-34 · Better Auth compatibility experiment
 
-**Keep Better Auth on the shortlist. Keep MDIST-8 on hold for native transport and the remaining recovery checks.** The supported pieces fit together locally. A production installer and account lifecycle would still need substantial MiPi policy. This proof adds no route, table, class, binding or dependency to the application.
+**Keep Better Auth on the shortlist. Keep MDIST-8 on hold for the remaining recovery checks.** Desktop sign-in moved to MDIST-12 and no longer holds it up. The supported pieces fit together locally. A production installer and account lifecycle would still need substantial MiPi policy. This proof adds no route, table, class, binding or dependency to the application.
 
 ## Reproduce
 
@@ -59,7 +59,7 @@ node cost.mjs --deploy <account id>  # deploys, measures, deletes
 
 **How to read it.** Check all 30 expected responses separately for each sign-in method, wrong passwords and session checks. The burst is intentionally unthrottled to measure contention. CPU rows may be missing when the tail is sampled.
 
-**Known from the local run (Linux, Node 22).** All steps pass. One password sign-in takes about 56 ms, a session check 2 ms and a passkey sign-in 3 ms. During ten sign-ins at once, other work in the same object waited about 0.4 seconds, because the hash holds the object's only thread. In MiPi that object is the whole agent, so sign-in attempts need a strict limit before the hash runs.
+**Known from the local run (Linux, Node 22).** All steps pass. One password sign-in takes about 56 ms, a session check 2 ms and a passkey sign-in 3 ms. During ten sign-ins at once, other work in the same object waited about 0.4 seconds, because the hash holds the object's only thread. Sign-in kept in the agent's object would hold up the whole agent. An object of its own, which the restore section below calls for, can share the agent's thread, so sign-in attempts need a strict limit before the hash runs either way.
 
 **Not covered:** peak memory (only an out-of-memory outcome would show), rows read and written, a cold start on its own, recovery, and rate limits.
 
@@ -95,11 +95,13 @@ A separate object does not keep sign-in bursts away from the agent: two objects 
 
 ## Local passkey-only enrollment and recovery
 
+**The recovery codes here will be replaced** by the reset owner link (MDIST-37), which the owner chose on December 30, 2026. The tests keep them until that link is proven.
+
 The passkey-only tests use a separate workerd object (`lifecycle.mjs`) with Better Auth and simulated credentials. The installer supplies a private link with a one-use fragment and provisions only its digest and expiry. A simulated browser removes the fragment before exchanging the ticket for a short-lived setup cookie. The setup cookie has five minutes of its own from the exchange, whatever was left of the ticket. Lab fault headers and the simulated clock belong only in this isolated test. Actual delivery to a browser, device storage and real hardware remain open.
 
 Better Auth verifies a new credential before the object lists it as one that counts. The object discards incomplete credentials on restart. The tests stop the object on both sides of commit. Two first claims, and two uses of one recovery code, are also held until both passkeys are verified: one wins and the other gets 403, because what is stored is checked again after the verification.
 
-**A lost installer ticket.** The installer provisions a new ticket the way it did the first, as configuration, so there is no public address to attack. A ticket the object hasn't seen cancels the earlier one, the setup cookie it was traded for and any enrollment under way. The same ticket again changes nothing, and an earlier one can't come back. Once there is an owner, a new ticket does nothing. **So if a stranger completes setup with a stolen ticket first, a new ticket doesn't help:** the installation has to be erased.
+**A lost installer ticket.** The installer provisions a new ticket the way it did the first, as configuration, so there is no public address to attack. A ticket the object hasn't seen cancels the earlier one, the setup cookie it was traded for and any enrollment under way. The same ticket again changes nothing, and an earlier one can't come back. Once there is an owner, a new ticket does nothing. A digest that is missing or malformed is no ticket: it cancels nothing, so an earlier ticket or a setup under way stays good until it runs out. **So if a stranger completes setup with a stolen ticket first, a new ticket doesn't help:** the installation has to be erased.
 
 **Limits.** No request waits for another, so a slow or flooding stranger holds nothing.
 
@@ -117,5 +119,5 @@ Better Auth verifies a new credential before the object lists it as one that cou
 
 - **Installer and recovery.** Test actual private link delivery and cross-object socket revocation. Choose the limits' real values. The lab requires an `Origin` header on every request, which browsers leave out of a same-origin GET. The passkey-only experiment is independent of password reset.
 - **Storage.** The DO adapter disables Drizzle transactions because asynchronous operations do not fit the synchronous SQL transaction in this harness. No claim of crash atomicity, schema upgrades, Pi transaction isolation or backup safety follows. Keep sessions, verification records, installer material and signing keys out of exports. Validate reset and challenge consumption under concurrency on the DO before selecting the adapter.
-- **Desktop.** The bundled client is a tiny React fixture. It starts with a supplied cookie in a same-origin browser. No Tauri shell, WebView2, WKWebView, WebKitGTK, native credential store or packaged MiPi client ran. Rust and Cargo were unavailable. The origin denials show why direct desktop requests cannot use this policy. Test a narrowly scoped native transport with an installation-specific session held in OS storage and system-browser enrollment bound to that installation. Compare with isolated webview sessions on each OS. Test profile switching, wrong-process port reuse, Access redirects, locked storage, restarts and revocation. Never rely on localhost port numbers to partition cookies.
+- **Desktop (MDIST-12).** The bundled client is a tiny React fixture. It starts with a supplied cookie in a same-origin browser. No Tauri shell, WebView2, WKWebView, WebKitGTK, native credential store or packaged MiPi client ran. Rust and Cargo were unavailable. The origin denials show why direct desktop requests cannot use this policy. Test a narrowly scoped native transport with an installation-specific session held in OS storage and system-browser enrollment bound to that installation. Compare with isolated webview sessions on each OS. Test profile switching, wrong-process port reuse, Access redirects, locked storage, restarts and revocation. Never rely on localhost port numbers to partition cookies.
 - **Account and Vault.** Keep one owner per installation. An Access decision must supplement the installation session. Validate the existing Access gate and service paths separately. Test physical authenticators, expiry, remote logout and socket close races. Keep the account secret, Vault master password, wrapped keys, relay signing and computer enrollment independent. Sign-in and recovery must grant no implicit Vault unlock.
