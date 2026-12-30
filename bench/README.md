@@ -6,7 +6,7 @@ It compares builds on one machine. It doesn't predict how fast MiPi is in produc
 
 ## Use it
 
-Close other programs first. Everything works the same on Linux, macOS and Windows, but see [what is untested](#not-covered).
+Close other programs first. It is written for Linux, macOS and Windows, but only Linux [has been run](#not-covered).
 
 ```
 pnpm install
@@ -58,6 +58,6 @@ A warm turn may differ by 5 ms without counting. That is provisional. `verify` c
 
 - CPU time, memory, storage rows, P99, reconnects and idle periods. Reports list them, never as zero.
 - Deployed Cloudflare, real networks and live providers. Those need the owner's approval first.
-- macOS has not been run.
+- Windows and macOS have not been run. Windows reports no load, so `doctor` can't tell whether it is idle.
 
 Code taken from Pi is in [UPSTREAM.md](UPSTREAM.md).
