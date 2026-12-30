@@ -12,6 +12,7 @@ export function install({
   reserve,
   deliver,
   closeSockets,
+  password,
 }) {
   const options = {
     baseURL: origin,
@@ -26,6 +27,7 @@ export function install({
     ],
     emailAndPassword: {
       enabled: true,
+      password,
       disableSignUp: true,
       revokeSessionsOnPasswordReset: true,
       sendResetPassword: async ({ token }) => deliver(token),
