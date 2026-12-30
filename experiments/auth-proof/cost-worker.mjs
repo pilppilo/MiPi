@@ -1,3 +1,4 @@
+import { benchmarkPassword, profile } from "./benchmark-password.mjs";
 import { pbkdf2, scrypt } from "node:crypto";
 import { scryptAsync } from "@noble/hashes/scrypt.js";
 import { Profile } from "./worker.mjs";
@@ -7,15 +8,12 @@ import { origin } from "./auth.mjs";
 const salt = new Uint8Array(16);
 const work = {
   none: async () => {},
-  // Better Auth's own password hash: N = 16384, r = 16, p = 1, 64 bytes.
+  // The same native hash as the measured sign-in.
   scrypt: () =>
     new Promise((resolve, reject) =>
-      scrypt("example", salt, 64, { N: 16384, r: 16, p: 1, maxmem: 2 ** 26 }, (error, key) =>
-        error ? reject(error) : resolve(key),
-      ),
+      scrypt("example", salt, 64, profile, (error, key) => (error ? reject(error) : resolve(key))),
     ),
-  "scrypt-js": () =>
-    scryptAsync("example", salt, { N: 16384, r: 16, p: 1, dkLen: 64, maxmem: 2 ** 26 }),
+  "scrypt-js": () => scryptAsync("example", salt, { ...profile, dkLen: 64 }),
   // The server half of MDIST-8's draft, which hashes most of the password in the browser.
   pbkdf2: () =>
     new Promise((resolve, reject) =>
@@ -45,6 +43,9 @@ export default {
 };
 
 export class CostProfile extends Profile {
+  constructor(ctx, env) {
+    super(ctx, env, benchmarkPassword);
+  }
   async fetch(request) {
     const url = new URL(request.url);
     return url.pathname.startsWith("/lab/object/") ? run(url) : super.fetch(request);

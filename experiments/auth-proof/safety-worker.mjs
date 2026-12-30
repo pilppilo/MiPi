@@ -1,3 +1,4 @@
+import { lifecycle } from "./lifecycle.mjs";
 import { DurableObject } from "cloudflare:workers";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { drizzle } from "drizzle-orm/durable-sqlite";
@@ -7,7 +8,7 @@ import { origin } from "./auth.mjs";
 import { MODEL_TABLES, ownerAuth } from "./owner.mjs";
 
 /** The owner policy on an object's own storage. */
-function open(ctx, env) {
+function open(ctx, env, setup = false) {
   const query = (sql, ...values) => ctx.storage.sql.exec(sql, ...values).toArray();
   if (query("SELECT 1 FROM sqlite_master WHERE name = ?", MODEL_TABLES[0]).length === 0)
     ctx.storage.transactionSync(() => query(env.DDL));
@@ -24,7 +25,7 @@ function open(ctx, env) {
     schema[table] = sqliteTable(table, columns);
   }
   const lab = { stopAt: null };
-  const auth = ownerAuth({
+  const config = {
     database: drizzleAdapter(drizzle(ctx.storage), {
       provider: "sqlite",
       schema,
@@ -41,7 +42,25 @@ function open(ctx, env) {
       ctx.abort("Stopped by the lab");
       await new Promise(() => {});
     },
-  });
+  };
+  if (setup) {
+    let expired = false;
+    const flow = lifecycle({
+      ...config,
+      ctx,
+      ticketHash: env.TICKET_HASH,
+      expires: env.EXPIRES,
+      clock: () => (expired ? env.EXPIRES : Date.now()),
+    });
+    return {
+      handle(request) {
+        lab.stopAt = request.headers.get("x-lab-stop");
+        expired = request.headers.has("x-lab-expired");
+        return flow.fetch(request);
+      },
+    };
+  }
+  const auth = ownerAuth(config);
   return {
     isOwner: auth.isOwner,
     handle(request) {
@@ -52,6 +71,13 @@ function open(ctx, env) {
 }
 
 /** Sign-in in an object of its own. */
+export class Lifecycle extends DurableObject {
+  #flow = open(this.ctx, this.env, true);
+  fetch(request) {
+    return this.#flow.handle(request);
+  }
+}
+
 export class OwnerAuth extends DurableObject {
   #auth = open(this.ctx, this.env);
   fetch(request) {
@@ -99,6 +125,10 @@ const ADMIN = new Set([
 export default {
   async fetch(request, env) {
     const [, layout, ...rest] = new URL(request.url).pathname.split("/");
+    if (layout === "lifecycle")
+      return await env.FLOW.getByName("owner")
+        .fetch(new Request(origin + "/" + rest.join("/"), request))
+        .catch(() => new Response(null, { status: 500 }));
     const shared = layout === "shared";
     const agent = (shared ? env.SHARED : env.AGENT).getByName("owner");
     const auth = shared ? agent : env.AUTH.getByName("owner");

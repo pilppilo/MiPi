@@ -76,7 +76,7 @@ export function verdict(events) {
   return "YES: password sign-in fits in the object, while the same work in a plain Worker is cut off.";
 }
 
-export function report(samples, events) {
+export function report(samples, events, { tableOnly = false } = {}) {
   const rows = [["step", "answers", "time ms", "CPU ms", "most", "log says"]];
   for (const step of new Set(samples.map((sample) => sample.step))) {
     const mine = samples.filter((sample) => sample.step === step);
@@ -108,6 +108,7 @@ export function report(samples, events) {
         .trimEnd(),
     )
     .join("\n");
+  if (tableOnly) return table;
   return `\n${table}\n\n${
     events === undefined
       ? "Local run: every step works. CPU and limits show only on a deployed Worker."

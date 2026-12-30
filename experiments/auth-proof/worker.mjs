@@ -10,7 +10,7 @@ export default {
   },
 };
 export class Profile {
-  constructor(ctx, env) {
+  constructor(ctx, env, password) {
     this.ctx = ctx;
     const sql = ctx.storage.sql;
     if (!sql.exec("SELECT name FROM sqlite_master WHERE name='claim'").toArray().length) {
@@ -36,6 +36,7 @@ export class Profile {
     }
     this.profile = install({
       betterAuth,
+      password,
       database: drizzleAdapter(drizzle(ctx.storage), {
         provider: "sqlite",
         schema,
