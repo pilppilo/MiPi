@@ -1023,7 +1023,7 @@ function OwnerGroup({
         )
       }
     >
-      <FieldRow label="Display name" htmlFor="owner-name">
+      <FieldRow label="Name" htmlFor="owner-name">
         <input
           id="owner-name"
           disabled={locked}
