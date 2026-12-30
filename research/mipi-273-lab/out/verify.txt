@@ -1,0 +1,101 @@
+PASS 1-identical: no regression (expected no regression or withheld)
+fault=none outcome=no regression
+| metric | base | head | paired median [interval] | lab verdict | Roam rule |
+| --- | --- | --- | --- | --- | --- |
+| warm turn: send to stored answer | 25.4 | 24.3 | -0.5 [-4.1, 0.0] ms | unchanged | unchanged |
+| warm turn: send to provider request | 16.8 | 16.1 | -0.3 [-1.6, 0.1] ms | unchanged | unchanged |
+| warm turn: model requests | 1 | 1 | 0 [0, 0] count | unchanged | unchanged |
+| warm turn: request body | 37370.5 | 37370.5 | 0 [0, 0] bytes | unchanged | unchanged |
+| fresh: process start (harness included) * | 935.1 | 941.8 | 17.7 [-72.0, 55.8] ms | withheld | unchanged |
+| fresh: connect to first snapshot * | 133.7 | 140.6 | 5.5 [-0.4, 18.0] ms | unchanged | unchanged |
+| fresh: first turn * | 91.2 | 95.0 | 2.2 [-6.4, 10.8] ms | unchanged | unchanged |
+* shown, never decides
+
+PASS 2-identical: no regression (expected no regression or withheld)
+fault=none outcome=no regression
+| metric | base | head | paired median [interval] | lab verdict | Roam rule |
+| --- | --- | --- | --- | --- | --- |
+| warm turn: send to stored answer | 26.4 | 26.2 | -0.5 [-1.2, 2.5] ms | unchanged | unchanged |
+| warm turn: send to provider request | 17.8 | 17.5 | -0.5 [-1.8, 1.7] ms | unchanged | unchanged |
+| warm turn: model requests | 1 | 1 | 0 [0, 0] count | unchanged | unchanged |
+| warm turn: request body | 37370.5 | 37370.5 | 0 [0, 0] bytes | unchanged | unchanged |
+| fresh: process start (harness included) * | 961.6 | 942.2 | -20.7 [-136.7, 150.2] ms | withheld | unchanged |
+| fresh: connect to first snapshot * | 134.7 | 140.3 | 0.8 [-10.7, 27.7] ms | withheld | unchanged |
+| fresh: first turn * | 103.0 | 91.6 | -2.4 [-16.9, 4.6] ms | unchanged | unchanged |
+* shown, never decides
+
+PASS 3-identical: withheld (expected no regression or withheld)
+fault=none outcome=withheld
+| metric | base | head | paired median [interval] | lab verdict | Roam rule |
+| --- | --- | --- | --- | --- | --- |
+| warm turn: send to stored answer | 24.3 | 26.7 | 1.0 [-0.4, 5.5] ms | withheld | unchanged |
+| warm turn: send to provider request | 16.4 | 17.8 | 0.9 [-1.4, 3.4] ms | unchanged | unchanged |
+| warm turn: model requests | 1 | 1 | 0 [0, 0] count | unchanged | unchanged |
+| warm turn: request body | 37370.5 | 37370.5 | 0 [0, 0] bytes | unchanged | unchanged |
+| fresh: process start (harness included) * | 979.0 | 989.7 | 28.7 [-63.0, 223.5] ms | withheld | unchanged |
+| fresh: connect to first snapshot * | 130.5 | 134.3 | 4.8 [-8.0, 20.9] ms | withheld | unchanged |
+| fresh: first turn * | 97.3 | 100.4 | 4.2 [-10.1, 9.5] ms | unchanged | unchanged |
+* shown, never decides
+
+PASS 4-delay-50ms: regressed (expected regressed)
+fault=delay outcome=regressed
+| metric | base | head | paired median [interval] | lab verdict | Roam rule |
+| --- | --- | --- | --- | --- | --- |
+| warm turn: send to stored answer | 26.9 | 79.9 | 53.6 [49.7, 58.4] ms | regressed | regressed |
+| warm turn: send to provider request | 18.0 | 18.5 | 0.5 [-1.8, 3.3] ms | unchanged | unchanged |
+| warm turn: model requests | 1 | 1 | 0 [0, 0] count | unchanged | unchanged |
+| warm turn: request body | 37370.5 | 37370.5 | 0 [0, 0] bytes | unchanged | unchanged |
+| fresh: process start (harness included) * | 959.2 | 938.0 | 1.9 [-250.9, 145.0] ms | withheld | unchanged |
+| fresh: connect to first snapshot * | 135.2 | 132.2 | -0.0 [-17.3, 2.0] ms | unchanged | unchanged |
+| fresh: first turn * | 96.8 | 149.5 | 49.4 [31.9, 76.6] ms | regressed | regressed |
+* shown, never decides
+
+PASS 5-extra-request: invalid (expected invalid)
+fault=extra-request outcome=invalid
+  INVALID tool counts differ: base ["25 tools offered, 0 called"], head ["25 tools offered, 1 called"]
+| metric | base | head | paired median [interval] | lab verdict | Roam rule |
+| --- | --- | --- | --- | --- | --- |
+| warm turn: send to stored answer | 25.8 | 48.5 | 23.3 [19.3, 27.1] ms | invalid | regressed |
+| warm turn: send to provider request | 17.3 | 40.3 | 23.1 [20.4, 25.8] ms | invalid | regressed |
+| warm turn: model requests | 1 | 2 | 1 [1, 1] count | invalid | regressed |
+| warm turn: request body | 37370.5 | 88177 | 50806.5 [50806.5, 50806.5] bytes | invalid | regressed |
+| fresh: process start (harness included) * | 946.3 | 955.4 | -19.6 [-40.4, 36.5] ms | invalid | unchanged |
+| fresh: connect to first snapshot * | 128.5 | 133.3 | 4.3 [-5.0, 15.5] ms | invalid | unchanged |
+| fresh: first turn * | 93.3 | 135.5 | 42.9 [30.9, 52.3] ms | invalid | regressed |
+* shown, never decides
+
+PASS 6-missing-output: invalid (expected invalid)
+fault=missing-output outcome=invalid
+  INVALID round 1 head: 26 of 26 turns failed or gave the wrong answer
+  INVALID round 2 head: 26 of 26 turns failed or gave the wrong answer
+  INVALID round 3 head: 26 of 26 turns failed or gave the wrong answer
+  INVALID round 4 head: 26 of 26 turns failed or gave the wrong answer
+| metric | base | head | paired median [interval] | lab verdict | Roam rule |
+| --- | --- | --- | --- | --- | --- |
+| warm turn: send to stored answer | 24.0 | 25.7 | 1.2 [-0.6, 6.8] ms | invalid | unchanged |
+| warm turn: send to provider request | 16.1 | 17.4 | 1.3 [-0.4, 3.9] ms | invalid | unchanged |
+| warm turn: model requests | 1 | 1 | 0 [0, 0] count | invalid | unchanged |
+| warm turn: request body | 37370.5 | 35705.5 | -1665 [-1665, -1665] bytes | invalid | unchanged |
+| fresh: process start (harness included) * | 938.5 | 959.0 | 12.6 [-142.3, 287.5] ms | invalid | unchanged |
+| fresh: connect to first snapshot * | 135.7 | 145.2 | 14.3 [-15.5, 50.6] ms | invalid | regressed |
+| fresh: first turn * | 92.7 | 100.8 | 9.6 [-6.1, 24.6] ms | invalid | inconclusive |
+* shown, never decides
+
+PASS 7-wrong-answer: invalid (expected invalid)
+fault=wrong-answer outcome=invalid
+  INVALID round 1 head: 26 of 26 turns failed or gave the wrong answer
+  INVALID round 2 head: 26 of 26 turns failed or gave the wrong answer
+  INVALID round 3 head: 26 of 26 turns failed or gave the wrong answer
+  INVALID round 4 head: 26 of 26 turns failed or gave the wrong answer
+| metric | base | head | paired median [interval] | lab verdict | Roam rule |
+| --- | --- | --- | --- | --- | --- |
+| warm turn: send to stored answer | 24.5 | 25.0 | 0.2 [-0.8, 2.6] ms | invalid | unchanged |
+| warm turn: send to provider request | 16.1 | 16.9 | 0.3 [-0.1, 2.1] ms | invalid | unchanged |
+| warm turn: model requests | 1 | 1 | 0 [0, 0] count | invalid | unchanged |
+| warm turn: request body | 37370.5 | 36790.5 | -580 [-580, -580] bytes | invalid | unchanged |
+| fresh: process start (harness included) * | 928.7 | 948.4 | 20.6 [-97.9, 105.0] ms | invalid | unchanged |
+| fresh: connect to first snapshot * | 129.2 | 131.9 | 2.7 [-12.4, 29.0] ms | invalid | unchanged |
+| fresh: first turn * | 91.3 | 95.6 | 5.9 [-12.5, 12.1] ms | invalid | unchanged |
+* shown, never decides
+
+Every control behaved.

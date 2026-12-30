@@ -1,0 +1,50 @@
+{
+	"format": 1,
+	"bench": "turn",
+	"args": [],
+	"node": "22.24.0",
+	"machine": "vm",
+	"quick": false,
+	"startedAt": "2026-12-30T22:11:43.577Z",
+	"load": {
+		"start": [
+			1.29,
+			1.28,
+			0.94
+		],
+		"end": [
+			1.29,
+			1.28,
+			0.94
+		]
+	},
+	"metrics": [
+		{
+			"name": "warm turn: send to stored answer",
+			"unit": "ms",
+			"better": "lower",
+			"median": 79.52011300000004,
+			"min": 70.86752800000068,
+			"max": 87.91661699999986,
+			"n": 20,
+			"cold": 157.85560699999996,
+			"threshold": {
+				"kind": "relative",
+				"share": 0.1
+			}
+		},
+		{
+			"name": "warm turn: model requests",
+			"unit": "count",
+			"better": "lower",
+			"median": 1,
+			"min": 1,
+			"max": 1,
+			"n": 20,
+			"threshold": {
+				"kind": "absolute",
+				"amount": 0
+			}
+		}
+	]
+}

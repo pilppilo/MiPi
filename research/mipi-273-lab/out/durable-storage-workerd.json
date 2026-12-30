@@ -1,0 +1,107 @@
+[
+ {
+  "name": "exact entry lookup",
+  "runs": 50,
+  "medianMs": 0,
+  "minMs": 0,
+  "maxMs": 0
+ },
+ {
+  "name": "entry page scan (100)",
+  "runs": 50,
+  "medianMs": 0,
+  "minMs": 0,
+  "maxMs": 1
+ },
+ {
+  "name": "filtered task scan (50)",
+  "runs": 50,
+  "medianMs": 0,
+  "minMs": 0,
+  "maxMs": 1
+ },
+ {
+  "name": "exact document address among many",
+  "runs": 50,
+  "medianMs": 0,
+  "minMs": 0,
+  "maxMs": 1
+ },
+ {
+  "name": "document replay tail (0)",
+  "runs": 50,
+  "medianMs": 0,
+  "minMs": 0,
+  "maxMs": 1
+ },
+ {
+  "name": "document replay tail (16)",
+  "runs": 50,
+  "medianMs": 0,
+  "minMs": 0,
+  "maxMs": 1
+ },
+ {
+  "name": "document replay tail (128)",
+  "runs": 50,
+  "medianMs": 0,
+  "minMs": 0,
+  "maxMs": 8
+ },
+ {
+  "name": "document replay tail (1024)",
+  "runs": 50,
+  "medianMs": 2,
+  "minMs": 1,
+  "maxMs": 3
+ },
+ {
+  "name": "ancient historical read before newer base",
+  "runs": 50,
+  "medianMs": 0,
+  "minMs": 0,
+  "maxMs": 1
+ },
+ {
+  "name": "recent historical read after newer base",
+  "runs": 50,
+  "medianMs": 0,
+  "minMs": 0,
+  "maxMs": 1
+ },
+ {
+  "name": "fork-depth history scan (100)",
+  "runs": 50,
+  "medianMs": 0,
+  "minMs": 0,
+  "maxMs": 1
+ },
+ {
+  "name": "fork-depth head lookup",
+  "runs": 50,
+  "medianMs": 0,
+  "minMs": 0,
+  "maxMs": 1
+ },
+ {
+  "name": "commit one entry",
+  "runs": 50,
+  "medianMs": 0,
+  "minMs": 0,
+  "maxMs": 1
+ },
+ {
+  "name": "commit 100 entries",
+  "runs": 50,
+  "medianMs": 1,
+  "minMs": 1,
+  "maxMs": 3
+ },
+ {
+  "name": "commit mixed entry/task/submission/document",
+  "runs": 50,
+  "medianMs": 1,
+  "minMs": 0,
+  "maxMs": 2
+ }
+]

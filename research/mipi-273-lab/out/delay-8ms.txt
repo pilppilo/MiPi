@@ -1,0 +1,11 @@
+fault=delay outcome=regressed
+| metric | base | head | paired median [interval] | lab verdict | Roam rule |
+| --- | --- | --- | --- | --- | --- |
+| warm turn: send to stored answer | 25.3 | 35.7 | 10.2 [7.7, 13.9] ms | regressed | regressed |
+| warm turn: send to provider request | 17.2 | 17.9 | 0.4 [-1.1, 2.7] ms | unchanged | unchanged |
+| warm turn: model requests | 1 | 1 | 0 [0, 0] count | unchanged | unchanged |
+| warm turn: request body | 37370.5 | 37370.5 | 0 [0, 0] bytes | unchanged | unchanged |
+| fresh: process start (harness included) * | 927.1 | 962.4 | 51.9 [-44.7, 192.8] ms | withheld | unchanged |
+| fresh: connect to first snapshot * | 126.5 | 137.4 | 9.5 [-8.2, 15.9] ms | unchanged | unchanged |
+| fresh: first turn * | 94.5 | 108.1 | 15.3 [-5.7, 24.1] ms | withheld | regressed |
+* shown, never decides
