@@ -991,8 +991,14 @@ function OwnerGroup({
       return setError("Use a display name of 1–40 characters.");
     if (isReservedName(normalizeUsername(name)))
       return setError("MiPi uses that name for another sender. Choose another.");
-    if (!knownZone(zone.trim())) return setError("Enter a time zone such as Europe/London.");
-    const profile = { ownerName: normalizeUsername(name), timeZone: zoneName(zone.trim()) };
+    // The agent's own zone goes back as it is: this browser may not know it yet.
+    const typed = zone.trim();
+    if (typed !== timeZone && !knownZone(typed))
+      return setError("Enter a time zone such as Europe/London.");
+    const profile = {
+      ownerName: normalizeUsername(name),
+      timeZone: typed === timeZone ? timeZone : zoneName(typed),
+    };
     setBusy(true);
     try {
       const result = await onSave({ ownerProfile: profile });
@@ -1022,7 +1028,10 @@ function OwnerGroup({
           id="owner-name"
           disabled={locked}
           value={name}
-          onChange={(e) => setName(e.currentTarget.value)}
+          onChange={(e) => {
+            setName(e.currentTarget.value);
+            setError("");
+          }}
         />
       </FieldRow>
       <FieldRow label="Time zone" htmlFor="owner-zone">
@@ -1032,12 +1041,18 @@ function OwnerGroup({
           value={zone}
           autoCapitalize="none"
           spellCheck={false}
-          onChange={(e) => setZone(e.currentTarget.value)}
+          onChange={(e) => {
+            setZone(e.currentTarget.value);
+            setError("");
+          }}
         />
       </FieldRow>
       <ActionRow
         disabled={locked}
-        onClick={() => setZone(Intl.DateTimeFormat().resolvedOptions().timeZone)}
+        onClick={() => {
+          setZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
+          setError("");
+        }}
       >
         Use this device’s time zone
       </ActionRow>

@@ -1,4 +1,4 @@
-import { knownZone } from "../lib/when.ts";
+import { knownZone, zoneName } from "../lib/when.ts";
 import { admitChecked, imageBytes } from "./admission.ts";
 import { fromBase64 } from "../lib/vault-key.ts";
 import { MAX_IMAGE, raster } from "../lib/chat-images.ts";
@@ -2229,7 +2229,7 @@ export class MipiAgent extends DurableObject<Env> {
         if (settings.timeZone !== undefined && !knownZone(settings.timeZone))
           delete settings.timeZone;
         if (settings.timeZone === undefined && timeZone !== undefined && knownZone(timeZone))
-          settings.timeZone = timeZone;
+          settings.timeZone = zoneName(timeZone);
       }, BACKGROUND_CONTEXT);
       const agentSettings = await harness.snapshot(AgentSettings, BACKGROUND_CONTEXT);
       this.#modelDefaults = agentSettings ?? {};
