@@ -61,9 +61,35 @@ node cost.mjs --deploy <account id>  # deploys, measures, deletes
 
 **Not covered:** peak memory (only an out-of-memory outcome would show), rows read and written, a cold start on its own, recovery, and rate limits.
 
+## Restore, first claim and rate limits
+
+```sh
+node --test safety.mjs    # local only; needs the checkout's own `pnpm install` too
+```
+
+`owner.mjs` is the policy MiPi would add around Better Auth. `safety-worker.mjs` runs it in workerd beside the real `MipiAgent`, once in an object of its own and once in the agent's object. An interruption is a real one: workerd is stopped, or the object is aborted at a named point, and started again on the same files.
+
+**Restore decides where sign-in lives: in an object of its own.**
+
+- **In the agent's object, a restore erases the owner.** `restoreBegin` calls `deleteAll()`, which takes the sign-in tables along. The `app_private_` prefix keeps them out of the backup, so nothing brings them back. After the first step nobody is signed in to finish the restore, and whoever holds the installer's proof can claim the installation.
+- **In its own object, the owner and every revocation survive** a finished restore and one stopped after each step. The same session finishes it, and a device signed out after the backup stays out.
+- **Changing `restoreBegin` to spare the sign-in tables would not be enough.** `restoreBookmark` rolls back [the entire database](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api) of its object, so sessions ended and recovery codes used since the bookmark would come back. This one is read from the documentation: bookmarks don't exist in local development.
+
+A separate object does not keep sign-in bursts away from the agent: two objects in one isolate share its thread. The limits below do that. It costs one more object call per session check, needs its own way to close the agent's sockets, and adding the class is one-way.
+
+**First claim.** An owner row, written last, is what makes an installation claimed. Until then nothing signs in, and each attempt first clears what an interrupted one left. A refused claim, a crash at any of four points and eight claims at once all end with one working owner or a claim that can be tried again.
+
+**Rate limits.** Both are stored, are checked before the hash, and survive a restart. A refused attempt writes nothing.
+
+- Per address, from `cf-connecting-ip` only. `x-forwarded-for` is ignored. A local runtime must not trust either header.
+- Over the whole installation, so many addresses together are limited too. **An attacker can use this one up and keep the owner's password from working.** A passkey still gets in, which the test checks, and recovery codes must stay outside it as well.
+- One password is checked at a time. Others get 429 and `Retry-After: 1` instead of a place in a queue. The body is read first, so a slow sender holds nothing.
+
+**Not covered:** bookmark restore on Cloudflare, the limits' real values, rate limits on the installer's proof, wrong-order restores between the two objects, closing the agent's sockets from the sign-in object, and the local runtime.
+
 ## Remaining decisions
 
-- **Installer and recovery.** The SQLite reservation is synchronous and precedes the first await. An interrupted or malformed first claim can strand the reservation. Design an authenticated installer handoff, expiry, retry and repair path before exposing setup. The callback demonstrates token consumption only. Prove offline recovery code issuance, confidential storage, race safety, loss handling and revocation across devices and sockets. Password reset was tested before passkey enrollment and does not demonstrate invalidation of lost passkeys. Require a decision on revoking or re-enrolling every passkey after recovery. Exercise rate limits across restart.
+- **Installer and recovery.** A failed or interrupted claim can be tried again (above). Still to design: an authenticated installer handoff with an expiry. The callback demonstrates token consumption only. Prove offline recovery code issuance, confidential storage, race safety, loss handling and revocation across devices and sockets. Password reset was tested before passkey enrollment and does not demonstrate invalidation of lost passkeys. Require a decision on revoking or re-enrolling every passkey after recovery.
 - **Storage.** The DO adapter disables Drizzle transactions because asynchronous operations do not fit the synchronous SQL transaction in this harness. No claim of crash atomicity, schema upgrades, Pi transaction isolation or backup safety follows. Keep sessions, verification records, installer material and signing keys out of exports. Validate reset and challenge consumption under concurrency on the DO before selecting the adapter.
 - **Desktop.** The bundled client is a tiny React fixture. It starts with a supplied cookie in a same-origin browser. No Tauri shell, WebView2, WKWebView, WebKitGTK, native credential store or packaged MiPi client ran. Rust and Cargo were unavailable. The origin denials show why direct desktop requests cannot use this policy. Test a narrowly scoped native transport with an installation-specific session held in OS storage and system-browser enrollment bound to that installation. Compare with isolated webview sessions on each OS. Test profile switching, wrong-process port reuse, Access redirects, locked storage, restarts and revocation. Never rely on localhost port numbers to partition cookies.
 - **Account and Vault.** Keep one owner per installation. An Access decision must supplement the installation session. Validate the existing Access gate and service paths separately. Test passkey-only first setup, physical authenticators, lost-device removal, expiry, remote logout and socket close races. Keep the account secret, Vault master password, wrapped keys, relay signing and computer enrollment independent. Sign-in and recovery must grant no implicit Vault unlock.

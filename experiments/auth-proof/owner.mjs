@@ -1,0 +1,176 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import { betterAuth } from "better-auth/minimal";
+import { passkey } from "@better-auth/passkey";
+import { origin } from "./auth.mjs";
+
+// What MiPi has to add around Better Auth: one owner, a claim that survives failure, and limits before the hash.
+// The prefix keeps these tables out of MiPi's exports (`isUnexportedTable` in src/agent/maintenance.ts).
+export const PREFIX = "app_private_auth_";
+const MODELS = ["user", "session", "account", "verification", "passkey"];
+export const MODEL_TABLES = MODELS.map((name) => PREFIX + name);
+const OWNER = PREFIX + "owner";
+const LIMITS = PREFIX + "limits";
+const named = (name) => ({ modelName: PREFIX + name });
+
+/** Shared by the migration, which makes the tables, and by the running code, which must name the same ones. */
+export const models = {
+  user: named("user"),
+  session: named("session"),
+  account: named("account"),
+  verification: named("verification"),
+};
+export const passkeys = () =>
+  passkey({
+    rpID: "owner.test",
+    origin,
+    authenticatorSelection: { userVerification: "required" },
+    schema: { passkey: named("passkey") },
+  });
+
+const CLAIM = "/sign-up/email";
+/** Each of these runs the password hash, which holds the object's only thread. */
+const HASHES = new Set([CLAIM, "/sign-in/email"]);
+const ALLOWED = new Set([
+  "GET /get-session",
+  "POST /sign-in/email",
+  "POST /sign-out",
+  "GET /passkey/generate-register-options",
+  "GET /passkey/generate-authenticate-options",
+  "POST /passkey/verify-registration",
+  "POST /passkey/verify-authentication",
+]);
+const MAX_BODY = 16_384;
+const digest = (value) => createHash("sha256").update(value).digest();
+const no = (status, code, retryAfter) =>
+  Response.json(
+    { code },
+    { status, headers: retryAfter === undefined ? {} : { "retry-after": String(retryAfter) } },
+  );
+
+/** The body, read before anything is reserved, so a slow sender holds nothing. Undefined when it is too large. */
+async function readBody(request) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request.body ?? []) {
+    size += chunk.byteLength;
+    if (size > MAX_BODY) return undefined;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * `query(sql, ...values)` is synchronous and returns rows: with no await between a check and its write, nothing else
+ * in the object can come between them. `fail(point)` is the lab's way to stop at a point in the claim.
+ */
+export function ownerAuth({ database, query, secret, installer, limits, fail = async () => {} }) {
+  query(
+    `CREATE TABLE IF NOT EXISTS ${OWNER} (id INTEGER PRIMARY KEY CHECK (id = 1), user TEXT NOT NULL)`,
+  );
+  query(
+    `CREATE TABLE IF NOT EXISTS ${LIMITS} (key TEXT PRIMARY KEY, count INTEGER NOT NULL, ends INTEGER NOT NULL)`,
+  );
+  const owner = () => query(`SELECT user FROM ${OWNER}`)[0]?.user;
+
+  /** Better Auth calls this before it handles a request. A refused attempt writes nothing. */
+  function consume(key, rule) {
+    const now = Date.now();
+    const buckets = [{ key, ...rule }];
+    if (HASHES.has(key.slice(key.lastIndexOf("|") + 1)))
+      buckets.push({ key: "installation", ...limits.installation });
+    for (const bucket of buckets) {
+      const row = query(`SELECT count, ends FROM ${LIMITS} WHERE key = ?`, bucket.key)[0];
+      if (row !== undefined && row.ends > now && row.count >= bucket.max)
+        return { allowed: false, retryAfter: Math.ceil((row.ends - now) / 1000) };
+    }
+    query(`DELETE FROM ${LIMITS} WHERE ends <= ?`, now);
+    for (const bucket of buckets)
+      query(
+        `INSERT INTO ${LIMITS} VALUES (?, 1, ?) ON CONFLICT (key) DO UPDATE SET count = count + 1`,
+        bucket.key,
+        now + bucket.window * 1000,
+      );
+    return { allowed: true, retryAfter: null };
+  }
+
+  const auth = (disableSignUp) =>
+    betterAuth({
+      baseURL: origin,
+      secret,
+      database,
+      ...models,
+      plugins: [passkeys()],
+      emailAndPassword: { enabled: true, disableSignUp, minPasswordLength: 12 },
+      session: { ...models.session, cookieCache: { enabled: false } },
+      // Cloudflare sets this header itself. A local runtime must not trust it: anyone can send it there.
+      advanced: { ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] } },
+      rateLimit: {
+        enabled: true,
+        customRules: Object.fromEntries([...HASHES].map((path) => [path, limits.address])),
+        customStorage: { consume: async (key, rule) => consume(key, rule) },
+      },
+      databaseHooks: {
+        user: { create: { before: () => fail("hashed") } },
+        account: { create: { before: () => fail("user written") } },
+      },
+    });
+  const signedIn = auth(true);
+  const claiming = auth(false);
+
+  /** Until the owner row exists nobody owns this, so whatever an interrupted claim left can go. */
+  const clear = () => {
+    for (const table of MODEL_TABLES.toReversed()) query(`DELETE FROM ${table}`);
+  };
+  async function claim(request) {
+    if (owner() !== undefined) return no(409, "CLAIMED");
+    clear();
+    const response = await claiming.handler(request);
+    if (!response.ok) {
+      clear();
+      return response;
+    }
+    const { user } = await response.clone().json();
+    await fail("account written");
+    query(`INSERT INTO ${OWNER} VALUES (1, ?)`, user.id);
+    await fail("owned");
+    return response;
+  }
+
+  // In memory on purpose: a restart ends the work, and so must end the hold.
+  let hashing = false;
+  return {
+    async handle(request) {
+      const path = new URL(request.url).pathname.slice("/api/auth".length);
+      const claims = request.method === "POST" && path === CLAIM;
+      if (!claims && !ALLOWED.has(`${request.method} ${path}`)) return no(404, "NOT_FOUND");
+      if (request.method !== "GET" && request.headers.get("origin") !== origin)
+        return no(403, "ORIGIN");
+      if (
+        claims &&
+        !timingSafeEqual(digest(request.headers.get("x-installer") ?? ""), digest(installer))
+      )
+        return no(403, "NOT_THE_INSTALLER");
+      if (!claims && owner() === undefined) return no(403, "UNCLAIMED");
+      let ready = request;
+      if (request.method !== "GET") {
+        const body = await readBody(request);
+        if (body === undefined) return no(413, "TOO_LARGE");
+        ready = new Request(request.url, { method: "POST", headers: request.headers, body });
+      }
+      if (!HASHES.has(path)) return signedIn.handler(ready);
+      if (hashing) return no(429, "BUSY", 1);
+      hashing = true;
+      try {
+        return claims ? await claim(ready) : await signedIn.handler(ready);
+      } finally {
+        hashing = false;
+      }
+    },
+    /** Whether the request carries a live session of the owner. */
+    async isOwner(headers) {
+      const id = owner();
+      if (id === undefined) return false;
+      return (await signedIn.api.getSession({ headers }))?.user.id === id;
+    },
+  };
+}
