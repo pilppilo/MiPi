@@ -562,7 +562,23 @@
       }
     },
     {
-      "files": ["src/agent/pi/**", "test/**", "vitest.config.ts"],
+      "files": ["src/agent/pi/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["@modelcontextprotocol/*", "@modelcontextprotocol/**"],
+                "message": "Only src/extensions/optional/plugs/sdk/ imports the official MCP client (MIPI-261), so an upgrade is fixed in one folder."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["test/**", "vitest.config.ts"],
       "rules": {
         "no-restricted-imports": "off"
       }

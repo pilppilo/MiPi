@@ -12,7 +12,7 @@ import type { Vault } from "../../../agent/vault.ts";
 import type { AgentVault } from "../../../agent/vault-connector.ts";
 import { urlRefusal } from "../../../agent/vault-policy.ts";
 import { MIPI_VERSION } from "../../../version.ts";
-import { findAnswer, PROTOCOL_VERSIONS, publicPost, sessionKey } from "./mcp.ts";
+import { findAnswer, INITIALIZE_VERSION, publicPost, sessionKey } from "./mcp.ts";
 import { acceptedPermissions, forgetReviews } from "./review.ts";
 import {
   type Client,
@@ -23,7 +23,7 @@ import {
   type Pending,
   type PendingWake,
 } from "./oauth.ts";
-import { forgetSession } from "./sdk/mcp-client.ts";
+import { forgetSession, speaksMcp } from "./sdk/mcp-client.ts";
 import { authorizeUrl, discover, register } from "./sdk/oauth-client.ts";
 import {
   type CachedTool,
@@ -405,8 +405,7 @@ export async function probeAuth(url: string, ownHosts: readonly string[]): Promi
       id,
       method: "initialize",
       params: {
-        // The newest a plain `initialize` can ask for: later versions have no handshake.
-        protocolVersion: PROTOCOL_VERSIONS.find((version) => version < "2026"),
+        protocolVersion: INITIALIZE_VERSION,
         capabilities: {},
         clientInfo: { name: "MiPi", version: MIPI_VERSION },
       },
@@ -432,13 +431,17 @@ export async function probeAuth(url: string, ownHosts: readonly string[]): Promi
       ? { kind: "oauth", discovered: found.discovered }
       : { kind: "key", status: reply.status };
   }
+  // A server of MCP 2026-07-28 alone has no `initialize`, and may turn it away in any of the ways below.
+  const newer = () => speaksMcp(url, publicPost(url, ownHosts));
   if (reply.status === 404 || reply.status === 405) {
+    if (await newer()) return { kind: "public" };
     return {
       kind: "refused",
       reason: `${host} answered ${reply.status} to MCP's POST: check the address, or it may use the older HTTP+SSE transport, which MiPi doesn't support`,
     };
   }
   if (reply.status !== 200) {
+    if (reply.status < 500 && (await newer())) return { kind: "public" };
     return { kind: "refused", reason: `${host} answered ${reply.status}, not as an MCP server` };
   }
   const contentType = reply.headers.find(([name]) => name.toLowerCase() === "content-type")?.[1];
@@ -455,7 +458,7 @@ export async function probeAuth(url: string, ownHosts: readonly string[]): Promi
         reason: `${host} didn't answer as an MCP server${reply.cut ? " (its answer was too large)" : ""}`,
       };
     case "message":
-      return found.message["result"] === undefined
+      return found.message["result"] === undefined && !(await newer())
         ? { kind: "refused", reason: `${host} refused MCP's initialize` }
         : { kind: "public" };
     default: {

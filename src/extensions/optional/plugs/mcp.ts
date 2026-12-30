@@ -14,9 +14,18 @@ import {
   type SendWatch,
 } from "../../../agent/outbound.ts";
 import { fetchNoRedirect, RedirectRefused } from "../../../lib/fetch-no-redirect.ts";
+import { challengeParameter } from "./oauth.ts";
+
+/** The newest version a plain `initialize` can ask for: later ones have no handshake. */
+export const INITIALIZE_VERSION = "2025-11-25";
 
 /** The protocol versions MiPi speaks, newest first: it asks for the first. */
-export const PROTOCOL_VERSIONS = ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"] as const;
+export const PROTOCOL_VERSIONS = [
+  "2026-07-28",
+  INITIALIZE_VERSION,
+  "2025-06-18",
+  "2025-03-26",
+] as const;
 
 /** How one `POST` went, as the sender saw it. Nothing in it holds a secret. */
 export type McpHttpReply =
@@ -129,7 +138,8 @@ export function statusFailure(reply: McpResponse, handshake: boolean): McpOutcom
   }
   if (
     status === 403 &&
-    /\berror="?insufficient_scope\b/i.test(header(reply, "www-authenticate") ?? "")
+    challengeParameter(header(reply, "www-authenticate") ?? null, "error")?.toLowerCase() ===
+      "insufficient_scope"
   ) {
     return {
       kind: "refused",

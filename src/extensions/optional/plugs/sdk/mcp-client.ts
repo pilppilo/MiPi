@@ -16,7 +16,8 @@
 import {
   Client,
   type DiscoverResult,
-  ProtocolError,
+  SdkError,
+  SdkErrorCode,
   type StandardSchemaV1,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
@@ -73,16 +74,24 @@ type Rpc = { readonly id?: string | number; readonly method?: string };
 /** The wire refused to go on: why is in its record. */
 class WireStopped extends Error {}
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
 /**
  * An `initialize` answer with what the client insists on. MCP requires both, but a server that leaves them out works, and
  * MiPi uses neither.
  */
 function greeted(message: Record<string, unknown>): Record<string, unknown> {
   const { result } = message;
-  if (result === null || typeof result !== "object") return message;
+  if (!isRecord(result)) return message;
+  const named = result["serverInfo"];
   return {
     ...message,
-    result: { capabilities: {}, serverInfo: { name: "unknown", version: "0" }, ...result },
+    result: {
+      capabilities: {},
+      ...result,
+      serverInfo: { name: "unknown", version: "0", ...(isRecord(named) ? named : {}) },
+    },
   };
 }
 
@@ -161,7 +170,8 @@ class Wire {
     this.last = { method, reply, found };
     if (found.kind !== "message") {
       // No answer to the version probe: an older server, which the client then greets the older way.
-      if (method === "server/discover") return new Response(null, { status: 404 });
+      if (method === "server/discover" && found.kind === "none")
+        return new Response(null, { status: 404 });
       throw new WireStopped();
     }
     const sessionId = reply.headers.find(([name]) => name.toLowerCase() === "mcp-session-id")?.[1];
@@ -211,8 +221,8 @@ async function withClient<T>(
   }
 }
 
-/** What a failed request came to, from the wire's record. `error` tells only a server's own JSON-RPC error apart. */
-function failure(wire: Wire, error: unknown): McpOutcome {
+/** What a failed request came to, from the wire's record alone: the client's own errors say nothing of the server. */
+function failure(wire: Wire): McpOutcome {
   const last = wire.last;
   if (last === undefined) return { kind: "failed", reason: "the request couldn't be made" };
   const { method, reply, found } = last;
@@ -236,8 +246,14 @@ function failure(wire: Wire, error: unknown): McpOutcome {
     return statusFailure(reply, method === "initialize" || method === "server/discover");
   }
   if (reply.status >= 300) return { kind: "refused", reason: REDIRECTED, mayHaveRun: true };
-  if (error instanceof ProtocolError) {
-    return { kind: "error", code: error.code, message: clipped(error.message, 500) };
+  // Only an error the server itself sent: a client's own would read as a tool that never ran.
+  if (found?.kind === "message" && found.message["error"] !== undefined) {
+    const { code, message } = isRecord(found.message["error"]) ? found.message["error"] : {};
+    return {
+      kind: "error",
+      code: typeof code === "number" ? code : 0,
+      message: typeof message === "string" ? clipped(message, 500) : "error",
+    };
   }
   if (found?.kind === "legacy") {
     return {
@@ -249,9 +265,12 @@ function failure(wire: Wire, error: unknown): McpOutcome {
   if (found?.kind === "message" && method === "initialize") {
     const version = (found.message["result"] as { protocolVersion?: unknown } | undefined)
       ?.protocolVersion;
+    const known = PROTOCOL_VERSIONS.some((one) => one === version);
     return {
       kind: "refused",
-      reason: `the server speaks MCP ${typeof version === "string" ? clipped(version, 40) : "of an unknown version"}; MiPi speaks ${PROTOCOL_VERSIONS.join(", ")}`,
+      reason: known
+        ? "the server's handshake isn't one MiPi can use"
+        : `the server speaks MCP ${typeof version === "string" ? clipped(version, 40) : "of an unknown version"}; MiPi speaks ${PROTOCOL_VERSIONS.join(", ")}`,
     };
   }
   return {
@@ -266,7 +285,6 @@ function failure(wire: Wire, error: unknown): McpOutcome {
 type Opened = McpOutcome | { readonly kind: "open"; readonly kept: Kept };
 
 async function shakeHands(
-  key: string,
   url: string,
   post: McpPost,
   extra: Readonly<Record<string, string>>,
@@ -293,15 +311,18 @@ async function shakeHands(
                 },
               }
             : { kind: "discovered", protocolVersion, discover };
-        sessions.set(key, kept);
         return { kind: "open", kept } as const;
       },
       true,
     );
-  } catch (error) {
-    return failure(wire, error);
+  } catch {
+    return failure(wire);
   }
 }
+
+/** Whether a server shakes hands with MiPi on any version it speaks, unsigned. Keeps nothing. */
+export const speaksMcp = async (url: string, post: McpPost): Promise<boolean> =>
+  (await shakeHands(url, post, {})).kind === "open";
 
 /**
  * A plug's handshake: the kept one, the one another call is making now, or a new one. One that another call started is
@@ -321,10 +342,13 @@ async function open(
     const shared = await inFlight;
     if (shared.kind === "open") return shared;
   }
-  const mine = shakeHands(key, url, post, extra);
+  const mine = shakeHands(url, post, extra);
   opening.set(key, mine);
   try {
-    return await mine;
+    const opened = await mine;
+    // Not when the plug was forgotten meanwhile: its address or sign-in changed.
+    if (opened.kind === "open" && opening.get(key) === mine) sessions.set(key, opened.kept);
+    return opened;
   } finally {
     if (opening.get(key) === mine) opening.delete(key);
   }
@@ -408,10 +432,29 @@ export async function mcpRequest(
         reply.status === 404
       ) {
         await watch?.turnedAway();
-        sessions.delete(key);
+        // Only this one: a call beside it may have opened a new session already.
+        if (sessions.get(key) === kept) sessions.delete(key);
         continue;
       }
-      return failure(wire, error);
+      // What the server can do may have changed: ask again next time. (A 2025 server says so with its 404.)
+      if (kept.kind === "discovered" && sessions.get(key) === kept) sessions.delete(key);
+      const found = wire.last?.found;
+      // On 2026-07-28 the client refuses a whole result for one part it finds malformed. MiPi checks tools and results
+      // itself, one at a time, so it takes the result as it came, as with an older server.
+      if (
+        error instanceof SdkError &&
+        error.code === SdkErrorCode.InvalidResult &&
+        found?.kind === "message" &&
+        isRecord(found.message["result"]) &&
+        found.message["result"]["resultType"] === "complete"
+      ) {
+        return {
+          kind: "result",
+          result: found.message["result"],
+          protocolVersion: kept.protocolVersion,
+        };
+      }
+      return failure(wire);
     }
   }
   return { kind: "failed", reason: "the server kept forgetting MiPi's session" };

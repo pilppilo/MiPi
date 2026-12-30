@@ -5,6 +5,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import type { McpHttpReply, McpPost } from "../src/extensions/optional/plugs/mcp.ts";
+import { probeAuth } from "../src/extensions/optional/plugs/ops.ts";
 import {
   forgetSession,
   listTools,
@@ -201,6 +202,110 @@ describe("MCP requests on the official client", () => {
   });
 });
 
+/** A server of MCP 2026-07-28 alone: it has no `initialize`. */
+function newer(result: (rpc: Rpc) => Record<string, unknown>) {
+  const seen: string[] = [];
+  const post: McpPost = async (body) => {
+    const rpc = JSON.parse(body) as Rpc;
+    seen.push(rpc.method);
+    if (rpc.method === "initialize") return json(rpc, { error: { code: -32601, message: "no" } });
+    return json(rpc, {
+      result:
+        rpc.method === "server/discover"
+          ? {
+              resultType: "complete",
+              supportedVersions: ["2026-07-28"],
+              capabilities: { tools: {} },
+              ttlMs: 0,
+              cacheScope: "private",
+            }
+          : result(rpc),
+    });
+  };
+  return { post, seen };
+}
+
+describe("what the client gets wrong for MiPi", () => {
+  it("keeps the good tools of a list with a malformed one, on the newest protocol too", async () => {
+    const server = newer(() => ({
+      resultType: "complete",
+      tools: [{ name: "bad" }, { name: "good", inputSchema: { type: "object" } }],
+      ttlMs: 0,
+      cacheScope: "private",
+    }));
+    forgetSession("mixed");
+    expect(await listTools("mixed", URL_, server.post)).toMatchObject({
+      kind: "tools",
+      tools: [{ name: "bad" }, { name: "good" }],
+    });
+  });
+
+  it("never takes an answer the client refuses for a tool that didn't run", async () => {
+    const server = newer(() => ({ resultType: "surprise", words: "SECRET server words" }));
+    forgetSession("odd");
+    const odd = await mcpRequest("odd", URL_, server.post, "tools/call", { name: "a" });
+    expect(odd).toMatchObject({ kind: "failed", mayHaveRun: true });
+    expect(JSON.stringify(odd)).not.toContain("SECRET");
+  });
+
+  it("doesn't drop the new session when a slower call hears that the old one is gone", async () => {
+    let live = "s-1";
+    let opened = 0;
+    const slow = Promise.withResolvers<void>();
+    const post: McpPost = async (body, headers) => {
+      const rpc = JSON.parse(body) as Rpc;
+      if (rpc.method === "server/discover") return status(400);
+      if (rpc.method === "notifications/initialized") return status(202);
+      if (rpc.method === "initialize") {
+        opened += 1;
+        live = `s-${opened}`;
+        return json(rpc, { result: { protocolVersion: "2025-06-18" } }, [["mcp-session-id", live]]);
+      }
+      const sent = headers["mcp-session-id"];
+      if (rpc.params?.["name"] === "slow" && sent === "s-1") await slow.promise;
+      return sent === live ? json(rpc, { result: { content: [] } }) : status(404);
+    };
+    forgetSession("race");
+    await mcpRequest("race", URL_, post, "tools/call", { name: "first" });
+    live = "gone";
+    const late = mcpRequest("race", URL_, post, "tools/call", { name: "slow" });
+    await mcpRequest("race", URL_, post, "tools/call", { name: "fast" });
+    slow.resolve();
+    expect(await late).toMatchObject({ kind: "result" });
+    expect(opened).toBe(2);
+  });
+
+  it("takes a handshake that names its server only in part", async () => {
+    const post: McpPost = async (body) => {
+      const rpc = JSON.parse(body) as Rpc;
+      if (rpc.method === "server/discover") return status(405);
+      if (rpc.id === undefined) return status(202);
+      return rpc.method === "initialize"
+        ? json(rpc, { result: { protocolVersion: "2025-11-25", serverInfo: { name: "acme" } } })
+        : tools(rpc);
+    };
+    forgetSession("partial");
+    expect(await listTools("partial", URL_, post)).toMatchObject({ kind: "tools" });
+  });
+
+  it("finds a public server that speaks only the newest protocol", async () => {
+    const server = newer(() => ({}));
+    vi.stubGlobal("fetch", async (_input: string, init?: RequestInit) => {
+      const reply = await server.post(String(init?.body), {});
+      if (reply.kind !== "response") throw new Error("no response");
+      return new Response(reply.body, {
+        status: reply.status,
+        headers: reply.headers.map(([name, value]): [string, string] => [name, value]),
+      });
+    });
+    try {
+      expect(await probeAuth(URL_, [])).toEqual({ kind: "public" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe("signing in on the official client", () => {
   /** An authorization server's metadata, with fields changed or left out. */
   const signIn = (
@@ -300,6 +405,22 @@ describe("signing in on the official client", () => {
       expect(passing.scopes).toHaveLength(1);
       expect(passing.outcome).toMatchObject({ temporary: true });
     }
+    // The status decides, whatever the body: a proxy answers in HTML.
+    const page = (code: number) => () => new Response("<html>no</html>", { status: code });
+    expect((await registering([page(503)], "read")).outcome).toMatchObject({ temporary: true });
+    const walled = await registering([page(403), page(403)], "read");
+    expect(walled.outcome).toMatchObject({ reason: expect.stringContaining("403") });
+    expect(walled.outcome).not.toHaveProperty("temporary");
+    const down = await registering(
+      [
+        () => {
+          throw new TypeError("network");
+        },
+      ],
+      "read",
+    );
+    expect(down.scopes).toHaveLength(1);
+    expect(down.outcome).toMatchObject({ temporary: true });
     const redirected = await registering([() => Response.redirect(`${AS}/r2`, 307)], "read");
     expect(redirected.scopes).toHaveLength(1);
     expect(redirected.outcome).toMatchObject({ temporary: true });

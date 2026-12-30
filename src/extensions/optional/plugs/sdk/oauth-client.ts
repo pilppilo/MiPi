@@ -15,7 +15,7 @@ import {
   startAuthorization,
 } from "@modelcontextprotocol/client";
 import { MIPI_VERSION } from "../../../../version.ts";
-import { PROTOCOL_VERSIONS } from "../mcp.ts";
+import { INITIALIZE_VERSION } from "../mcp.ts";
 import {
   addressRefusal,
   challengeParameter,
@@ -41,7 +41,7 @@ const probeBody = (): string =>
     id: 0,
     method: "initialize",
     params: {
-      protocolVersion: PROTOCOL_VERSIONS.find((version) => version < "2026"),
+      protocolVersion: INITIALIZE_VERSION,
       capabilities: {},
       clientInfo: { name: "MiPi", version: MIPI_VERSION },
     },
@@ -78,7 +78,7 @@ const tolerated =
   async (input, init) =>
     filled(await fetch(input, init), (metadata) => {
       const said = metadata["issuer"];
-      if (typeof said === "string") onIssuer(said);
+      onIssuer(typeof said === "string" ? said : issuer);
       const same =
         said === undefined || (typeof said === "string" && trimmed(said) === trimmed(issuer));
       return {
