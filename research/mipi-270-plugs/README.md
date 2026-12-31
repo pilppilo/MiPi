@@ -8,3 +8,4 @@
 - `startup-cpu.json`: active time in the profiles of `wrangler check startup`, 10 pairs, made by `startup.mjs`.
 
 The plug's server runs in the bench's process, so times hold no network round trip. These compare builds on one machine and don't predict production.
+- `pr296-vs-fix-plug-large-20`, `main-vs-fix-plug-large-20`: PR #296 with its large-answer fix (`mipi-261-large-answers` @ `2ab8fbd`), harness `d3a58f7`. Taken after the VM restarted, so compare within a report, not with the earlier ones.
