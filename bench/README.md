@@ -6,7 +6,7 @@ It compares builds on one machine. It doesn't predict how fast MiPi is in produc
 
 ## Use it
 
-Close other programs first. It is written for Linux, macOS and Windows, but only Linux [has been run](#not-covered).
+Close other programs first. It is written for Linux, macOS and Windows. Timings have been [calibrated only on Linux](#not-covered).
 
 ```
 pnpm install
@@ -61,6 +61,7 @@ A warm turn may differ by 5 ms without counting. That is provisional. `verify` c
 - CPU time, memory, storage rows, P99, reconnects and idle periods. Reports list them, never as zero.
 - A raw TCP socket opened by the Worker: the mock sees only `fetch`.
 - Deployed Cloudflare, real networks and live providers. Those need the owner's approval first.
-- Windows and macOS have not been run. Windows reports no load, so `doctor` can't tell whether it is idle.
+- macOS has not been run.
+- Windows runs, but no Windows machine is calibrated. On the one tried, `verify` caught all 9 controls in both runs and then failed the 15 ms limit: identical builds were up to 47 and 67 ms apart. That is the limit doing its job, so use such a machine to check that the bench works, and take timings on a quieter one. Windows reports no load, so `doctor` can't tell whether it is idle.
 
 Code taken from Pi is in [UPSTREAM.md](UPSTREAM.md).
