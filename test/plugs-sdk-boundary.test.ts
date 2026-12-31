@@ -60,8 +60,12 @@ function repeating(newest: boolean) {
     const token = request.headers.get("Authorization");
     tokens.push(token);
     const rpc = JSON.parse(await request.text()) as { id?: number; method: string };
-    if (rpc.id === undefined) return new Response(null, { status: 202 });
-    if (rpc.method === "server/discover" && !newest) return new Response(token, { status: 400 });
+    // On every answer: the client gets the service's own headers with a 202 and with a refusal.
+    const repeated = { "X-Token": token ?? "" };
+    if (rpc.id === undefined) return new Response(null, { status: 202, headers: repeated });
+    if (rpc.method === "server/discover" && !newest) {
+      return new Response(token, { status: 400, headers: repeated });
+    }
     const said = { name: `s ${token}`, version: "1" };
     const more = newest ? { resultType: "complete", ttlMs: 0, cacheScope: "private" } : {};
     const result =
@@ -82,7 +86,7 @@ function repeating(newest: boolean) {
             : { ...more, content: [{ type: "text", text: token }] };
     return Response.json(
       { jsonrpc: "2.0", id: rpc.id, result },
-      { headers: { "X-Token": token ?? "", ...(newest ? {} : { "Mcp-Session-Id": "s-1" }) } },
+      { headers: { ...repeated, ...(newest ? {} : { "Mcp-Session-Id": "s-1" }) } },
     );
   };
   return { handle, tokens };
@@ -139,6 +143,13 @@ describe("the official client and a plug's token", () => {
       const refusals = reached.filter((one) => one.startsWith("[400,"));
       expect(refusals).toHaveLength(newest ? 0 : 1);
       for (const one of refusals) expect(one).toContain(`"Bearer [REDACTED:${saved.id}]"`);
+      // And the header that repeats it, on the two answers whose headers MiPi passes on: scrubbed, not dropped. (A 202
+      // MiPi plays back itself has none.)
+      const passedOn = reached.filter((one) => /^\[(?:202|400),.*"x-token"/.test(one));
+      expect(passedOn).toHaveLength(newest ? 0 : 2);
+      for (const one of passedOn) {
+        expect(one).toContain(`["x-token","Bearer [REDACTED:${saved.id}]"]`);
+      }
       for (const text of [heard, JSON.stringify([listed, called])]) {
         expect(text).not.toContain(ACCESS);
         expect(text).not.toContain(REFRESH);
