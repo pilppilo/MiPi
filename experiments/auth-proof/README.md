@@ -70,7 +70,7 @@ The 32 MiB profile returned all 30 expected responses for each of valid password
 ## Restore, first claim and rate limits
 
 ```sh
-node --test safety.mjs reset-safety.mjs    # local only; needs the checkout's own `pnpm install` too
+node --test safety.mjs reset-safety.mjs access-safety.mjs    # local only; needs the checkout's own `pnpm install` too
 ```
 
 `owner.mjs` is the policy MiPi would add around Better Auth. `safety-worker.mjs` runs it in workerd beside the real `MipiAgent`, once in an object of its own and once in the agent's object. An interruption is a real one: workerd is stopped, or the object is aborted at a named point, and started again on the same files.
@@ -108,6 +108,26 @@ A separate object does not keep sign-in bursts away from the agent: two objects 
 - **`close` alone doesn't stop a client.** The unmodified agent carried out a settings change sent by a client that had ignored its `4401`. The lab's agent drops whatever arrives on a socket that is no longer open, also after hibernation, and what other chats cause isn't sent to it. **MDIST-8 must do the same in `MipiAgent`,** along with adding the tag where it accepts the socket.
 
 **What remains:** until the agent can be reached, its chats stay open. A session renews only when it is checked, and an open chat doesn't do that, so with Better Auth's default of 7 days a tab left open is signed out after that. MDIST-8 has to choose the times. The web client has to show sign-in on `4401` and not reconnect. All of this ran locally. On Cloudflare, whether a socket that is closing still says so after hibernation is untested, so MDIST-8 should also mark the socket's attachment as signed out.
+
+## Cloudflare Access alongside sign-in
+
+`access-gate.mjs` puts Access in front of everything, and it only ever takes away. It checks logins with the application's own code (`src/worker/auth.ts` and `access.ts`). `access-safety.mjs` signs the logins itself, so **no real Access team, application or login was involved.**
+
+- **The owner needs both** an Access login of the owner's address and a MiPi session. A session without Access gets nowhere, not even to sign-in.
+- **An Access login alone opens nothing,** also on a fresh installation. Setup still takes the ownership check below.
+- **Refused:** forged, unsigned, expired and early logins, another application, team or person, and another service token.
+- **Half-set Access refuses everything.** The application today takes it for off, and falls back to its other lock.
+- **The service token** reaches status, export and restore with no owner signed in, also in maintenance and while the agent refuses to start. It opens no chat, sign-in or reset. **A backup holds the chats, so the token can read them that way.**
+- **Backup and restore by the owner** now need the installation's own `Origin`, since the cookie goes along by itself.
+- **Reset works with Access on.** It takes the Access login, the browser's proof and the hosting account.
+
+**What remains:**
+
+- **The command line reset can't pass Access.** It asks the installation for its name without a login, stops there and saves nothing. The dashboard way works. MDIST-8 has to decide: let the helper sign in through `cloudflared`, or point to the dashboard.
+- **Ending an Access login doesn't close open chats.** Access is checked when a chat opens, as in the application today. Removing someone in Access closes nothing; signing the device out in MiPi does.
+- **An installation that has only Access today** has no MiPi owner, so this locks it until sign-in is set up with a reset.
+- **Access as the only sign-in** is a separate decision (MDIST-8). Nothing here allows it.
+- **Not covered:** a real Access login and redirect, the bypass paths (health, Telegram, relay, computers, plugs), and Cloudflare itself.
 
 ## Setting up and resetting sign-in (MDIST-37)
 
@@ -162,4 +182,4 @@ One ownership check (`reset.mjs`) serves the first setup, a lost sign-in, a chan
 - **Setup and reset.** Try the Cloudflare steps for real, with a newcomer. Choose the limits' real values. The lab requires an `Origin` header on every request, which browsers leave out of a same-origin GET. The passkey-only experiment is independent of password reset.
 - **Storage.** The DO adapter disables Drizzle transactions because asynchronous operations do not fit the synchronous SQL transaction in this harness. No claim of crash atomicity, schema upgrades, Pi transaction isolation or backup safety follows. Keep sessions, verification records, installer material and signing keys out of exports. Validate reset and challenge consumption under concurrency on the DO before selecting the adapter.
 - **Desktop (MDIST-12).** The bundled client is a tiny React fixture. It starts with a supplied cookie in a same-origin browser. No Tauri shell, WebView2, WKWebView, WebKitGTK, native credential store or packaged MiPi client ran. Rust and Cargo were unavailable. The origin denials show why direct desktop requests cannot use this policy. Test a narrowly scoped native transport with an installation-specific session held in OS storage and system-browser enrollment bound to that installation. Compare with isolated webview sessions on each OS. Test profile switching, wrong-process port reuse, Access redirects, locked storage, restarts and revocation. Never rely on localhost port numbers to partition cookies.
-- **Account and Vault.** Keep one owner per installation. An Access decision must supplement the installation session. Validate the existing Access gate and service paths separately. Test physical authenticators. Keep the account secret, Vault master password, wrapped keys, relay signing and computer enrollment independent. Sign-in and recovery must grant no implicit Vault unlock.
+- **Account and Vault.** Keep one owner per installation. Access supplements the installation session (above); try it with a real Access application. Test physical authenticators. Keep the account secret, Vault master password, wrapped keys, relay signing and computer enrollment independent. Sign-in and recovery must grant no implicit Vault unlock.

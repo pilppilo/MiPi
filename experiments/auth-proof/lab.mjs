@@ -58,7 +58,8 @@ after(async () => {
 
 /**
  * One installation on disk. `restart` stops workerd and starts it on the same files. `given` is what the owner's
- * hosting account sets: `reset`, the setting of `reset.mjs`, and `address`. What is left out stays as it was.
+ * hosting account sets: `reset`, the setting of `reset.mjs`, `address`, and `access`, the settings of Cloudflare Access.
+ * What is left out stays as it was. `keys` are the ones the stand-in for the Access team publishes.
  */
 export async function installation(limits = LOOSE, given = {}) {
   const files = mkdtempSync(join(root, "lab-"));
@@ -71,7 +72,12 @@ export async function installation(limits = LOOSE, given = {}) {
         modules: true,
         script: bundle.outputFiles[0].text,
         // Nothing in here may reach the network: MiPi would ask its model provider for the model list.
-        outboundService: () => new Response(null, { status: 503 }),
+        // The one exception is the stand-in for the Access team, which publishes the keys of the test's logins.
+        outboundService: (request) =>
+          given.keys !== undefined &&
+          request.url === `${given.access?.ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs`
+            ? Response.json({ keys: given.keys })
+            : new Response(null, { status: 503 }),
         compatibilityDate: "2026-09-23",
         resourcePersistencePath: files,
         durableObjects: {
@@ -83,6 +89,7 @@ export async function installation(limits = LOOSE, given = {}) {
         bindings: {
           ...(given.reset === undefined ? {} : { [SETTING]: given.reset }),
           ...(given.address === undefined ? {} : { ADDRESS: given.address }),
+          ...given.access,
           DDL: ddl,
           SECRET: secret,
           INSTALLER: installer,
@@ -138,8 +145,10 @@ export async function installation(limits = LOOSE, given = {}) {
           .filter(({ name }) => name.startsWith(PREFIX))
           .map(({ name }) => [name, lab.stored(`SELECT * FROM ${name}`, "resets")]),
       ),
-    at: (layout) => {
-      const send = (path, init) => fetch(`${base}/${layout}${path}`, init);
+    /** `always` goes with every request, as Cloudflare adds an Access login to each one it lets through. */
+    at: (layout, always = {}) => {
+      const send = (path, init) =>
+        fetch(`${base}/${layout}${path}`, { ...init, headers: { ...always, ...init?.headers } });
       const auth = (path, body, headers = {}) =>
         send(`/api/auth${path}`, {
           method: body === undefined ? "GET" : "POST",
@@ -149,7 +158,7 @@ export async function installation(limits = LOOSE, given = {}) {
       const admin = async (cookie, method, ...args) => {
         const response = await send(`/admin/${method}`, {
           method: "POST",
-          headers: { cookie },
+          headers: { origin: lab.address, cookie },
           body: JSON.stringify(args),
         });
         const text = await response.text();
@@ -162,7 +171,7 @@ export async function installation(limits = LOOSE, given = {}) {
         chat: (cookie, options = {}) =>
           openChat(`${base}/${layout}/chat`, cookie, {
             ...options,
-            headers: { origin: lab.address, ...options.headers },
+            headers: { origin: lab.address, ...always, ...options.headers },
           }),
         claim: (headers = {}, body = owner) =>
           auth("/sign-up/email", body, { "x-installer": installer, ...headers }),
@@ -206,9 +215,9 @@ export async function backup(at, cookie) {
 export const from = (address, more = {}) => ({ "cf-connecting-ip": address, ...more });
 
 /** The passkey-only flow of `lifecycle.mjs`, as a client. */
-export function passkeyFlow(lab) {
+export function passkeyFlow(lab, always) {
   const origin = lab.address;
-  const { send } = lab.at("lifecycle");
+  const { send } = lab.at("lifecycle", always);
   const post = (path, headers = {}, body) =>
     send(path, {
       method: "POST",
