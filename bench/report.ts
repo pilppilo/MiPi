@@ -48,7 +48,7 @@ export function renderReport(report: Report): string {
   const headline =
     worse.length === 0
       ? outcome
-      : `${outcome}, but ${worse.length} shown ${worse.length === 1 ? "metric" : "metrics"} got worse`;
+      : `${outcome}, ${report.outcome === "no regression" ? "but" : "and"} ${worse.length} shown ${worse.length === 1 ? "metric" : "metrics"} got worse`;
   const row = (r: ReportRow) => {
     const { unit, name, decides, tolerance } = r.metric;
     const change =
