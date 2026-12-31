@@ -559,7 +559,7 @@ async function sendBotWork(
       // On the owner's work only what this run read (MIPI-224): a page from an earlier turn marks no bot.
       const tainted = await outsideContentCounts(tx, api.registry, api.conversationId, inputs);
       const starter = startedBy(inputs);
-      const noteHanded = await handingOut(tx, api.conversationId);
+      const noteHanded = await handingOut(tx, api.conversationId, work.expectedAssignmentId);
       const assignmentId = work.mode === "steer" ? work.expectedAssignmentId : crypto.randomUUID();
       const input = {
         sender,

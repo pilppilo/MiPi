@@ -9,7 +9,7 @@
  * Core code: it names no extension.
  */
 import type { PlanSummary } from "../protocol.ts";
-import { activeWork } from "./chat-work.ts";
+import { workGoesOn } from "./chat-work.ts";
 import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
 import {
   type ConversationId,
@@ -22,8 +22,8 @@ import { ResetEntry } from "./pi/shared.ts";
 
 /** What core knows of the conversation, for a source to tell whether what it keeps still holds. */
 export interface SummaryContext {
-  /** The pieces of work of the conversation that go on now (`activeWork`): what was kept for any other is over. */
-  readonly activeWork: ReadonlySet<number>;
+  /** Whether any of these pieces of work of the conversation goes on (`workGoesOn`). What was kept for others is over. */
+  readonly goesOn: (work: readonly number[]) => Promise<boolean>;
   /** Whether the conversation was plainly reset after this entry (`plainResetSince`). */
   readonly resetSince: (entry: number) => Promise<boolean>;
 }
@@ -106,7 +106,7 @@ export class ConversationSummaries {
   ): Promise<ConversationSummaryState | undefined> {
     if (this.empty) return undefined;
     const context: SummaryContext = {
-      activeWork: await activeWork(tx, conversationId),
+      goesOn: (work) => workGoesOn(tx, conversationId, work),
       resetSince: (after) => plainResetSince(tx, conversationId, after),
     };
     for (const source of this.#sources) {

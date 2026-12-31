@@ -10,7 +10,7 @@ import type { ToolRegistration } from "../../../agent/pi/durable.ts";
 import { arr, obj, oneOf, opt, str } from "../../../agent/pi/schema.ts";
 import { isPlanStepOpen, PLAN_STEP_STATUSES } from "../../../protocol.ts";
 import {
-  isForCurrentWork,
+  isReadable,
   MAX_PLAN_STEPS,
   MAX_STEP_CHARACTERS,
   PlanDoc,
@@ -120,16 +120,16 @@ export const updatePlanTool: ToolRegistration = {
     const id = api.conversationId;
     return api.commit(async (tx) => {
       const active = await activeAssignmentIds(tx, id);
+      const work = await runWork(tx, id);
       const plan = await tx.doc(PlanDoc, id);
       if (sent === undefined) {
         const readable =
           plan.entries.length > 0 &&
-          isForCurrentWork(plan, active) &&
+          isReadable(plan, work, active) &&
           // What the chat read before a plain reset is behind it, and a step may repeat it.
           !(await plainResetSince(tx, id, plan.entry));
         return text(readable ? planText(plan.entries) : NO_PLAN);
       }
-      const work = await runWork(tx, id);
       const newest = Number((await tx.latestEntryId(id)) ?? 0);
       const next = withIds(plan, sent);
       plan.entries = next.entries;

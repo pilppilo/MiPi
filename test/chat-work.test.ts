@@ -4,13 +4,13 @@
  */
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { describe, expect, it } from "vitest";
-import { activeWork, HandedWork } from "../src/agent/chat-work.ts";
+import { HandedWork, runWork } from "../src/agent/chat-work.ts";
 import { RunControl } from "../src/agent/run-control.ts";
 import { readWork, type WorkState, WorkerWatch } from "../src/agent/worker-status.ts";
 import { PlanDoc } from "../src/extensions/builtin/plans/plan.ts";
 import { KeyedSerialQueue } from "../src/lib/serial.ts";
 import type { PlanStepStatus } from "../src/protocol.ts";
-import { type Call, hand, type TwoBots, twoBots } from "./helpers/two-bots.ts";
+import { type Call, change, hand, type TwoBots, twoBots } from "./helpers/two-bots.ts";
 
 const plan = (...statuses: PlanStepStatus[]): Call => [
   "update_plan",
@@ -139,7 +139,18 @@ describe("the work a chat is on", () => {
       },
     ));
 
-  it("is over at once when the bot that had it is stopped", () =>
+  it.each([
+    [
+      "the bot that had it is stopped",
+      (control: RunControl, { chat, cloudy }: TwoBots) =>
+        chat(cloudy).then((bot) => control.stop(bot, "stop-1")),
+    ],
+    [
+      "what the chat gave the bot is stopped",
+      (control: RunControl, { chat, cloudy, mipi }: TwoBots) =>
+        chat(cloudy).then((bot) => control.stopWorker(bot, mipi, "stop-1")),
+    ],
+  ])("is over at once when %s", (_, stop) =>
     twoBots(
       {
         "Compare them": [[plan(...OPEN), hand("Read the prices")], "I asked cloudy."],
@@ -168,12 +179,88 @@ describe("the work a chat is on", () => {
           origins: agent.composition.connectors.origins,
           arm: async () => {},
         });
-        const stopping = control.stop(await agent.chat(agent.cloudy), "stop-1");
+        const stopping = stop(control, agent);
         await expect.poll(() => shown(agent)).toBeUndefined();
         release();
         await stopping;
         await agent.settle();
         expect(await shown(agent)).toBeUndefined();
+      },
+    ),
+  );
+
+  /** Cloudy's work waits on a card, so a later turn can still steer or redirect it. */
+  const waiting = async (agent: TwoBots) => {
+    await agent.addPlug("Careful", agent.cloudy, "ask");
+    await agent.say("Compare them");
+    await agent.card();
+    const sent = (await agent.results(agent.mipi)).findLast(({ tool }) => tool === "message_bot")!;
+    return /Assignment ID: ([\w-]+)/.exec(sent.text)![1]!;
+  };
+  const WAITS = {
+    "Compare them": [[plan(...OPEN), hand("Read the prices")], "I asked cloudy."],
+    "Read the prices": [[change("Careful")], "Prices: 1 and 2."],
+    "Only the cheap ones": [[change("Careful")], "Cheap: 1."],
+    "Prices: 1 and 2.": ["Take the first."],
+    "Cheap: 1.": ["Take the cheap one."],
+  } as const;
+
+  it("goes on when a later turn redirects it: the replacement is for the same work", () =>
+    twoBots({ ...WAITS }, async (agent) => {
+      const seen = lookAtAnswers(agent);
+      const expectedAssignmentId = await waiting(agent);
+      agent.script["Skip the dear ones"] = [
+        [hand("Only the cheap ones", { mode: "redirect", expectedAssignmentId })],
+        "Told it.",
+      ];
+      await agent.say("Skip the dear ones");
+      await agent.card();
+      expect(await shown(agent)).toEqual(OPEN);
+      await agent.decide("approve");
+      expect(seen["Told it."]).toEqual(OPEN);
+      expect(seen["Take the cheap one."]).toEqual(OPEN);
+      expect(await shown(agent)).toBeUndefined();
+    }));
+
+  it("is both turns' once a later one steers it: that one's plan stays while the bot goes on too", () =>
+    twoBots({ ...WAITS }, async (agent) => {
+      const seen = lookAtAnswers(agent);
+      const expectedAssignmentId = await waiting(agent);
+      agent.script["Skip the dear ones"] = [
+        [plan("in_progress"), hand("Only the cheap ones", { mode: "steer", expectedAssignmentId })],
+        "Told it.",
+      ];
+      await agent.say("Skip the dear ones");
+      expect(await shown(agent)).toEqual(["in_progress"]);
+      const { handed } = (await agent.harness.snapshot(HandedWork, agent.mipi, ctx))!;
+      expect(handed[expectedAssignmentId]!.work).toHaveLength(2);
+      while ((await agent.cards()).refs.length > 0) await agent.decide("approve");
+      expect(seen["Take the cheap one."]).toEqual(["in_progress"]);
+      expect(await shown(agent)).toBeUndefined();
+    }));
+
+  it("lets a bot read its plan back in the run that reads what it had handed on", () =>
+    twoBots(
+      {
+        "Compare them": [[hand("Read the prices")], "I asked cloudy."],
+        "Read the prices": [
+          [plan(...OPEN)],
+          [
+            [
+              "create_cobot",
+              { name: "Counter", purpose: "Count", profile: "default", task: "Count them" },
+            ],
+          ],
+          "Counting.",
+        ],
+        "Count them": ["There are 2."],
+        "There are 2.": [[["update_plan", {}]], "Two."],
+      },
+      async (agent) => {
+        await agent.say("Compare them");
+        const read = (await agent.results(agent.cloudy)).at(-1)!;
+        expect(read).toMatchObject({ tool: "update_plan", isError: false });
+        expect(read.text).toContain("[~] Step 1");
       },
     ));
 
@@ -181,7 +268,7 @@ describe("the work a chat is on", () => {
     twoBots({ "Compare them": [[plan(...OPEN)], "Shall I go on?"] }, async (agent) => {
       agent.hooks.onAnswer = async () => {
         await agent.harness.commit(async (tx) => {
-          expect((await activeWork(tx, agent.mipi)).size).toBe(1);
+          expect(await runWork(tx, agent.mipi)).toHaveLength(1);
           delete (await tx.doc(PlanDoc, agent.mipi)).work;
         }, ctx);
         expect(await shown(agent)).toBeUndefined();

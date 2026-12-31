@@ -72,22 +72,25 @@ export function withIds(
 }
 
 /**
- * Whether the model may read the plan back: one made for another bot's work only while on it, one made for the chat only
- * while on no one's. Unlike what the owner sees, it outlasts its work, so "go on" can pick up the steps that are left.
+ * Whether the model may read the plan back in a turn on `work` that answers the assignments `active`: always in the work
+ * it was written for, as the owner sees it there. One made for the chat itself also later, while the chat is on no other
+ * bot's work, so "go on" can pick up the steps that are left; one made for another bot's work never.
  */
-export function isForCurrentWork(
-  { assignmentIds = [] }: Pick<PlanState, "assignmentIds">,
+export function isReadable(
+  plan: Pick<PlanState, "assignmentIds" | "work">,
+  work: readonly number[],
   active: readonly string[],
 ): boolean {
-  return assignmentIds.length === 0
-    ? active.length === 0
-    : assignmentIds.some((id) => active.includes(id));
+  if ((plan.work ?? []).some((id) => work.includes(id))) return true;
+  return (plan.assignmentIds ?? []).length === 0 && active.length === 0;
 }
 
 async function isShown(plan: Readonly<PlanState>, context: SummaryContext): Promise<boolean> {
-  if (plan.entries.length === 0) return false;
-  if (!(plan.work ?? []).some((id) => context.activeWork.has(id))) return false;
-  return !(await context.resetSince(plan.entry));
+  return (
+    plan.entries.length > 0 &&
+    (await context.goesOn(plan.work ?? [])) &&
+    !(await context.resetSince(plan.entry))
+  );
 }
 
 const copy = ({ id, content, status }: PlanStep): PlanStep => ({ id, content, status });

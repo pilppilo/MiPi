@@ -13,7 +13,8 @@ import { type ConversationId, defineDoc, LiveDoc, type Tx } from "./pi/durable.t
 import { Proactive } from "./proactive.ts";
 import { openOrUnread } from "./worker-control.ts";
 
-/** An assignment the chat handed out: to which bot, and for which work. A steer adds the work of the run it came from. */
+/** An assignment the chat handed out: to which bot, and for which work. A steer or a
+ * Redirect adds the work of the run it came from. */
 type Handed = { worker: number; work: number[] };
 
 /** The chat's assignments, by id. One is dropped at the next handover once its answer was read, or none will come. */
@@ -55,45 +56,65 @@ export async function runWork(tx: Tx, chat: ConversationId): Promise<readonly nu
   return [...work];
 }
 
-/** The chat's assignments a bot still has, or whose answer the chat hasn't begun to read. */
-async function openHanded(tx: Tx, chat: ConversationId): Promise<ReadonlyMap<string, Handed>> {
-  const entries = Object.entries((await tx.doc(HandedWork, chat)).handed);
+/** Those of the chat's assignments that a bot still has, or whose answer the chat hasn't begun to read. */
+async function openAmong(
+  tx: Tx,
+  chat: ConversationId,
+  handed: ReadonlyMap<string, Handed>,
+): Promise<ReadonlyMap<string, Handed>> {
   const open = new Set<string>();
-  for (const worker of new Set(entries.map(([, { worker }]) => worker))) {
+  for (const worker of new Set([...handed.values()].map((one) => one.worker))) {
     for (const id of await openOrUnread(tx, worker as ConversationId, chat)) open.add(id);
   }
+  return new Map([...handed].filter(([id]) => open.has(id)));
+}
+
+/** What the chat noted, as copies: what a document holds can't leave its commit. */
+async function readHanded(tx: Tx, chat: ConversationId): Promise<ReadonlyMap<string, Handed>> {
+  const { handed } = await tx.doc(HandedWork, chat);
   return new Map(
-    entries.flatMap(([id, { worker, work }]) =>
-      open.has(id) ? [[id, { worker, work: [...work] }] as const] : [],
-    ),
+    Object.entries(handed).map(([id, { worker, work }]) => [id, { worker, work: [...work] }]),
   );
 }
 
-/** Every piece of work of the chat that goes on: in its own run, in a bot, or in an answer on its way back. */
-export async function activeWork(tx: Tx, chat: ConversationId): Promise<ReadonlySet<number>> {
-  const handed = [...(await openHanded(tx, chat)).values()].flatMap(({ work }) => work);
-  return new Set([...(await runWork(tx, chat)), ...handed]);
+/**
+ * Whether any of these pieces of work of the chat goes on: in its own run, in a bot, or in an answer on its way back.
+ * The bots are looked at last, and only those that were handed some of it.
+ */
+export async function workGoesOn(
+  tx: Tx,
+  chat: ConversationId,
+  work: readonly number[],
+): Promise<boolean> {
+  const isOfIt = (id: number) => work.includes(id);
+  if (work.length === 0) return false;
+  if ((await runWork(tx, chat)).some(isOfIt)) return true;
+  const its = [...(await readHanded(tx, chat))].filter(([, one]) => one.work.some(isOfIt));
+  return (await openAmong(tx, chat, new Map(its))).size > 0;
 }
 
 /**
  * Gets ready to note that the running turn hands work out. The returned function does it, once the work is admitted, in
  * the same commit: all that is read is read before that, since a transaction reads tables only before it writes one.
+ *
+ * `amends`: the assignment a steer adds to or a Redirect replaces. The work that one was for goes on in this one too.
  */
 export async function handingOut(
   tx: Tx,
   chat: ConversationId,
+  amends?: string,
 ): Promise<(assignmentId: string, worker: number) => Promise<void>> {
   const work = await runWork(tx, chat);
-  const kept = new Map(await openHanded(tx, chat));
-  const { handed } = await tx.doc(HandedWork, chat);
+  const handed = await readHanded(tx, chat);
+  const kept = new Map(await openAmong(tx, chat, handed));
   // The run still reads these answers: what it hands out next is for the same work.
   for (const id of [...(await liveAnswers(tx, chat)).values()].flat()) {
-    const read = handed[id];
-    if (read !== undefined) kept.set(id, { worker: read.worker, work: [...read.work] });
+    const read = handed.get(id);
+    if (read !== undefined) kept.set(id, read);
   }
+  const amended = amends === undefined ? [] : (kept.get(amends)?.work ?? []);
   return async (assignmentId, worker) => {
-    const before = kept.get(assignmentId)?.work ?? [];
-    kept.set(assignmentId, { worker, work: [...new Set([...before, ...work])] });
+    kept.set(assignmentId, { worker, work: [...new Set([...amended, ...work])] });
     (await tx.doc(HandedWork, chat)).handed = Object.fromEntries(kept);
   };
 }

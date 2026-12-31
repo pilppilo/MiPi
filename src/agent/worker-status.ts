@@ -11,7 +11,7 @@
  */
 import { waitsForApproval } from "./approvals.ts";
 import { isArchived } from "./archive.ts";
-import { activeAssignmentsFrom, workParent } from "./bot-messages.ts";
+import { activeAssignmentsFrom, BotReplies, workParent } from "./bot-messages.ts";
 import { ConversationSummaries } from "./conversation-summaries.ts";
 import { Bots } from "./conversations.ts";
 import {
@@ -177,7 +177,10 @@ const runKey = (live: Live | undefined): string => JSON.stringify(live?.run?.inp
 
 const LIST_KINDS: ReadonlySet<string> = new Set(
   // `Bots` for an archive: the bot leaves the list in that commit, not once its run has ended.
-  [Proactive, WorkerControlDoc, WorkerEpochs, Bots].map(({ definition }) => definition.kind),
+  // `BotReplies` for an open chat's plan: its work goes on while an answer waits there.
+  [Proactive, WorkerControlDoc, WorkerEpochs, Bots, BotReplies].map(
+    ({ definition }) => definition.kind,
+  ),
 );
 
 export interface WorkerWatchOptions {
