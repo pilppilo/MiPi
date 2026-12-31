@@ -356,12 +356,13 @@ const both = (rounds: number, head: number, change: Partial<TurnSample> = {}) =>
 
 describe("an upgrade", () => {
   const step = { phase: "2. head", step: "oauth: call", problems: [], note: "tools/call 200" };
-  const names = { base: "main", head: "branch" };
+  const names = { base: "main", head: "branch", oneWay: false };
 
   test("one failed step fails the report, and says why", () => {
     assert.match(renderUpgrade(names, [step]), /^\*\*passed\*\*: 1 of 1 steps/);
     const report = renderUpgrade(names, [step, { ...step, problems: ["no | answer\nat all"] }]);
     assert.match(report, /^\*\*FAILED\*\*: 1 of 2 steps/);
+    assert.match(renderUpgrade({ ...names, oneWay: true }, [step]), /going back wasn't checked/);
     assert.ok(report.includes("**no \\| answer at all**"));
   });
   test("a secret is found in any place, and never repeated", () => {

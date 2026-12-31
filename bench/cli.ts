@@ -5,7 +5,7 @@
  *   pnpm bench verify
  *   pnpm bench quick   [--base origin/main] [--head HEAD] [--case garden-plain]
  *   pnpm bench plugs   --base <ref> [--head HEAD] [--out <file.json>]
- *   pnpm bench upgrade --base <ref> [--head HEAD] [--out <file.json>]
+ *   pnpm bench upgrade --base <ref> [--head HEAD] [--one-way] [--out <file.json>]
  *   pnpm bench compare --base <ref> [--head HEAD] [--case garden-plain] [--rounds 10] [--out <file.json>]
  *
  * Exit: 0 no regression (or every check passed), 1 regressed, invalid or an error, 2 withheld.
@@ -289,7 +289,12 @@ async function plugs(baseRef: string, headRef: string, out: string | undefined):
 }
 
 /** Whether plugs survive base → head → base → head on one stored database (`upgrade-checks.ts`). Untimed. */
-async function upgrade(baseRef: string, headRef: string, out: string | undefined): Promise<number> {
+async function upgrade(
+  baseRef: string,
+  headRef: string,
+  oneWay: boolean,
+  out: string | undefined,
+): Promise<number> {
   const file = resolve(out ?? join(LOCAL, "results", `${stamp()}-upgrade.json`));
   if (existsSync(file) || existsSync(markdownOf(file)))
     throw new Error(`${file} exists. Choose another --out.`);
@@ -299,6 +304,7 @@ async function upgrade(baseRef: string, headRef: string, out: string | undefined
   const spec: UpgradeSpec = {
     base: base.dist,
     head: head.dist,
+    oneWay,
     out: join(LOCAL, `upgrade-${process.pid}.json`),
   };
   let steps: UpgradeStep[];
@@ -313,12 +319,12 @@ async function upgrade(baseRef: string, headRef: string, out: string | undefined
     rmSync(spec.out, { force: true });
   }
   const nameOf = ({ ref, commit }: typeof base) => `${ref} (${commit.slice(0, 7)})`;
-  const report = renderUpgrade({ base: nameOf(base), head: nameOf(head) }, steps);
+  const report = renderUpgrade({ base: nameOf(base), head: nameOf(head), oneWay }, steps);
   mkdirSync(dirname(file), { recursive: true });
   const harness = { commit: git("rev-parse", "HEAD"), dirty: git("status", "--porcelain") !== "" };
   writeFileSync(
     file,
-    `${JSON.stringify({ schema: "mipi-bench-upgrade/1", harness, environment: await environment(), base, head, steps }, null, 1)}\n`,
+    `${JSON.stringify({ schema: "mipi-bench-upgrade/1", harness, environment: await environment(), base, head, oneWay, steps }, null, 1)}\n`,
     { flag: "wx" },
   );
   writeFileSync(markdownOf(file), report, { flag: "wx" });
@@ -339,6 +345,7 @@ async function main(): Promise<number> {
       case: { type: "string" },
       rounds: { type: "string" },
       out: { type: "string" },
+      "one-way": { type: "boolean" },
     },
   });
   const [command, ...extra] = positionals;
@@ -350,7 +357,7 @@ async function main(): Promise<number> {
     quick: ["base", "head", "case", "out"],
     compare: ["base", "head", "case", "rounds", "out"],
     plugs: ["base", "head", "out"],
-    upgrade: ["base", "head", "out"],
+    upgrade: ["base", "head", "one-way", "out"],
   };
   const takes = TAKES[command ?? ""] ?? [];
   const ignored = Object.keys(values).filter((name) => !takes.includes(name));
@@ -384,7 +391,7 @@ async function main(): Promise<number> {
       return plugs(values.base, shared.head, shared.out);
     case "upgrade":
       if (values.base === undefined) throw new Error("upgrade needs --base <ref>.");
-      return upgrade(values.base, shared.head, shared.out);
+      return upgrade(values.base, shared.head, values["one-way"] === true, shared.out);
     default:
       throw new Error(
         "Use one of: doctor, verify, quick, compare, plugs, upgrade. See bench/README.md.",

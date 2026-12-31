@@ -20,7 +20,13 @@ type Found = { readonly problems: readonly string[]; readonly note?: string };
 type Plug = { readonly name: string; id: string; readonly server: PlugServer };
 
 /** How `cli.ts` hands the builds to the process that checks them. */
-export type UpgradeSpec = { readonly base: string; readonly head: string; readonly out: string };
+export type UpgradeSpec = {
+  readonly base: string;
+  readonly head: string;
+  /** Head's data can't be read by base, and says so in its changeset: going back is left out. */
+  readonly oneWay: boolean;
+  readonly out: string;
+};
 
 const KEY = "upgrade-key-0123456789abcdefghij";
 /** MiPi renews a token in its last minute, so one of 62 seconds is due 2 seconds after it was given. */
@@ -42,7 +48,11 @@ export const leaksOf = (
       : [],
   );
 
-export async function checkUpgrade(base: string, head: string): Promise<UpgradeStep[]> {
+export async function checkUpgrade({
+  base,
+  head,
+  oneWay,
+}: Omit<UpgradeSpec, "out">): Promise<UpgradeStep[]> {
   const session = await openSession(base, CASES["garden-plain"] as BenchCase, { kind: "none" });
   const heard = session.listen();
   const steps: UpgradeStep[] = [];
@@ -297,25 +307,27 @@ export async function checkUpgrade(base: string, head: string): Promise<UpgradeS
     const headSpeaksIt = (await session.listPlug(newest.id)).ok;
     if (headSpeaksIt) await call(newest);
 
-    await new Promise((resolve) => setTimeout(resolve, DUE_MS));
-    await swap("3. back to base", base);
-    await firstCalls(lasting);
-    await renewByClock(short);
-    await renewAfterRefusal(oauth);
-    await renewAfterRefusal(newOauth);
-    if (headSpeaksIt)
-      await check("newest-protocol-only: what going back does to it", async () => {
-        const { problems } = await read(newest);
-        return {
-          problems: [],
-          note: problems.length === 0 ? "still works" : `lost until head is back: ${problems[0]}`,
-        };
-      });
-    for (const plug of lasting) await listTools(plug);
-    await signIn(newOauth, "sign in again");
+    if (!oneWay) {
+      await new Promise((resolve) => setTimeout(resolve, DUE_MS));
+      await swap("3. back to base", base);
+      await firstCalls(lasting);
+      await renewByClock(short);
+      await renewAfterRefusal(oauth);
+      await renewAfterRefusal(newOauth);
+      if (headSpeaksIt)
+        await check("newest-protocol-only: what going back does to it", async () => {
+          const { problems } = await read(newest);
+          return {
+            problems: [],
+            note: problems.length === 0 ? "still works" : `lost until head is back: ${problems[0]}`,
+          };
+        });
+      for (const plug of lasting) await listTools(plug);
+      await signIn(newOauth, "sign in again");
+    }
 
     await new Promise((resolve) => setTimeout(resolve, DUE_MS));
-    await swap("4. head again", head);
+    await swap(oneWay ? "3. head, restarted" : "4. head again", head);
     await firstCalls(headSpeaksIt ? [...lasting, newest] : lasting);
     await renewByClock(short);
 
@@ -354,12 +366,12 @@ export async function checkUpgrade(base: string, head: string): Promise<UpgradeS
 const cell = (text: string): string => text.replaceAll("|", "\\|").replaceAll(/\s+/g, " ");
 
 export function renderUpgrade(
-  names: { readonly base: string; readonly head: string },
+  names: { readonly base: string; readonly head: string; readonly oneWay: boolean },
   steps: readonly UpgradeStep[],
 ): string {
   const failed = steps.filter(({ problems }) => problems.length > 0);
   return [
-    `**${failed.length === 0 ? "passed" : "FAILED"}**: ${steps.length - failed.length} of ${steps.length} steps. Base: ${names.base}. Head: ${names.head}. Mock services only.`,
+    `**${failed.length === 0 ? "passed" : "FAILED"}**: ${steps.length - failed.length} of ${steps.length} steps. Base: ${names.base}. Head: ${names.head}. Mock services only.${names.oneWay ? " One-way: going back wasn't checked." : ""}`,
     "",
     "| Phase | Step | Result | Seen |",
     "| --- | --- | --- | --- |",

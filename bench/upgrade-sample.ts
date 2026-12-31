@@ -3,5 +3,5 @@ import { writeFile } from "node:fs/promises";
 import { checkUpgrade, type UpgradeSpec } from "./upgrade-checks.ts";
 
 const spec = JSON.parse(process.argv[2]!) as UpgradeSpec;
-await writeFile(spec.out, JSON.stringify(await checkUpgrade(spec.base, spec.head)));
+await writeFile(spec.out, JSON.stringify(await checkUpgrade(spec)));
 process.exit(0);
