@@ -1,7 +1,7 @@
 /**
  * One arm of the bench: MiPi's built Worker in a fresh workerd, a scripted model in this Node process, and a purpose bot
  * reached over the real web socket. Every request the Worker sends out lands in `mock`, which answers only the model
- * provider's address, so no network and no key is used. A raw TCP socket would get past it; MiPi opens none here. Times are taken here, outside the Worker: inside it the clock
+ * provider's address and the bench's own plug servers (`plug-server.ts`), so no network and no key is used. A raw TCP socket would get past it; MiPi opens none here. Times are taken here, outside the Worker: inside it the clock
  * stands still during CPU work.
  */
 import { createHash, randomBytes } from "node:crypto";
@@ -9,12 +9,24 @@ import { join } from "node:path";
 import { createTestHarness } from "wrangler";
 import { applyImmutable, type ConversationView } from "../src/agent/pi/shared.ts";
 import type { ClientCommand, ServerEvent } from "../src/protocol.ts";
-import { type BenchCase, BOT, expectedTurn, type Fault, scriptOf } from "./cases.ts";
+import {
+  type BenchCase,
+  BOT,
+  expectedTurn,
+  type Fault,
+  PLUG,
+  scriptOf,
+  type ToolStep,
+} from "./cases.ts";
+import { workerdCpuMs } from "./cpu.ts";
+import { type PlugRequest, PlugServer, TRAP_HOST, wireProblems } from "./plug-server.ts";
 import {
   type ChatMessage,
   contextProblem,
   type ModelRequest,
   showsLiveText,
+  type StoredTurn,
+  textOf,
   TurnEntries,
   turnProblems,
 } from "./turn.ts";
@@ -28,7 +40,11 @@ export type TurnSample = {
   readonly requestMs: number | null;
   readonly firstTextMs: number | null;
   readonly completeMs: number | null;
+  /** From the first model request to the second: the tool call and what MiPi does around it. */
+  readonly toolMs: number | null;
   readonly requests: readonly ModelRequest[];
+  /** What the case's plug got, as "method status". */
+  readonly plugWire: readonly string[];
   readonly socketBytes: number;
   readonly socketFrames: number;
 };
@@ -43,6 +59,16 @@ type ChatRequest = {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** What the model says in one turn: the tool calls of each of its messages, then the answer. */
+type Script = {
+  readonly steps: readonly (readonly ToolStep[])[];
+  readonly answer: string;
+  readonly delayMs: number;
+};
+
+/** Where a private word must never turn up: everything the model or the owner's browser was sent. */
+export type Told = { readonly model: string[]; readonly browser: string[] };
+
 export async function openSession(dist: string, benchCase: BenchCase, fault: Fault) {
   const realFetch = globalThis.fetch;
   let turn = 0;
@@ -50,23 +76,45 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
   let gapMs = 0;
   let requests: { at: number; request: ModelRequest }[] = [];
   let refused: string[] = [];
+  /** Replaces the case's script, for `probe`. */
+  let scripted: Script | undefined;
+  /** Kept only once `probe` is used: a timed run holds on to nothing it doesn't need. */
+  let told: Told | undefined;
+  const servers: PlugServer[] = [];
+  const trapped: string[] = [];
+  let casePlug: { readonly server: PlugServer; from: number; worked: number } | undefined;
 
   const mock = async (request: Request): Promise<Response> => {
     const at = performance.now();
     const url = new URL(request.url);
+    for (const server of servers) {
+      const answer = await server.handle(request);
+      if (answer !== undefined) return answer;
+    }
+    if (url.hostname === TRAP_HOST) trapped.push(JSON.stringify([...request.headers]));
     if (url.hostname !== "opencode.ai" || !url.pathname.endsWith("/chat/completions")) {
       refused.push(`${request.method} ${url.origin}${url.pathname}`);
       return new Response("Refused by the bench.", { status: 599 });
     }
     const text = await request.text();
     const body = JSON.parse(text) as ChatRequest;
-    const script = scriptOf(benchCase, turn, fault);
-    const step = script.steps[requests.length];
+    told?.model.push(text);
+    const usual = scriptOf(benchCase, turn, fault);
+    const script: Script = scripted ?? { ...usual, steps: usual.steps.map((step) => [step]) };
+    const calls = script.steps[requests.length];
+    // The model must read what the plug said in this turn, not only MiPi's word that a call was made.
+    const plugSaid = casePlug?.server.worked.slice(casePlug.worked) ?? [];
+    const results = body.messages.filter(({ role }) => role === "tool");
+    const unread = plugSaid.some(
+      (said) => !results.some(({ content }) => textOf(content).includes(said)),
+    );
     requests.push({
       at,
       request: {
         model: body.model,
-        problem: contextProblem(body.messages, turn),
+        problem:
+          contextProblem(body.messages, turn) ??
+          (unread ? "a model request didn't hold the plug's answer" : null),
         toolsOffered: (body.tools ?? []).map((tool) => tool.function.name),
         toolsHash: createHash("sha256")
           .update(JSON.stringify(body.tools ?? []))
@@ -88,7 +136,7 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
           : { usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } }),
       })}\n\n`;
     const parts =
-      step === undefined
+      calls === undefined
         ? [
             chunk({ role: "assistant", content: "" }),
             ...(script.answer.match(/\S+\s*/g) ?? []).map((word) => chunk({ content: word })),
@@ -98,14 +146,12 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
             chunk({
               role: "assistant",
               content: "",
-              tool_calls: [
-                {
-                  index: 0,
-                  id: call,
-                  type: "function",
-                  function: { name: step.name, arguments: JSON.stringify(step.arguments) },
-                },
-              ],
+              tool_calls: calls.map((step, index) => ({
+                index,
+                id: `${call}-${index}`,
+                type: "function",
+                function: { name: step.name, arguments: JSON.stringify(step.arguments) },
+              })),
             }),
             chunk({}, "tool_calls"),
           ];
@@ -114,7 +160,7 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         controller.enqueue(encoder.encode(parts.slice(0, half).join("")));
-        if (gapMs > 0 && step === undefined) await sleep(gapMs);
+        if (gapMs > 0 && calls === undefined) await sleep(gapMs);
         controller.enqueue(encoder.encode(`${parts.slice(half).join("")}data: [DONE]\n\n`));
         controller.close();
       },
@@ -167,6 +213,7 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
   socket.addEventListener("message", ({ data }) => {
     const at = performance.now();
     const text = String(data);
+    told?.browser.push(text);
     socketBytes += Buffer.byteLength(text);
     socketFrames += 1;
     const event = JSON.parse(text) as ServerEvent;
@@ -236,14 +283,81 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
   await command({ type: "conversation.open", requestId: "open", conversationId: bot });
   await shown;
 
-  const runTurn = async (options: { readonly gapMs?: number } = {}): Promise<TurnSample> => {
+  /** Read before the plug: what MiPi's start took, and nothing a case adds. */
+  const startCpuMs = workerdCpuMs();
+
+  /** The owner's own requests, as the web app sends them. */
+  const owner = async (method: string, path: string, body?: unknown): Promise<Response> =>
+    realFetch(new URL(path, url), {
+      method,
+      redirect: "manual",
+      headers: {
+        Origin: url.origin,
+        "Sec-Fetch-Site": "same-origin",
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  const must = async <T>(response: Response): Promise<T> => {
+    if (!response.ok)
+      throw new Error(
+        `${new URL(response.url).pathname}: ${response.status} ${await response.text()}`,
+      );
+    return (await response.json()) as T;
+  };
+
+  /** Adds a plug for the bot, its changes allowed, and its key in the Vault. Its tools aren't listed yet. */
+  const addPlug = async (name: string, server: PlugServer): Promise<string> => {
+    servers.push(server);
+    const { auth = { kind: "none" }, host } = server.options;
+    let signIn: unknown = { kind: auth.kind };
+    if (auth.kind === "key") {
+      const { item } = await must<{ item: { id: string } }>(
+        await owner("POST", "/api/vault/items", {
+          category: "token",
+          name: `${name} key`,
+          value: auth.key,
+          policy: {
+            botAccess: "auto",
+            bots: [bot],
+            hosts: [host],
+            methods: ["POST"],
+            inject: { header: "Authorization", template: "Bearer {}" },
+          },
+        }),
+      );
+      signIn = { kind: "secret", secretId: item.id };
+    }
+    const plug = await must<{ id: string }>(
+      await owner("POST", "/api/plugs", {
+        name,
+        url: server.url,
+        auth: signIn,
+        bots: [bot],
+        permission: "allow",
+      }),
+    );
+    return plug.id;
+  };
+  const listPlug = (id: string): Promise<Response> => owner("POST", `/api/plugs/${id}/refresh`);
+
+  let plugConnect: { readonly ms: number; readonly wire: readonly string[] } | undefined;
+  if (benchCase.plug !== undefined) {
+    const server = new PlugServer(benchCase.plug.server);
+    const id = await addPlug(PLUG, server);
+    const at = performance.now();
+    await must(await listPlug(id));
+    plugConnect = { ms: performance.now() - at, wire: server.wire() };
+    casePlug = { server, from: server.seen.length, worked: 0 };
+  }
+
+  /** Asks `question` and waits until the run is over. */
+  const ask = async (question: string) => {
     turn += 1;
-    gapMs = options.gapMs ?? 0;
     requests = [];
     refused = [];
     socketBytes = 0;
     socketFrames = 0;
-    const expected = expectedTurn(benchCase, turn);
     const entries = new TurnEntries(view!.entries.at(-1)?.id ?? 0);
     let ackAt: number | undefined;
     let firstTextAt: number | undefined;
@@ -261,7 +375,7 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
       type: "prompt.submit",
       requestId: `turn-${turn}`,
       conversationId: bot,
-      content: expected.question,
+      content: question,
     }).then(({ at }) => {
       ackAt = at;
     });
@@ -270,27 +384,69 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
       if (result.status === "rejected") failure ??= String((result.reason as Error).message);
     if (results[1].status === "fulfilled") completeAt = results[1].value;
     const since = (at: number | undefined) => (at === undefined ? null : at - sentAt);
+    return {
+      failure,
+      stored: entries.read(),
+      times: {
+        ackMs: since(ackAt),
+        requestMs: since(requests[0]?.at),
+        firstTextMs: since(firstTextAt),
+        completeMs: since(completeAt),
+        toolMs: requests.length < 2 ? null : requests[1]!.at - requests[0]!.at,
+      },
+    };
+  };
+
+  const runTurn = async (options: { readonly gapMs?: number } = {}): Promise<TurnSample> => {
+    gapMs = options.gapMs ?? 0;
+    const expected = expectedTurn(benchCase, turn + 1);
+    const plug = casePlug;
+    if (plug !== undefined) {
+      if (benchCase.plug?.forgets === true) plug.server.forget();
+      plug.from = plug.server.seen.length;
+      plug.worked = plug.server.worked.length;
+    }
+    const { failure, stored, times } = await ask(expected.question);
+    const plugSeen: readonly PlugRequest[] = plug?.server.seen.slice(plug.from) ?? [];
     const turnRequests = requests.map(({ request }) => request);
     const problems = [
       ...(failure === undefined ? [] : [failure]),
-      ...turnProblems(
-        { stored: entries.read(), requests: turnRequests, approvals, refused },
-        expected,
-      ),
+      ...turnProblems({ stored, requests: turnRequests, approvals, refused }, expected),
+      ...(benchCase.plug === undefined ? [] : wireProblems(plugSeen, benchCase.plug.wire)),
     ];
     return {
       turn,
       status: failure !== undefined ? "failed" : problems.length > 0 ? "invalid" : "ok",
       problems,
-      ackMs: since(ackAt),
-      requestMs: since(requests[0]?.at),
-      firstTextMs: since(firstTextAt),
-      completeMs: since(completeAt),
+      ...times,
       requests: turnRequests,
+      plugWire: plug?.server.wire(plug.from) ?? [],
       socketBytes,
       socketFrames,
     };
   };
+
+  /**
+   * One turn that isn't timed and isn't judged here: the model makes `steps`, one list of calls a message, and the caller
+   * reads what came of it. From the first one on, everything the model and the browser are sent is kept in `told`.
+   */
+  const probe = async (
+    steps: readonly (readonly ToolStep[])[],
+  ): Promise<{
+    readonly stored: StoredTurn;
+    readonly failure: string | undefined;
+    readonly toolMs: number | null;
+  }> => {
+    gapMs = 0;
+    scripted = { steps, answer: "Done.", delayMs: 0 };
+    try {
+      const { stored, failure, times } = await ask(`${turn + 1}: go on`);
+      return { stored, failure, toolMs: times.toolMs };
+    } finally {
+      scripted = undefined;
+    }
+  };
+  const listen = (): Told => (told ??= { model: [], browser: [] });
 
   /** The cheapest signed-in request: the Worker names the session and never wakes the agent. */
   const checkSession = async (): Promise<number> => {
@@ -309,8 +465,18 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
     workerStartMs,
     firstSnapshotMs,
     startingConversations,
+    startCpuMs,
+    plugConnect,
     runTurn,
     checkSession,
+    owner,
+    addPlug,
+    listPlug,
+    probe,
+    listen,
+    servers: servers as readonly PlugServer[],
+    /** Requests that followed a redirect to a host nobody chose. */
+    trapped: trapped as readonly string[],
     close,
   };
 }

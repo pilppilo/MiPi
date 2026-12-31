@@ -7,6 +7,8 @@ export type Metric = MetricDefinition & {
   readonly read: (sample: Measured) => readonly (number | null)[];
   /** How a sample's values become the round's one value. Their median, unless it says otherwise. */
   readonly combine?: (values: readonly number[]) => number;
+  /** Left out of a report whose case doesn't have it. Absent: every case does. */
+  readonly needs?: "tool" | "plug" | "cpu";
 };
 
 /** Provisional (MIPI-263): a warm turn may differ this much without being called a change. A noisier host raises it. */
@@ -66,6 +68,54 @@ export const METRICS: readonly Metric[] = [
     read: warm(({ socketBytes }) => socketBytes),
   },
   {
+    name: "warm turn: tool call, first model request to second",
+    unit: "ms",
+    decides: false,
+    tolerance: 2,
+    needs: "tool",
+    read: warm(({ toolMs }) => toolMs),
+  },
+  {
+    name: "warm turn: requests to the plug",
+    unit: "count",
+    decides: false,
+    tolerance: 0,
+    needs: "plug",
+    read: warm(({ plugWire }) => plugWire.length),
+  },
+  {
+    name: "warm turn: workerd CPU, this machine's",
+    unit: "ms",
+    decides: false,
+    tolerance: 2,
+    needs: "cpu",
+    read: ({ cpu }) => [cpu?.warmTurnMs ?? null],
+  },
+  {
+    name: "fresh: workerd CPU to first snapshot, this machine's",
+    unit: "ms",
+    decides: false,
+    tolerance: 20,
+    needs: "cpu",
+    read: ({ cpu }) => [cpu?.startMs ?? null],
+  },
+  {
+    name: "fresh: plug's first handshake and tool list",
+    unit: "ms",
+    decides: false,
+    tolerance: 5,
+    needs: "plug",
+    read: ({ plugConnect }) => [plugConnect?.ms ?? null],
+  },
+  {
+    name: "fresh: requests for that",
+    unit: "count",
+    decides: false,
+    tolerance: 0,
+    needs: "plug",
+    read: ({ plugConnect }) => [plugConnect?.wire.length ?? null],
+  },
+  {
     name: "streamed turn: question to first text",
     unit: "ms",
     decides: false,
@@ -113,7 +163,7 @@ export const METRICS: readonly Metric[] = [
 
 /** Nobody measured these. Listed in every report, so a missing number is never read as zero. */
 export const UNAVAILABLE = [
-  "CPU time",
+  "Cloudflare CPU time (workerd's on this machine is shown on Linux)",
   "storage rows read and written",
   "memory",
   "P99 (needs far more samples)",

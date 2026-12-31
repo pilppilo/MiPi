@@ -4,6 +4,7 @@
  *   pnpm bench doctor
  *   pnpm bench verify
  *   pnpm bench quick   [--base origin/main] [--head HEAD] [--case garden-plain]
+ *   pnpm bench plugs   --base <ref> [--head HEAD] [--out <file.json>]
  *   pnpm bench compare --base <ref> [--head HEAD] [--case garden-plain] [--rounds 10] [--out <file.json>]
  *
  * Exit: 0 no regression (or every check passed), 1 regressed, invalid or an error, 2 withheld.
@@ -21,7 +22,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { buildCommit, git, resolveCommit } from "./build.ts";
-import { killRunning } from "./child.ts";
+import { killRunning, runNode } from "./child.ts";
 import { type CaseId, CASES, isCaseId } from "./cases.ts";
 import { controlProblems, CONTROLS, ROUNDS } from "./controls.ts";
 import { MIN_PAIRS } from "./interval.ts";
@@ -36,7 +37,16 @@ import {
   toleranceFor,
 } from "./noise.ts";
 import { renderReport } from "./report.ts";
-import { compareBuilds, environment, judge, machineLoad, type Report, type Sample } from "./run.ts";
+import { type CheckSpec, type Finding, renderFindings } from "./plug-checks.ts";
+import {
+  compareBuilds,
+  environment,
+  judge,
+  machineLoad,
+  offlineEnvironment,
+  type Report,
+  type Sample,
+} from "./run.ts";
 
 const WINDOWS = process.platform === "win32";
 
@@ -232,6 +242,50 @@ async function compare(
   return report.outcome === "regressed" ? 1 : report.outcome === "withheld" ? 2 : 0;
 }
 
+/** What both builds do with a plug when things go wrong (`plug-checks.ts`). Untimed: no verdict on speed. */
+async function plugs(baseRef: string, headRef: string, out: string | undefined): Promise<number> {
+  const file = resolve(out ?? join(LOCAL, "results", `${stamp()}-plugs.json`));
+  if (existsSync(file) || existsSync(markdownOf(file)))
+    throw new Error(`${file} exists. Choose another --out.`);
+  const arms = [];
+  for (const [i, ref] of [baseRef, headRef].entries()) {
+    const build = buildCommit(
+      ref,
+      i === 1 && resolveCommit(baseRef) === resolveCommit(ref) ? "b" : "a",
+    );
+    console.error(`${ref} (${build.commit.slice(0, 7)})`);
+    const spec: CheckSpec = {
+      dist: build.dist,
+      out: join(LOCAL, `plugs-${process.pid}-${i}.json`),
+    };
+    mkdirSync(LOCAL, { recursive: true });
+    try {
+      await runNode(
+        [join(import.meta.dirname, "plug-sample.ts"), JSON.stringify(spec)],
+        offlineEnvironment(),
+        300_000,
+      );
+      const findings = JSON.parse(readFileSync(spec.out, "utf8")) as Finding[];
+      arms.push({ name: `${ref} (${build.commit.slice(0, 7)})`, build, findings });
+    } finally {
+      rmSync(spec.out, { force: true });
+    }
+  }
+  const [base, head] = arms as [(typeof arms)[0], (typeof arms)[0]];
+  const report = renderFindings(base, head);
+  mkdirSync(dirname(file), { recursive: true });
+  const harness = { commit: git("rev-parse", "HEAD"), dirty: git("status", "--porcelain") !== "" };
+  writeFileSync(
+    file,
+    `${JSON.stringify({ schema: "mipi-bench-plugs/1", harness, environment: await environment(), base, head }, null, 1)}\n`,
+    { flag: "wx" },
+  );
+  writeFileSync(markdownOf(file), report, { flag: "wx" });
+  console.log(report);
+  console.log(`Report: ${file}`);
+  return arms.some(({ findings }) => findings.some(({ problems }) => problems.length > 0)) ? 1 : 0;
+}
+
 async function main(): Promise<number> {
   // `pnpm bench -- compare` passes the dashes on.
   const argv = process.argv.slice(2);
@@ -254,6 +308,7 @@ async function main(): Promise<number> {
     verify: [],
     quick: ["base", "head", "case", "out"],
     compare: ["base", "head", "case", "rounds", "out"],
+    plugs: ["base", "head", "out"],
   };
   const takes = TAKES[command ?? ""] ?? [];
   const ignored = Object.keys(values).filter((name) => !takes.includes(name));
@@ -282,8 +337,11 @@ async function main(): Promise<number> {
         throw new Error(`--rounds is an even number from ${MIN_PAIRS} to 100.`);
       return compare("compare", { ...shared, base: values.base, rounds });
     }
+    case "plugs":
+      if (values.base === undefined) throw new Error("plugs needs --base <ref>.");
+      return plugs(values.base, shared.head, shared.out);
     default:
-      throw new Error("Use one of: doctor, verify, quick, compare. See bench/README.md.");
+      throw new Error("Use one of: doctor, verify, quick, compare, plugs. See bench/README.md.");
   }
 }
 

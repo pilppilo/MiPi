@@ -19,6 +19,8 @@ export type StoredTurn = {
   readonly toolCalls: readonly ToolStep[];
   /** The tools that answered, in order. */
   readonly toolResults: readonly string[];
+  /** What the tools answered, as the model reads it, in order. */
+  readonly toolTexts: readonly string[];
   /** Tools whose result is an error: refused, held or failed. */
   readonly toolErrors: readonly string[];
 };
@@ -91,6 +93,9 @@ export function storedTurn(entries: readonly EntryRecord[]): StoredTurn {
     ),
     toolResults: messages.flatMap((message) =>
       message.role === "toolResult" ? [message.toolName] : [],
+    ),
+    toolTexts: messages.flatMap((message) =>
+      message.role === "toolResult" ? [textOf(message.content)] : [],
     ),
     toolErrors: messages.flatMap((message) =>
       message.role === "toolResult" && message.isError ? [message.toolName] : [],
