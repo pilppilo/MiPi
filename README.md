@@ -57,14 +57,14 @@ If the original developers walked away tomorrow, you should still be able to run
 
 ## Guides
 
-| I want to… | Start here |
-| --- | --- |
-| Talk to MiPi from another app | [Telegram](docs/telegram.md) · [Relay](docs/relay.md) |
-| Get alerts on my phone | [Web Push](docs/web-push.md) |
-| Connect a service or search the web | [Plugs and MCP](docs/plugs.md) · [Web search](docs/web-search.md) |
-| Control how bots use credentials | [Vault](docs/vault.md) · [Move older Vault items](docs/vault.md#move-your-old-personal-items) |
-| Give a bot access to a project folder | [Pair a Windows or Linux computer](docs/computers.md) |
-| Update, back up or restore MiPi | [Deployment and operations](docs/deployment.md) |
+| I want to…                            | Start here                                                                                    |
+| ------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Talk to MiPi from another app         | [Telegram](docs/telegram.md) · [Relay](docs/relay.md)                                         |
+| Get alerts on my phone                | [Web Push](docs/web-push.md)                                                                  |
+| Connect a service or search the web   | [Plugs and MCP](docs/plugs.md) · [Web search](docs/web-search.md)                             |
+| Control how bots use credentials      | [Vault](docs/vault.md) · [Move older Vault items](docs/vault.md#move-your-old-personal-items) |
+| Give a bot access to a project folder | [Pair a Windows or Linux computer](docs/computers.md)                                         |
+| Update, back up or restore MiPi       | [Deployment and operations](docs/deployment.md)                                               |
 
 <details>
 <summary><strong>How do I control access and spending?</strong></summary>
