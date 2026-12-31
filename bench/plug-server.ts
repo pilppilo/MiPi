@@ -383,7 +383,9 @@ export class PlugServer {
         const good =
           form.get("grant_type") === "authorization_code"
             ? form.get("code") === "bench-code" && form.get("code_verifier") !== null
-            : form.get("refresh_token") === this.#refresh && !this.refuseRefresh;
+            : form.get("grant_type") === "refresh_token" &&
+              form.get("refresh_token") === this.#refresh &&
+              !this.refuseRefresh;
         return good ? grant() : Response.json({ error: "invalid_grant" }, { status: 400 });
       }
       default:
