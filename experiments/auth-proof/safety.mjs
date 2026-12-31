@@ -1,195 +1,24 @@
 // Local proof of restore, first-claim and rate-limit safety (MDIST-34). Deploys nothing.
-//   node --test safety.mjs
-import { createHash } from "node:crypto";
-import { setupLink, acceptSetupLink } from "./handoff.mjs";
+//   node --test safety.mjs reset-safety.mjs
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { getMigrations } from "better-auth/db/migration";
-import { build } from "esbuild";
-import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { test } from "node:test";
 import { origin } from "./auth.mjs";
-import { openChat } from "./chat-client.mjs";
 import { device } from "./device.mjs";
+import {
+  backup,
+  codeOf,
+  cookieOf,
+  ddl,
+  from,
+  installation,
+  LOOSE,
+  owner,
+  passkeyFlow,
+  signedOut,
+  until,
+} from "./lab.mjs";
 import { network } from "./lifecycle.mjs";
-import { MODEL_TABLES, PREFIX, models, passkeys } from "./owner.mjs";
-
-const root = mkdtempSync(join(tmpdir(), "mdist-safety-"));
-const ticket = crypto.randomUUID();
-const installer = crypto.randomUUID();
-const secret = crypto.randomUUID();
-const owner = { name: "Example Owner", email: "owner@example.test", password: crypto.randomUUID() };
-const LOOSE = {
-  address: { window: 60, max: 1000 },
-  installation: { window: 60, max: 1000 },
-  challenge: { window: 60, max: 1000 },
-  pending: 500,
-  networks: 1000,
-};
-
-const memory = new DatabaseSync(":memory:");
-const ddl = await (
-  await getMigrations({ database: memory, ...models, plugins: [passkeys()] })
-).compileMigrations();
-memory.close();
-const bundle = await build({
-  absWorkingDir: dirname(fileURLToPath(import.meta.url)),
-  entryPoints: ["safety-worker.mjs"],
-  bundle: true,
-  write: false,
-  format: "esm",
-  platform: "browser",
-  conditions: ["workerd", "worker"],
-  external: ["node:*", "cloudflare:*"],
-  // Pi Durable's image resizer, which nothing here reaches.
-  loader: { ".wasm": "empty" },
-  logLevel: "error",
-});
-
-const NAME = "safety";
-const labs = new Set();
-after(async () => {
-  for (const lab of labs) await lab.stop();
-  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
-});
-
-/** One installation on disk. `restart` stops workerd and starts it on the same files, with a new ticket if given one. */
-async function installation(limits = LOOSE) {
-  const files = mkdtempSync(join(root, "lab-"));
-  let provisioned = { ticket, expires: Date.now() + 300000 };
-  let mf, base;
-  const start = async () => {
-    const hash =
-      "digest" in provisioned
-        ? provisioned.digest
-        : createHash("sha256").update(provisioned.ticket).digest("hex");
-    mf = new Miniflare(
-      convertV4MiniflareOptions({
-        name: NAME,
-        cf: false,
-        modules: true,
-        script: bundle.outputFiles[0].text,
-        // Nothing in here may reach the network: MiPi would ask its model provider for the model list.
-        outboundService: () => new Response(null, { status: 503 }),
-        compatibilityDate: "2026-09-23",
-        resourcePersistencePath: files,
-        durableObjects: {
-          FLOW: { className: "Lifecycle", useSQLite: true },
-          AUTH: { className: "OwnerAuth", useSQLite: true },
-          AGENT: { className: "Agent", useSQLite: true },
-          SHARED: { className: "SharedAgent", useSQLite: true },
-        },
-        bindings: {
-          ...(hash === undefined ? {} : { TICKET_HASH: hash }),
-          EXPIRES: provisioned.expires,
-          DDL: ddl,
-          SECRET: secret,
-          INSTALLER: installer,
-          LIMITS: JSON.stringify(limits),
-          MIPI_ENV: "production",
-          MIPI_MODEL: "deepseek-v4.1-flash",
-          MIPI_PROFILE: "default",
-          MIPI_DAILY_RUN_CAP: "0",
-          MIPI_DAILY_SPEND_CAP: "0",
-          MIPI_PAUSED: "1",
-          OPENCODE_API_KEY: "lab",
-        },
-      }),
-    );
-    base = (await mf.ready).origin;
-  };
-  await start();
-  const lab = {
-    stop: async () => {
-      labs.delete(lab);
-      await mf.dispose();
-    },
-    restart: async (next) => {
-      provisioned = next ?? provisioned;
-      await mf.dispose();
-      await start();
-    },
-    /** Takes the agent out of memory with its chats left open, as Cloudflare does with one that is idle. */
-    hibernate: () =>
-      mf.unsafeEvictDurableObject(NAME, "Agent", { name: "default", webSockets: "hibernate" }),
-    /** Reads the database of one sign-in object, the passkey-only one unless `table` is the other's. Only after `stop`. */
-    stored: (sql, table = "tickets") => {
-      for (const file of readdirSync(files, { recursive: true })) {
-        if (!file.endsWith(".sqlite")) continue;
-        const db = new DatabaseSync(join(files, file));
-        try {
-          if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(PREFIX + table))
-            return db.prepare(sql).all();
-        } finally {
-          db.close();
-        }
-      }
-      throw new Error(`No database with ${table}`);
-    },
-    at: (layout) => {
-      const send = (path, init) => fetch(`${base}/${layout}${path}`, init);
-      const auth = (path, body, headers = {}) =>
-        send(`/api/auth${path}`, {
-          method: body === undefined ? "GET" : "POST",
-          headers: { origin, "content-type": "application/json", ...headers },
-          body: body === undefined ? undefined : JSON.stringify(body),
-        });
-      const admin = async (cookie, method, ...args) => {
-        const response = await send(`/admin/${method}`, {
-          method: "POST",
-          headers: { cookie },
-          body: JSON.stringify(args),
-        });
-        const text = await response.text();
-        return { status: response.status, ...(text === "" ? {} : JSON.parse(text)) };
-      };
-      return {
-        send,
-        auth,
-        admin,
-        chat: (cookie, options) => openChat(`${base}/${layout}/chat`, cookie, options),
-        claim: (headers = {}, body = owner) =>
-          auth("/sign-up/email", body, { "x-installer": installer, ...headers }),
-        signIn: (password = owner.password, headers = {}) =>
-          auth("/sign-in/email", { email: owner.email, password }, headers),
-      };
-    },
-  };
-  labs.add(lab);
-  return lab;
-}
-
-const cookieOf = (response) =>
-  response.headers
-    .getSetCookie()
-    .map((line) => line.split(";")[0])
-    .join("; ");
-const codeOf = async (response) => (await response.json()).code;
-
-async function backup(at, cookie) {
-  const ask = async (...args) => {
-    const answer = await at.admin(cookie, ...args);
-    assert.equal(answer.status, 200, `${args[0]}: ${answer.error}`);
-    return answer.result;
-  };
-  const header = await ask("exportBegin");
-  const rows = [];
-  let next;
-  do {
-    const page = await ask("exportPage", ...(next === undefined ? [] : [next]));
-    rows.push(...page.rows);
-    next = page.next;
-  } while (next !== undefined);
-  assert.equal((await ask("exportEnd")).consistent, true);
-  const counts = {};
-  for (const { type, name } of header.schema) if (type === "table") counts[name] = 0;
-  for (const { table } of rows) counts[table] += 1;
-  return { header, rows, counts, confirm: header.meta.app_version };
-}
+import { MODEL_TABLES, PREFIX } from "./owner.mjs";
 
 // ---- 1. Restore ----
 
@@ -322,8 +151,6 @@ for (const [point, owned] of [
 
 // ---- 3. Rate limits ----
 
-const from = (address, more = {}) => ({ "cf-connecting-ip": address, ...more });
-
 test("one address is limited, across a restart, whatever else it sends", async () => {
   const lab = await installation({
     ...LOOSE,
@@ -455,353 +282,7 @@ test("every Better Auth table carries the prefix MiPi's export leaves out", () =
   assert.deepEqual(made.toSorted(), MODEL_TABLES.toSorted());
 });
 
-// ---- 4. Passkey-only setup and recovery ----
-/** The passkey-only flow of `lifecycle.mjs`, as a client. */
-function passkeyFlow(lab) {
-  const { send } = lab.at("lifecycle");
-  const handoff = (value, headers = {}) =>
-    send("/handoff", { method: "POST", headers: { origin, "x-ticket": value, ...headers } });
-  const codes = (cookie, headers = {}) =>
-    send("/codes", { method: "POST", headers: { origin, cookie, ...headers } });
-  const enrollment = async (phone, headers, name) => {
-    const offer = await send("/api/auth/passkey/generate-register-options", {
-      headers: { origin, ...headers },
-    });
-    assert.equal(offer.status, 200, await offer.clone().text());
-    const body = JSON.stringify({ response: phone.register(await offer.json()), name });
-    return (stop = "", lab = {}) =>
-      send("/api/auth/passkey/verify-registration", {
-        method: "POST",
-        body,
-        headers: {
-          origin,
-          "content-type": "application/json",
-          ...headers,
-          cookie: [headers.cookie, cookieOf(offer)].filter(Boolean).join("; "),
-          "x-lab-stop": stop,
-          ...lab,
-        },
-      });
-  };
-  const ask = (headers = {}) =>
-    send("/api/auth/passkey/generate-authenticate-options", { headers: { origin, ...headers } });
-  const answer = async (phone, asked, headers = {}) =>
-    send("/api/auth/passkey/verify-authentication", {
-      method: "POST",
-      headers: {
-        origin,
-        "content-type": "application/json",
-        cookie: cookieOf(asked),
-        ...headers,
-      },
-      body: JSON.stringify({ response: phone.sign(await asked.json()) }),
-    });
-  const login = async (phone, headers) => {
-    const asked = await ask(headers);
-    assert.equal(asked.status, 200);
-    return answer(phone, asked, headers);
-  };
-  const listed = (cookie, headers = {}) =>
-    send("/devices", { headers: { origin, cookie, ...headers } });
-  const remove = (cookie, id, headers = {}) =>
-    send(`/devices/${id}`, { method: "DELETE", headers: { origin, cookie, ...headers } });
-  /** Sets up the first passkey and signs in with it. */
-  const claimed = async (phone) => {
-    const claim = await enrollment(phone, { cookie: cookieOf(await handoff(ticket)) });
-    assert.equal((await claim()).status, 204);
-    return cookieOf(await login(phone));
-  };
-  return { send, handoff, codes, enrollment, ask, answer, login, listed, remove, claimed };
-}
-
-test("installer ticket, passkey-only claim, lost response and recovery race", async () => {
-  const lab = await installation();
-  const { send, handoff, codes, enrollment, login } = passkeyFlow(lab);
-  assert.equal((await handoff("unknown")).status, 403);
-  assert.equal((await handoff(ticket, { "x-lab-later": "300001" })).status, 403);
-  assert.equal((await handoff(ticket, { origin: "https://wrong.test" })).status, 403);
-  const browser = {
-    location: { href: setupLink(ticket) },
-    history: {
-      replaceState(_state, _title, path) {
-        browser.location.href = new URL(path, origin).href;
-      },
-    },
-    fetch(path, init) {
-      assert.equal(browser.location.href, origin + "/setup");
-      assert.equal(path, "/handoff");
-      assert.equal(init.redirect, "error");
-      return send(path, { ...init, headers: { origin, ...init.headers } });
-    },
-  };
-  await assert.rejects(
-    acceptSetupLink({ ...browser, location: { href: "https://wrong.test/setup#ticket" } }),
-  );
-  const exchanged = await acceptSetupLink(browser);
-  await assert.rejects(acceptSetupLink(browser));
-  assert.equal(exchanged.status, 204);
-  assert.match(exchanged.headers.get("set-cookie"), /Secure; HttpOnly; SameSite=Strict/);
-  const setup = { cookie: cookieOf(exchanged) };
-  await lab.restart();
-  assert.equal((await handoff(ticket)).status, 403);
-  for (const headers of [{}, { ...setup, "x-lab-later": "300001" }])
-    assert.equal(
-      (
-        await send("/api/auth/passkey/generate-register-options", {
-          headers: { origin, ...headers },
-        })
-      ).status,
-      403,
-    );
-  const lost = device("owner.test");
-  const first = await enrollment(lost, setup);
-  assert.equal((await first("credential")).status, 500);
-  await lab.restart();
-  const second = await enrollment(lost, setup);
-  assert.equal((await second("committed")).status, 500);
-  await lab.restart();
-  assert.equal((await handoff(ticket)).status, 403);
-  const signedIn = await login(lost);
-  assert.equal(signedIn.status, 200);
-  const old = cookieOf(signedIn);
-  const issued = await codes(old);
-  assert.equal(issued.status, 200);
-  const values = await issued.json();
-  assert.equal(new Set(values).size, 10);
-  const recovery = { "x-recovery": values[0] };
-  const phones = [device("owner.test"), device("owner.test")];
-  const crash = await enrollment(phones[0], recovery);
-  assert.equal((await crash("credential")).status, 500);
-  await lab.restart();
-  assert.equal((await login(lost)).status, 200);
-  assert.ok((await login(phones[0])).status >= 400);
-  const pending = [await enrollment(phones[0], recovery), await enrollment(phones[1], recovery)];
-  const result = await Promise.all(pending.map((finish) => finish()));
-  const statuses = result.map((r) => r.status);
-  assert.equal(statuses.filter((s) => s === 204).length, 1, statuses.join());
-  assert.ok(statuses.every((s) => [204, 403].includes(s)));
-  await lab.restart();
-  for (const value of values.slice(0, 2))
-    assert.equal(
-      (
-        await send("/api/auth/passkey/generate-register-options", {
-          headers: { origin, "x-recovery": value },
-        })
-      ).status,
-      403,
-    );
-  assert.equal((await codes(old)).status, 403);
-  assert.ok((await login(lost)).status >= 400);
-  const winner = statuses.indexOf(204);
-  assert.ok((await login(phones[1 - winner])).status >= 400);
-  const fresh = await login(phones[winner]);
-  assert.equal(fresh.status, 200);
-  const replacement = await codes(cookieOf(fresh));
-  assert.equal(replacement.status, 200);
-  const finalPhone = device("owner.test");
-  const replace = await enrollment(finalPhone, { "x-recovery": (await replacement.json())[0] });
-  assert.equal((await replace("committed")).status, 500);
-  await lab.restart();
-  assert.equal((await codes(cookieOf(fresh))).status, 403);
-  assert.ok((await login(phones[winner])).status >= 400);
-  assert.equal((await login(finalPhone)).status, 200);
-  await lab.stop();
-});
-
-const together = { "x-lab-meet": "credential" };
-
-test("two passkey claims verified at the same time make one owner", async () => {
-  const lab = await installation();
-  const { handoff, enrollment, login } = passkeyFlow(lab);
-  const setup = { cookie: cookieOf(await handoff(ticket)) };
-  const phones = [device("owner.test"), device("owner.test")];
-  const finish = [await enrollment(phones[0], setup), await enrollment(phones[1], setup)];
-  const statuses = (await Promise.all(finish.map((done) => done("", together)))).map(
-    (r) => r.status,
-  );
-  assert.deepEqual(statuses.toSorted(), [204, 403]);
-  await lab.restart();
-  const winner = statuses.indexOf(204);
-  assert.equal((await login(phones[winner])).status, 200);
-  assert.ok((await login(phones[1 - winner])).status >= 400);
-  await lab.stop();
-});
-
-test("one recovery code verified twice at the same time works once", async () => {
-  const lab = await installation();
-  const { handoff, codes, enrollment, login } = passkeyFlow(lab);
-  const lost = device("owner.test");
-  const claim = await enrollment(lost, { cookie: cookieOf(await handoff(ticket)) });
-  assert.equal((await claim()).status, 204);
-  const cookie = cookieOf(await login(lost));
-  const [code] = await (await codes(cookie)).json();
-  const phones = [device("owner.test"), device("owner.test")];
-  const finish = [];
-  for (const phone of phones) finish.push(await enrollment(phone, { "x-recovery": code }));
-  const statuses = (await Promise.all(finish.map((done) => done("", together)))).map(
-    (r) => r.status,
-  );
-  assert.deepEqual(statuses.toSorted(), [204, 403]);
-  await lab.restart();
-  const winner = statuses.indexOf(204);
-  assert.equal((await login(phones[winner])).status, 200);
-  assert.ok((await login(phones[1 - winner])).status >= 400);
-  assert.ok((await login(lost)).status >= 400);
-  assert.equal((await codes(cookie)).status, 403);
-  await lab.stop();
-});
-
-test("a ticket used just before it expires still leaves time to finish setup", async () => {
-  const lab = await installation();
-  const { send, handoff, codes, enrollment, login } = passkeyFlow(lab);
-  const later = (ms) => ({ "x-lab-later": String(ms) });
-  const setup = { cookie: cookieOf(await handoff(ticket, later(290_000))) };
-  const offer = (ms) =>
-    send("/api/auth/passkey/generate-register-options", {
-      headers: { origin, ...setup, ...later(ms) },
-    });
-  assert.equal((await offer(310_000)).status, 200);
-  assert.equal((await offer(600_000)).status, 403);
-  const phone = device("owner.test");
-  const claim = await enrollment(phone, { ...setup, ...later(310_000) });
-  assert.equal((await claim()).status, 204);
-  // New recovery codes need a sign-in from the last five minutes, not only a live session.
-  const cookie = cookieOf(await login(phone));
-  assert.equal((await codes(cookie, later(300_001))).status, 403);
-  assert.equal((await codes(cookie)).status, 200);
-  await lab.stop();
-});
-
-// ---- 5. A lost installer ticket ----
-test("a new installer ticket replaces one whose exchange got lost, until there is an owner", async () => {
-  const lab = await installation();
-  const { send, handoff, enrollment, login } = passkeyFlow(lab);
-  const fresh = () => ({ ticket: crypto.randomUUID(), expires: Date.now() + 300_000 });
-  const offer = (cookie) =>
-    send("/api/auth/passkey/generate-register-options", { headers: { origin, cookie } });
-  const lost = await handoff(ticket);
-  assert.equal(lost.status, 204);
-  const held = cookieOf(lost);
-  // A ceremony that whoever has the lost cookie already started.
-  const stale = await enrollment(device("owner.test"), { cookie: held });
-
-  // The same ticket again changes nothing, whatever expiry comes with it.
-  await lab.restart({ ticket, expires: Date.now() + 900_000 });
-  assert.equal((await handoff(ticket)).status, 403);
-  assert.equal((await offer(held)).status, 200);
-
-  const second = fresh();
-  await lab.restart(second);
-  assert.equal((await handoff(ticket)).status, 403);
-  assert.equal((await offer(held)).status, 403);
-  assert.equal((await stale()).status, 403);
-
-  // One that ran out unused is replaced too, and going back to an earlier one doesn't bring it back.
-  assert.equal((await handoff(second.ticket, { "x-lab-later": "300001" })).status, 403);
-  const third = fresh();
-  await lab.restart(third);
-  // The object starts, and so reads its ticket, at its first request.
-  assert.equal((await handoff("unknown")).status, 403);
-  await lab.restart(second);
-  assert.equal((await handoff(second.ticket)).status, 403);
-  await lab.restart(third);
-  const setup = { cookie: cookieOf(await handoff(third.ticket)) };
-  const phone = device("owner.test");
-  assert.equal((await (await enrollment(phone, setup))()).status, 204);
-
-  const late = fresh();
-  await lab.restart(late);
-  assert.equal((await handoff(late.ticket)).status, 403);
-  assert.equal((await login(phone)).status, 200);
-  await lab.stop();
-});
-
-test("a ticket digest that is missing or malformed lets nobody in, and a good one still works after", async () => {
-  const lab = await installation();
-  const { handoff } = passkeyFlow(lab);
-  for (const digest of ["", "short", undefined]) {
-    await lab.restart({ digest, expires: Date.now() + 300_000 });
-    for (const value of [ticket, "", "short"])
-      assert.equal((await handoff(value)).status, 403, `${digest} / ${value}`);
-  }
-  await lab.restart({ ticket, expires: Date.now() + 300_000 });
-  assert.equal((await handoff(ticket)).status, 204);
-  await lab.stop();
-});
-
-test("a start without a usable ticket digest leaves a setup under way alone", async () => {
-  const lab = await installation();
-  const { send, handoff, enrollment, login } = passkeyFlow(lab);
-  const setup = { cookie: cookieOf(await handoff(ticket)) };
-  const phone = device("owner.test");
-  const finish = await enrollment(phone, setup);
-  for (const digest of [undefined, "", "short", "A".repeat(64)]) {
-    await lab.restart({ digest, expires: Date.now() + 300_000 });
-    const offer = await send("/api/auth/passkey/generate-register-options", {
-      headers: { origin, ...setup },
-    });
-    assert.equal(offer.status, 200, String(digest));
-  }
-  // The challenge from before the restarts still counts too.
-  assert.equal((await finish()).status, 204);
-  assert.equal((await login(phone)).status, 200);
-  await lab.stop();
-  assert.equal(lab.stored(`SELECT * FROM ${PREFIX}tickets`).length, 1);
-});
-
-test("a start without a usable ticket digest leaves an unused ticket good", async () => {
-  const lab = await installation();
-  const { handoff } = passkeyFlow(lab);
-  // The object reads its ticket at its first request.
-  assert.equal((await handoff("unknown")).status, 403);
-  for (const digest of [undefined, "", "short"]) {
-    await lab.restart({ digest, expires: Date.now() + 300_000 });
-    assert.equal((await handoff("unknown")).status, 403);
-  }
-  assert.equal((await handoff(ticket)).status, 204);
-  await lab.stop();
-});
-
-test("a ticket without a usable expiry lets nobody in, cancels nothing and isn't used up", async () => {
-  const lab = await installation();
-  const { send, handoff } = passkeyFlow(lab);
-  const setup = { cookie: cookieOf(await handoff(ticket)) };
-  const next = crypto.randomUUID();
-  for (const expires of ["soon", "", null]) {
-    await lab.restart({ ticket: next, expires });
-    assert.equal((await handoff(next)).status, 403, String(expires));
-    const offer = await send("/api/auth/passkey/generate-register-options", {
-      headers: { origin, ...setup },
-    });
-    assert.equal(offer.status, 200, String(expires));
-  }
-  await lab.restart({ ticket: next, expires: Date.now() + 300_000 });
-  assert.equal((await handoff(next)).status, 204);
-  await lab.stop();
-});
-
-test("an object that never had a usable ticket digest refuses setup without an error", async () => {
-  for (const digest of [undefined, "", "short"]) {
-    const lab = await installation();
-    // The object first starts at its first request, so it has only ever seen this digest.
-    await lab.restart({ digest, expires: Date.now() + 300_000 });
-    const { send, handoff } = passkeyFlow(lab);
-    assert.equal((await handoff(ticket)).status, 403, String(digest));
-    const cookie = "__Host-setup=made-up";
-    for (const path of ["generate-register-options", "verify-registration"]) {
-      const method = path.startsWith("generate") ? "GET" : "POST";
-      const response = await send(`/api/auth/passkey/${path}`, {
-        method,
-        headers: { origin, cookie },
-      });
-      assert.equal(response.status, 403, `${digest} / ${path}`);
-    }
-    await lab.stop();
-    assert.equal(lab.stored(`SELECT * FROM ${PREFIX}tickets`).length, 0);
-  }
-});
-
-// ---- 6. Limits on strangers ----
+// ---- 4. Limits on strangers ----
 test("a network is one IPv4 address or one IPv6 /64", () => {
   assert.equal(network("203.0.113.7"), "203.0.113.7");
   assert.equal(network("::ffff:203.0.113.7"), "203.0.113.7");
@@ -816,33 +297,34 @@ test("a network is one IPv4 address or one IPv6 /64", () => {
 
 test("a stranger who uses up the limit can't lock the owner out, across a restart", async () => {
   const lab = await installation({ ...LOOSE, challenge: { window: 600, max: 3 } });
-  const { codes, enrollment, ask, login, claimed, listed } = passkeyFlow(lab);
+  const { reset, finish, ask, login, claimed, listed } = passkeyFlow(lab);
   const phone = device("owner.test");
   const cookie = await claimed(phone);
-  const [code] = await (await codes(cookie)).json();
   const stranger = from("203.0.113.7");
   for (let i = 0; i < 3; i++) assert.equal((await ask(stranger)).status, 200);
   await lab.restart();
   const refused = await ask(stranger);
   assert.equal(refused.status, 429);
   assert.ok(Number(refused.headers.get("retry-after")) > 0);
-  // The owner elsewhere signs in, an open session keeps working, and a recovery code works even from the same address.
+  // The owner elsewhere signs in, an open session keeps working, and a reset works even from the same address.
   assert.equal((await login(phone, from("198.51.100.2"))).status, 200);
   assert.equal((await listed(cookie)).status, 200);
   const next = device("owner.test");
-  const recover = await enrollment(next, { "x-recovery": code, ...stranger });
-  assert.equal((await recover()).status, 204);
+  const asked = await reset(stranger);
+  await finish(next, { ...asked, proof: { ...asked.proof, ...stranger } });
   assert.equal((await login(next, from("198.51.100.2"))).status, 200);
   await lab.stop();
 });
 
-test("strangers from many addresses can't fill the storage or push out a recovery", async () => {
+test("strangers from many addresses can't fill the storage or push out a reset", async () => {
   const lab = await installation({ ...LOOSE, pending: 5, networks: 8 });
-  const { codes, enrollment, ask, answer, login, claimed } = passkeyFlow(lab);
+  const { reset, save, enrollment, ask, answer, login, claimed } = passkeyFlow(lab);
   const phone = device("owner.test");
-  const [code] = await (await codes(await claimed(phone))).json();
+  await claimed(phone);
   const next = device("owner.test");
-  const recover = await enrollment(next, { "x-recovery": code });
+  const { value, proof } = await reset();
+  await save(value);
+  const recover = await enrollment(next, proof);
   const early = await ask();
   for (let i = 0; i < 30; i++) assert.equal((await ask(from(`203.0.113.${i}`))).status, 200);
   // The price: a sign-in that five newer ones overtook starts again, and then works.
@@ -906,60 +388,6 @@ test("a sign-in challenge allows one check, right or wrong", async () => {
   await lab.stop();
 });
 
-test("a recovery code works in a browser that is still signed in", async () => {
-  const lab = await installation();
-  const { codes, enrollment, login, listed, claimed } = passkeyFlow(lab);
-  const lost = device("owner.test");
-  const cookie = await claimed(lost);
-  const [first] = await (await codes(cookie)).json();
-  // Signed in too long ago to add a passkey, which is when a code is needed.
-  const late = { "x-lab-later": "300001" };
-  const next = device("owner.test");
-  const recover = await enrollment(next, { "x-recovery": first, cookie, ...late });
-  assert.equal((await recover()).status, 204);
-  assert.equal((await listed(cookie)).status, 403);
-  assert.ok((await login(lost)).status >= 400);
-  assert.equal((await login(next)).status, 200);
-  await lab.stop();
-});
-
-test("wrong codes and tickets write nothing, and never stop the right code", async () => {
-  const lab = await installation({ ...LOOSE, challenge: { window: 600, max: 3 } });
-  const { send, codes, enrollment, handoff, login, claimed } = passkeyFlow(lab);
-  const [code] = await (await codes(await claimed(device("owner.test")))).json();
-  const guess = (method, path, body) =>
-    send(path, {
-      method,
-      headers: { origin, "x-recovery": crypto.randomUUID(), ...from("203.0.113.7") },
-      body,
-    });
-  const tables = ["limits", "verification", "session", "passkey", "codes"];
-  const sizes = () =>
-    tables.map((name) => lab.stored(`SELECT count(*) AS n FROM ${PREFIX}${name}`)[0].n);
-  await lab.stop();
-  const before = sizes();
-  await lab.restart();
-  for (let i = 0; i < 40; i++) {
-    const answers = [
-      await guess("GET", "/api/auth/passkey/generate-register-options"),
-      await guess("POST", "/api/auth/passkey/verify-registration", "{}"),
-      await handoff(crypto.randomUUID()),
-    ];
-    assert.deepEqual(
-      answers.map((r) => r.status),
-      [403, 403, 403],
-    );
-  }
-  await lab.stop();
-  assert.deepEqual(sizes(), before);
-  await lab.restart();
-  const next = device("owner.test");
-  const recover = await enrollment(next, { "x-recovery": code, ...from("203.0.113.7") });
-  assert.equal((await recover()).status, 204);
-  assert.equal((await login(next)).status, 200);
-  await lab.stop();
-});
-
 test("a stranger's slow, oversized or broken sign-in holds nothing", async () => {
   const lab = await installation();
   const { send, login, claimed } = passkeyFlow(lab);
@@ -995,10 +423,10 @@ test("a stranger's slow, oversized or broken sign-in holds nothing", async () =>
   await lab.stop();
 });
 
-// ---- 7. Several passkeys ----
+// ---- 5. Several passkeys ----
 test("a second device signs in, and removing the lost one ends all it could use", async () => {
   const lab = await installation();
-  const { codes, enrollment, login, listed, remove, claimed, send } = passkeyFlow(lab);
+  const { setPassword, enrollment, login, listed, remove, claimed, send } = passkeyFlow(lab);
   const [phone, laptop] = [device("owner.test"), device("owner.test")];
   const first = await claimed(phone);
   const late = { "x-lab-later": "300001" };
@@ -1034,52 +462,21 @@ test("a second device signs in, and removing the lost one ends all it could use"
   assert.equal((await (await enrollment(laptop, { cookie: second }))()).status, 409);
   assert.equal((await login(laptop)).status, 200);
 
-  // The lost phone was still signed in and had just made the recovery codes.
-  const [stolen] = await (await codes(first)).json();
+  // The lost phone was still signed in.
   const lost = devices[0].id;
   assert.equal((await remove(second, lost, late)).status, 403);
   assert.equal((await remove("", lost)).status, 403);
   assert.equal((await remove(second, "unknown")).status, 404);
   const removed = await remove(second, lost);
-  assert.equal(removed.status, 200);
-  assert.deepEqual(await removed.json(), { codes: 0 });
+  assert.equal(removed.status, 204);
   await lab.restart();
   assert.ok((await login(phone)).status >= 400);
   assert.equal((await listed(first)).status, 403);
-  assert.equal((await codes(first)).status, 403);
-  assert.equal(
-    (
-      await send("/api/auth/passkey/generate-register-options", {
-        headers: { origin, "x-recovery": stolen },
-      })
-    ).status,
-    403,
-  );
+  assert.equal((await setPassword(first, "a password of theirs")).status, 403);
   assert.equal((await listed(second)).status, 200);
   // The last one stays, or nobody could sign in.
   assert.equal((await remove(second, devices[1].id)).status, 409);
   assert.equal((await login(laptop)).status, 200);
-  await lab.stop();
-});
-
-test("codes from a device that stays survive removing another, and recovery removes them all", async () => {
-  const lab = await installation();
-  const { codes, enrollment, login, listed, remove, claimed } = passkeyFlow(lab);
-  const phones = [device("owner.test"), device("owner.test"), device("owner.test")];
-  const cookie = await claimed(phones[0]);
-  for (const phone of phones.slice(1))
-    assert.equal((await (await enrollment(phone, { cookie }))()).status, 204);
-  const [code] = await (await codes(cookie)).json();
-  const devices = await (await listed(cookie)).json();
-  assert.equal(devices.length, 3);
-  assert.deepEqual(await (await remove(cookie, devices[2].id)).json(), { codes: 10 });
-  const next = device("owner.test");
-  assert.equal((await (await enrollment(next, { "x-recovery": code }))()).status, 204);
-  await lab.restart();
-  for (const phone of phones) assert.ok((await login(phone)).status >= 400);
-  assert.equal((await listed(cookie)).status, 403);
-  const left = await (await listed(cookieOf(await login(next)))).json();
-  assert.equal(left.length, 1);
   await lab.stop();
 });
 
@@ -1095,7 +492,7 @@ test("removing a device beats a sign-in or an enrollment it has under way", asyn
   assert.equal((await (await enrollment(lost, { cookie }))()).status, 204);
   const signingIn = answer(lost, await ask(), { "x-lab-meet": "signed in" });
   await pause();
-  assert.equal((await remove(cookie, await lostId(), release)).status, 200);
+  assert.equal((await remove(cookie, await lostId(), release)).status, 204);
   const late = await signingIn;
   assert.equal(late.status, 401);
   assert.equal(late.headers.get("set-cookie"), null);
@@ -1108,7 +505,7 @@ test("removing a device beats a sign-in or an enrollment it has under way", asyn
   await pause();
   // Until it is confirmed, a passkey being enrolled doesn't sign in.
   assert.equal((await login(planted)).status, 401);
-  assert.equal((await remove(cookie, await lostId(), release)).status, 200);
+  assert.equal((await remove(cookie, await lostId(), release)).status, 204);
   assert.equal((await adding).status, 403);
   assert.equal((await login(planted)).status, 401);
   assert.equal((await (await listed(cookie)).json()).length, 1);
@@ -1132,7 +529,7 @@ test("a device removed while it asks for the list doesn't get it", async () => {
   // The lost device's session has been looked up when the other one removes it.
   const asking = listed(theirs, { "x-lab-meet": "session" });
   await new Promise((resolve) => setTimeout(resolve, 300));
-  assert.equal((await remove(cookie, id, { "x-lab-meet": "removed" })).status, 200);
+  assert.equal((await remove(cookie, id, { "x-lab-meet": "removed" })).status, 204);
   const answer = await asking;
   assert.equal(answer.status, 403);
   assert.equal(await answer.text(), "");
@@ -1152,24 +549,14 @@ test("two devices removing each other at the same time leave one that works", as
   const statuses = (
     await Promise.all([remove(cookies[0], b.id, meet), remove(cookies[1], a.id, meet)])
   ).map((r) => r.status);
-  assert.deepEqual(statuses.toSorted(), [200, 403]);
+  assert.deepEqual(statuses.toSorted(), [204, 403]);
   const signIns = [];
   for (const phone of phones) signIns.push((await login(phone)).status);
   assert.equal(signIns.filter((status) => status === 200).length, 1, signIns.join());
   await lab.stop();
 });
 
-// ---- 8. Open chats end with their session ----
-/** Waits until `check` holds, and fails with `what` when it doesn't in time. */
-async function until(what, check, ms = 5_000) {
-  for (const end = Date.now() + ms; Date.now() < end;) {
-    if (await check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  assert.fail(`Not in time: ${what}`);
-}
-const signedOut = (chat, ms) => until("the chat closes with 4401", () => chat.closed === 4401, ms);
-
+// ---- 6. Open chats end with their session ----
 test("only the owner's session opens a chat, and signing out closes that session's chats alone", async () => {
   const lab = await installation();
   const at = lab.at("separate");
@@ -1196,9 +583,9 @@ test("only the owner's session opens a chat, and signing out closes that session
   assert.equal(lab.stored(`SELECT count(*) AS n FROM ${PREFIX}ended`, "owner")[0].n, 0);
 });
 
-test("removing a device and recovering close the chats they sign out", async () => {
+test("removing a device and a reset close the chats they sign out", async () => {
   const lab = await installation();
-  const { codes, enrollment, login, listed, remove, claimed } = passkeyFlow(lab);
+  const { reset, save, enrollment, login, listed, remove, claimed } = passkeyFlow(lab);
   const { chat } = lab.at("lifecycle");
   const [keep, lost, next] = [device("owner.test"), device("owner.test"), device("owner.test")];
   const cookie = await claimed(keep);
@@ -1207,12 +594,17 @@ test("removing a device and recovering close the chats they sign out", async () 
   const theirs = await chat(cookieOf(await login(lost)));
   assert.deepEqual([mine.status, theirs.status], [101, 101]);
   const { id } = (await (await listed(cookie)).json()).find((d) => !d.current);
-  assert.equal((await remove(cookie, id)).status, 200);
+  assert.equal((await remove(cookie, id)).status, 204);
   await signedOut(theirs);
   assert.equal(mine.closed, undefined);
-  const [code] = await (await codes(cookie)).json();
-  assert.equal((await (await enrollment(next, { "x-recovery": code }))()).status, 204);
-  await signedOut(mine);
+  const { value, proof } = await reset();
+  await save(value);
+  // Saving the value started everything again, so this chat is a new one. It stays until the new passkey is confirmed.
+  const again = await chat(cookie);
+  const recover = await enrollment(next, proof);
+  assert.equal(again.closed, undefined);
+  assert.equal((await recover()).status, 204);
+  await signedOut(again);
   await lab.stop();
 });
 
@@ -1347,7 +739,7 @@ test("a client that ignores the close can't use the chat any more", async () => 
   await lab.stop();
 });
 
-// ---- 9. The agent refuses to start ----
+// ---- 7. The agent refuses to start ----
 test("while the agent refuses its data, the owner signs in, sees why and restores a backup", async () => {
   const lab = await installation();
   const at = lab.at("separate");

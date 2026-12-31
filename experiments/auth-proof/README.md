@@ -1,6 +1,6 @@
 # MDIST-34 · Better Auth compatibility experiment
 
-**Keep Better Auth on the shortlist. Keep MDIST-8 on hold for the remaining recovery checks.** Desktop sign-in moved to MDIST-12 and no longer holds it up. The supported pieces fit together locally. A production installer and account lifecycle would still need substantial MiPi policy. This proof adds no route, table, class, binding or dependency to the application.
+**Keep Better Auth on the shortlist. Keep MDIST-8 on hold for the remaining checks.** Desktop sign-in moved to MDIST-12 and no longer holds it up. The supported pieces fit together locally. A production installer and account lifecycle would still need substantial MiPi policy. This proof adds no route, table, class, binding or dependency to the application.
 
 ## Reproduce
 
@@ -70,7 +70,7 @@ The 32 MiB profile returned all 30 expected responses for each of valid password
 ## Restore, first claim and rate limits
 
 ```sh
-node --test safety.mjs    # local only; needs the checkout's own `pnpm install` too
+node --test safety.mjs reset-safety.mjs    # local only; needs the checkout's own `pnpm install` too
 ```
 
 `owner.mjs` is the policy MiPi would add around Better Auth. `safety-worker.mjs` runs it in workerd beside the real `MipiAgent`, once in an object of its own and once in the agent's object. An interruption is a real one: workerd is stopped, or the object is aborted at a named point, and started again on the same files.
@@ -79,7 +79,7 @@ node --test safety.mjs    # local only; needs the checkout's own `pnpm install` 
 
 - **In the agent's object, a restore erases the owner.** `restoreBegin` calls `deleteAll()`, which takes the sign-in tables along. The `app_private_` prefix keeps them out of the backup, so nothing brings them back. After the first step nobody is signed in to finish the restore, and whoever holds the installer's proof can claim the installation.
 - **In its own object, owner access survives and the signed-out session stays revoked through** a finished restore and one stopped after each step. The same session finishes it, and a device signed out after the backup stays out.
-- **Changing `restoreBegin` to spare the sign-in tables would not be enough.** `restoreBookmark` rolls back [the entire database](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api) of its object, so sessions ended and recovery codes used since the bookmark would come back. This one is read from the documentation: bookmarks don't exist in local development.
+- **Changing `restoreBegin` to spare the sign-in tables would not be enough.** `restoreBookmark` rolls back [the entire database](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api) of its object, so sessions ended and reset values used since the bookmark would come back. This one is read from the documentation: bookmarks don't exist in local development.
 
 A separate object does not keep sign-in bursts away from the agent: two objects in one isolate share its thread. The limits below do that. It costs one more object call per session check, needs its own way to close the agent's sockets (below), and adding the class is one-way.
 
@@ -88,10 +88,10 @@ A separate object does not keep sign-in bursts away from the agent: two objects 
 **Rate limits.** Both are stored, are checked before the hash, and survive a restart. A refused attempt writes nothing.
 
 - Per address, from `cf-connecting-ip` only. `x-forwarded-for` is ignored. A local runtime must not trust either header.
-- Over the whole installation, so many addresses together are limited too. **An attacker can use this one up and keep the owner's password from working.** A passkey still gets in, which the test checks, and recovery codes must stay outside it as well.
+- Over the whole installation, so many addresses together are limited too. **An attacker can use this one up and keep the owner's password from working.** A passkey still gets in, which the test checks, and a reset is outside it as well.
 - One password is checked at a time. Others get 429 and `Retry-After: 1` instead of a place in a queue. The body is read first, so a slow sender holds nothing.
 
-**Not covered:** bookmark restore on Cloudflare, the limits' real values, rate limits on the installer's proof, wrong-order restores between the two objects, and the local runtime. The installer's proof here is a fixed secret without a limit; the passkey-only flow below uses one-use tickets.
+**Not covered:** bookmark restore on Cloudflare, the limits' real values, rate limits on the installer's proof, wrong-order restores between the two objects, and the local runtime. The installer's proof in `owner.mjs` is a fixed secret without a limit, a stand-in for tests of the claim itself. **MDIST-8 must use the ownership check of the next section instead,** also for a first setup with a password.
 
 **While the agent refuses to start.** With stored data from a newer build, the agent answers chats with 503. Sign-in is not affected: the owner signs in, sees the reason in the admin status, signs a device out, and restores a backup, after which the agent opens. Everyone else still gets 401, and the installation can't be claimed again.
 
@@ -99,7 +99,7 @@ A separate object does not keep sign-in bursts away from the agent: two objects 
 
 ## Open chats end with their session
 
-`chats.mjs` closes a session's chats with `4401`, whatever ended it: signing out, removing the device, recovery, or running out of time. Other sessions' chats stay open.
+`chats.mjs` closes a session's chats with `4401`, whatever ended it: signing out, removing the device, a reset, or running out of time. Other sessions' chats stay open.
 
 - **Ending a session writes it down.** Sign-in and the agent are two objects, so no single step covers both. A SQLite trigger on the session table notes each deleted session in the same write, because Better Auth deletes sessions of its own accord as well. The note goes once the agent has answered.
 - **An alarm does the rest.** It is set before the deletion or in the same transaction, so after a crash the chats still close with no request to wake the object. If the agent can't be reached it is asked again, after 1 second and then less often, up to every 5 minutes. The same alarm ends sessions that run out, and none is left when nobody is signed in. A stranger's sign-out sets none.
@@ -109,31 +109,57 @@ A separate object does not keep sign-in bursts away from the agent: two objects 
 
 **What remains:** until the agent can be reached, its chats stay open. A session renews only when it is checked, and an open chat doesn't do that, so with Better Auth's default of 7 days a tab left open is signed out after that. MDIST-8 has to choose the times. The web client has to show sign-in on `4401` and not reconnect. All of this ran locally. On Cloudflare, whether a socket that is closing still says so after hibernation is untested, so MDIST-8 should also mark the socket's attachment as signed out.
 
-## Local passkey-only enrollment and recovery
+## Setting up and resetting sign-in (MDIST-37)
 
-**The recovery codes here will be replaced** by the reset owner link (MDIST-37), which the owner chose on December 30, 2026. The tests keep them until that link is proven.
+One ownership check (`reset.mjs`) serves the first setup, a lost sign-in, a changed address and a move. It replaces the recovery codes and the installer's tickets of the earlier proof. `lifecycle.mjs` is the sign-in around it, now with a password as an optional second way in. `reset-safety.mjs` tests the nine rules of the issue.
 
-The passkey-only tests use a separate workerd object (`lifecycle.mjs`) with Better Auth and simulated credentials. The installer supplies a private link with a one-use fragment and provisions only its digest and expiry. A simulated browser removes the fragment before exchanging the ticket for a short-lived setup cookie. The setup cookie has five minutes of its own from the exchange, whatever was left of the ticket. Lab fault headers and the simulated clock belong only in this isolated test. Actual delivery to a browser, device storage and real hardware remain open.
+**How it works.** A browser asks. MiPi answers with a proof, in a cookie that no script can read, and a value to show. The value is `mipi-reset.<installation>.<expiry>.<digest>`. Whoever controls the installation saves it as the secret `MIPI_RESET_OWNER`. From then on that browser, and no other, can create a passkey, for one hour from when it asked.
 
-Better Auth verifies a new credential before the object lists it as one that counts. The object discards incomplete credentials on restart. The tests stop the object on both sides of commit. Two first claims, and two uses of one recovery code, are also held until both passkeys are verified: one wins and the other gets 403, because what is stored is checked again after the verification.
+- **Asking writes nothing.** The value is worked out from the cookie again on each request, so strangers can ask as often as they like. Only a value that came through the setting is stored.
+- **Confirming the passkey is one transaction.** It uses the value up, ends all earlier passkeys, the password and every session, and writes the notices. Until then everything old keeps working. What the old owner had under way at that moment is refused.
+- **A setting that is no good is ignored.** Absent, malformed, run out, already used, or another installation's: nobody gets in, and a good value from before stays good. A newer good value replaces the earlier one for good.
+- **The object decides, from what it stored.** Versions that take turns during a rollout, with the old setting or none, change nothing. Everyone but the browser with the proof hears "pending", whatever the setting holds.
+- **The installation's name covers its address,** because passkeys work on one address only. A value asked for at the old address does nothing at the new one.
 
-**A lost installer ticket.** The installer provisions a new ticket the way it did the first, as configuration, so there is no public address to attack. A ticket the object hasn't seen cancels the earlier one, the setup cookie it was traded for and any enrollment under way. The same ticket again changes nothing, and an earlier one can't come back. Once there is an owner, a new ticket does nothing. A ticket whose digest is missing or malformed, or whose expiry isn't a number, is no ticket: it cancels nothing, so an earlier ticket or a setup under way stays good until it runs out. **So if a stranger completes setup with a stolen ticket first, a new ticket doesn't help:** the installation has to be erased.
+**Dashboard.** `reset-page.mjs` is what the page does, without its looks: the value, the Worker, the name of the secret, the steps, the warning to paste only a value just copied from here, and waiting with growing pauses. An older version, an error or no answer all count as "not yet". A reload goes on with the same value.
+
+**Command line.** `reset-cli.mjs` saves the value with Wrangler and opens a link.
+
+- The link alone opens nothing. The page also asks for a code of 8 characters that only the terminal shows. The first browser with both gets a proof of its own, and after that the link is worth nothing.
+- The value goes to Wrangler on stdin. The link is in no argument, output or log: the browser is given a file only this user can read, which is deleted once the page was opened. Without a real terminal the helper refuses to run.
+- **Wrangler creates a new Worker when it is told to save a secret in one that doesn't exist** and nobody is there to answer. The helper lists the Worker's secrets first, which should fail then. The stand-in for Wrangler fails that way in the test. The real one was not run.
+
+**Notices** (`notices.mjs`). Each channel is asked again on its own until it answers, also after a crash with no request to wake the object. A notice can arrive twice, so it has an id. The web shows its own from storage, and it can't be dismissed there.
+
+**The Vault.** MDIST-29 isn't built, so the test uses a stand-in: a value under a master password, unlocked for one session. The reset ends the session, and with it the unlock. MDIST-29 has to tie its unlock to the session too.
+
+**What remains:**
+
+- **Nothing ran on Cloudflare or in a real browser.** The rollout, two versions side by side, Wrangler and the opening of the file are simulated. So are the passkeys.
+- **Telegram and push are stand-ins.** MDIST-8 connects the real ones, and has to drop a notice for a channel that isn't set up or is gone for good (a push subscription that ended, a blocked bot), or it is retried forever.
+- **On Windows, a file's mode does nothing.** That the link's file is private there relies on the user's own temporary folder.
+- **On the web, only someone who signs in sees the notice.** If someone else did the reset, the owner's open chats close and ask for a sign-in that no longer works. Telegram and push are what tells them.
+- **The desktop app and headless provisioning** aren't built. For the second, the tooling must read the installation's name from `GET /reset` after the first deploy, since the value contains it.
+- **The address must come from the installation's settings,** not from the request, or a Worker that answers on several addresses would take values for each.
+- **Accepted:** whoever controls the hosting account can reset the owner, and a scammer can still try to get their own value pasted.
+
+## Limits on strangers, and several devices
 
 **Limits.** No request waits for another, so a slow or flooding stranger holds nothing.
 
-- A recovery code or ticket is checked before anything else, for one digest and one lookup. A wrong one writes nothing. A right one is never limited, also from an address that is. This relies on the codes being 192 random bits; a short code would need a limit on guesses.
-- A sign-in challenge is the one thing a stranger can make the object store, with the count of who asked. Each allows one signature check, right or wrong. Each IPv4 address or IPv6 /64 is limited, in storage, and at most `networks` of them are remembered: past that the oldest counts go. Over all addresses nothing is refused: past `pending`, the oldest sign-in challenges go. Enrollment challenges stay.
-- **What remains:** someone on the owner's own address can use up its limit, and many addresses together can overtake a sign-in that is under way, for as long as they keep flooding. Open sessions and recovery codes still work. The password policy in `owner.mjs` has the same cap on counts, but none on its stored passkey challenges. Every request also counts toward the Free plan's daily quotas, which code in the object can't prevent.
+- Asking for a reset, its status and trying a link are not limited and write nothing. Proofs are 192 random bits. A link's code is 40 bits, and guessing it needs the link as well.
+- A sign-in challenge is what a stranger can make the object store, with the count of who asked. Each allows one signature check, right or wrong. Each IPv4 address or IPv6 /64 is limited, in storage, and at most `networks` of them are remembered: past that the oldest counts go. Over all addresses nothing is refused: past `pending`, the oldest sign-in challenges go. Enrollment challenges stay.
+- Passwords are limited per network and over the installation before the hash, one at a time. Strangers can use that up. A passkey and a reset still work.
+- **What remains:** someone on the owner's own address can use up its limit, and many addresses together can overtake a sign-in that is under way, for as long as they keep flooding. Open sessions and resets still work. The password policy in `owner.mjs` has the same cap on counts, but none on its stored passkey challenges. Every request also counts toward the Free plan's daily quotas, which code in the object can't prevent.
 
-**Several passkeys.** A sign-in from the last five minutes can add a passkey, list them, remove one or replace the recovery codes. Each session belongs to the passkey it came from.
+**Several passkeys.** A sign-in from the last five minutes can add a passkey, remove one, or set the password. Each session belongs to the passkey or password it came from.
 
-- Removing a device ends its passkey, its sessions, the recovery codes made from it, and a sign-in or enrollment it has under way. The answer says how many codes are left. The last passkey can't be removed.
-- Recovery replaces every passkey, code, session and challenge in one SQLite transaction, since the owner may not know which device was taken. It works in a browser that is still signed in, too.
-- **What remains:** someone who can unlock a lost device can sign in freshly and add a passkey of their own before it is removed. It shows in the list with its time. They can also remove the owner's other devices and replace the codes.
+- Removing a device ends its passkey, its sessions, and a sign-in or enrollment it has under way. The last passkey can't be removed. A new password ends the sessions of the old one.
+- **What remains:** someone who can unlock a lost device can sign in freshly and add a passkey of their own before it is removed. It shows in the list with its time. They can also remove the owner's other devices and set the password. A reset ends all of that.
 
 ## Remaining decisions
 
-- **Installer and recovery.** Test actual private link delivery. Choose the limits' real values. The lab requires an `Origin` header on every request, which browsers leave out of a same-origin GET. The passkey-only experiment is independent of password reset.
+- **Setup and reset.** Try the Cloudflare steps for real, with a newcomer. Choose the limits' real values. The lab requires an `Origin` header on every request, which browsers leave out of a same-origin GET. The passkey-only experiment is independent of password reset.
 - **Storage.** The DO adapter disables Drizzle transactions because asynchronous operations do not fit the synchronous SQL transaction in this harness. No claim of crash atomicity, schema upgrades, Pi transaction isolation or backup safety follows. Keep sessions, verification records, installer material and signing keys out of exports. Validate reset and challenge consumption under concurrency on the DO before selecting the adapter.
 - **Desktop (MDIST-12).** The bundled client is a tiny React fixture. It starts with a supplied cookie in a same-origin browser. No Tauri shell, WebView2, WKWebView, WebKitGTK, native credential store or packaged MiPi client ran. Rust and Cargo were unavailable. The origin denials show why direct desktop requests cannot use this policy. Test a narrowly scoped native transport with an installation-specific session held in OS storage and system-browser enrollment bound to that installation. Compare with isolated webview sessions on each OS. Test profile switching, wrong-process port reuse, Access redirects, locked storage, restarts and revocation. Never rely on localhost port numbers to partition cookies.
 - **Account and Vault.** Keep one owner per installation. An Access decision must supplement the installation session. Validate the existing Access gate and service paths separately. Test physical authenticators. Keep the account secret, Vault master password, wrapped keys, relay signing and computer enrollment independent. Sign-in and recovery must grant no implicit Vault unlock.

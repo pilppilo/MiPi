@@ -22,7 +22,8 @@ function cbor(value) {
   ]);
 }
 
-export function device(rpID) {
+/** `address` is the page's own, which the browser puts under each signature. */
+export function device(rpID, address = origin) {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const { x, y } = publicKey.export({ format: "jwk" });
   const id = randomBytes(16);
@@ -33,7 +34,7 @@ export function device(rpID) {
     return Buffer.concat([sha(rpID), Buffer.from([flags]), count, extra]);
   };
   const client = (type, challenge) =>
-    Buffer.from(JSON.stringify({ type, challenge, origin, crossOrigin: false }));
+    Buffer.from(JSON.stringify({ type, challenge, origin: address, crossOrigin: false }));
   const credential = (response) => ({
     id: b64(id),
     rawId: b64(id),
