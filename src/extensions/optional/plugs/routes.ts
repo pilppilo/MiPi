@@ -46,7 +46,8 @@ import {
 } from "./ops.ts";
 import { DATA_NOTE, fenceToolList } from "./tools.ts";
 import { attemptOf, PLUG_ORIGIN_PREFIX, type WakeMessage, wakeChat } from "./wake.ts";
-import { forgetSession, listTools, type McpPost, publicPost, sessionKey } from "./mcp.ts";
+import { type McpPost, publicPost, sessionKey } from "./mcp.ts";
+import { forgetSession, listTools } from "./sdk/mcp-client.ts";
 import {
   acceptedPermissions,
   diffTools,
@@ -369,7 +370,7 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
       return error("Unknown sign-in", 500);
     }
   }
-  const listed = await listTools(sessionKey(plug), post, staticHeadersOf(plug));
+  const listed = await listTools(sessionKey(plug), plug.url, post, staticHeadersOf(plug));
   switch (listed.kind) {
     case "tools":
       break;
