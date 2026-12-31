@@ -16,6 +16,7 @@ import type { ExtensionRouteInput } from "../src/agent/routes.ts";
 import { Vault } from "../src/agent/vault.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { plugsExtension } from "../src/extensions/optional/plugs/index.ts";
+import { noteVersion } from "../src/extensions/optional/plugs/ops.ts";
 import {
   acceptedPermissions,
   diffTools,
@@ -482,5 +483,41 @@ describe("Settings → Plugs refresh review", () => {
       await save({ url: "https://mcp.review.example/other" });
       expect(await kept(harness, id)).toMatchObject({ tools: [] });
       expect((await kept(harness, id)).protocolVersion).toBeUndefined();
+    }));
+
+  it("notes a newer protocol a call spoke, but no older one, nor one from before the plug changed (MIPI-274)", () =>
+    withAgent("noted", async ({ dispatch, harness }) => {
+      const created = await dispatch(request("/api/plugs", "POST", { name: "Svc", url: URL_ }));
+      const id = created.json!["id"] as string;
+      const plugNow = () =>
+        harness.commit(
+          async (tx) =>
+            JSON.parse(
+              JSON.stringify((await tx.doc(PlugsDoc)).plugs.find((one) => one.id === id)),
+            ) as PlugConfig,
+          ctx,
+        );
+      const plug = await plugNow();
+      const note = async (as: PlugConfig, version: string) => {
+        await harness.commit((tx) => noteVersion(tx, as, version), ctx);
+        return (await kept(harness, id)).protocolVersion;
+      };
+      expect(await note(plug, "")).toBeUndefined();
+      expect(await note(plug, "2025-06-18")).toBe("2025-06-18");
+      // Upgraded, and found when it turned `initialize` away.
+      expect(await note(plug, "2026-07-28")).toBe("2026-07-28");
+      expect(await note(plug, "2025-11-25")).toBe("2026-07-28");
+
+      // A call that started before the plug moved or signed in otherwise says nothing of the new server.
+      await dispatch(request(`/api/plugs/${id}`, "PATCH", { auth: { kind: "oauth" } }));
+      expect(await note(plug, "2026-07-28")).toBeUndefined();
+      const signed = await plugNow();
+      await dispatch(
+        request(`/api/plugs/${id}`, "PATCH", { url: "https://mcp.review.example/other" }),
+      );
+      expect(await note(signed, "2026-07-28")).toBeUndefined();
+      const moved = await plugNow();
+      await dispatch(request(`/api/plugs/${id}`, "DELETE"));
+      expect(await note(moved, "2026-07-28")).toBeUndefined();
     }));
 });

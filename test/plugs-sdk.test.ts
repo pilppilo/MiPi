@@ -505,6 +505,19 @@ describe("a server whose protocol MiPi knows (MIPI-274)", () => {
     }
     forgetSession("asks");
     expect(await call("asks", answering({ kind: "ask" }), OLD)).toEqual({ kind: "ask" });
+    // A refused sign-in is what to fix, so it isn't hidden behind the 400.
+    const scope: [string, string][] = [["www-authenticate", 'Bearer error="insufficient_scope"']];
+    for (const [probe, reason] of [
+      [status(401), "refused MiPi's sign-in (401)"],
+      [status(403, scope), "needs more permissions"],
+      [{ kind: "refused", reason: "not this bot" }, "not this bot"],
+    ] as const) {
+      forgetSession("refused");
+      expect(await call("refused", answering(probe), OLD)).toEqual({
+        kind: "refused",
+        reason: expect.stringContaining(reason),
+      });
+    }
   });
 
   it("shares one handshake among calls that start together, both steps of it", async () => {

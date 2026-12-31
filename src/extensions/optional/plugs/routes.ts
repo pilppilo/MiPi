@@ -977,6 +977,7 @@ async function oauthDisconnect(id: string, context: ExtensionRouteContext): Prom
     const { secretId: dropped, ...auth } = current.auth;
     const next: PlugConfig = { ...current, auth, updatedAt: Date.now() };
     doc.plugs[index] = next;
+    delete (await tx.doc(PlugTools, id, null)).protocolVersion;
     return { kind: "signed-out" as const, dropped, plug: plain(next), before: current };
   }, BACKGROUND_CONTEXT);
   switch (result.kind) {

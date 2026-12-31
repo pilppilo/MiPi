@@ -51,6 +51,7 @@ import { MAY_HAVE_RUN, SERVICE } from "../../../lib/failed-call.ts";
 import { attribute, clip, defang } from "../../../lib/fence.ts";
 import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
 import { type McpOutcome, type McpPost, publicPost, sessionKey } from "./mcp.ts";
+import { newerVersion, noteVersion } from "./ops.ts";
 import { mcpRequest } from "./sdk/mcp-client.ts";
 import { callReads, toolReads } from "./reads.ts";
 import {
@@ -824,8 +825,16 @@ async function callPlug(
   // A signed-in plug's answer is private data from its host (MIPI-119), recorded before the model reads it with
   // where it came from as the plug stands now (MIPI-154). A plug set to public results only records nothing.
   const source = plugOriginSource(plug);
-  if (source !== undefined && (outcome.kind === "result" || outcome.kind === "error")) {
-    await api.commit((tx) => recordOrigin(tx, api.conversationId, host, source), context);
+  const origin = outcome.kind === "result" || outcome.kind === "error" ? source : undefined;
+  const spoke =
+    outcome.kind === "result" && newerVersion(outcome.protocolVersion, listed.protocolVersion)
+      ? outcome.protocolVersion
+      : undefined;
+  if (origin !== undefined || spoke !== undefined) {
+    await api.commit(async (tx) => {
+      if (origin !== undefined) await recordOrigin(tx, api.conversationId, host, origin);
+      if (spoke !== undefined) await noteVersion(tx, plug, spoke);
+    }, context);
   }
   switch (outcome.kind) {
     case "ask": {

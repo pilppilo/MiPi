@@ -352,15 +352,12 @@ async function shakeHands(url: string, wire: Wire, mode: Mode = "auto"): Promise
 }
 
 /** Only the newest protocol, for a server that turned `initialize` away: `auto` could send that a second time. */
-const askNewest = (
-  url: string,
-  post: McpPost,
-  extra: Readonly<Record<string, string>>,
-): Promise<Opened> => shakeHands(url, new Wire(post, extra), { pin: PROTOCOL_VERSIONS[0] });
+const askNewest = (url: string, wire: Wire): Promise<Opened> =>
+  shakeHands(url, wire, { pin: PROTOCOL_VERSIONS[0] });
 
 /** Whether a server that turned `initialize` away speaks the newest protocol, asked unsigned. Keeps nothing. */
 export const speaksNewest = async (url: string, post: McpPost): Promise<boolean> =>
-  (await askNewest(url, post, {})).kind === "open";
+  (await askNewest(url, new Wire(post, {}))).kind === "open";
 
 /** Statuses that say nothing of the protocol: the sign-in, or a server that is busy. */
 const NOT_THE_PROTOCOL: ReadonlySet<number> = new Set([401, 403, 408, 429]);
@@ -377,6 +374,11 @@ function turnedInitializeAway({ last }: Wire): boolean {
   return last.found?.kind === "message";
 }
 
+/** Whether the Vault refused to send it, or the server refused the sign-in it came with. */
+const signInRefused = ({ last }: Wire): boolean =>
+  last?.reply.kind === "refused" ||
+  (last?.reply.kind === "response" && (last.reply.status === 401 || last.reply.status === 403));
+
 /** Whether a version has an `initialize`. Versions are dates, so an older one sorts first. */
 const isOlder = (version: string | undefined): boolean =>
   version !== undefined && version !== "" && version <= INITIALIZE_VERSION;
@@ -392,9 +394,11 @@ async function greet(
   if (!isOlder(spoke)) return shakeHands(url, wire);
   const older = await shakeHands(url, wire, "legacy");
   if (older.kind === "open" || !turnedInitializeAway(wire)) return older;
-  const newest = await askNewest(url, post, extra);
-  // Neither: what it said to `initialize` tells more. The Vault's ask is the owner's to answer.
-  return newest.kind === "open" || newest.kind === "ask" ? newest : older;
+  const probe = new Wire(post, extra);
+  const newest = await askNewest(url, probe);
+  // The Vault's ask is the owner's to answer, and a refused sign-in is what to fix. Otherwise it speaks neither, and
+  // what it said to `initialize` tells more.
+  return newest.kind === "open" || newest.kind === "ask" || signInRefused(probe) ? newest : older;
 }
 
 /**

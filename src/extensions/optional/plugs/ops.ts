@@ -157,6 +157,24 @@ export async function keepFirstTools(
   return { kind: "kept" };
 }
 
+/**
+ * Notes in the caller's commit that a call to `plug` spoke `version`, so that the next new handshake opens with it
+ * (MIPI-274): after a new sign-in, which forgets the version, or when the server moved on. Only when none is known or it is
+ * newer: a server that failed to say what it speaks once must not count as an older one from then on. Not when the plug's
+ * address or sign-in changed meanwhile.
+ */
+export async function noteVersion(tx: Tx, plug: PlugConfig, version: string): Promise<void> {
+  const current = (await tx.doc(PlugsDoc)).plugs.find(({ id }) => id === plug.id);
+  if (current === undefined || current.url !== plug.url) return;
+  if (JSON.stringify(plain(current).auth) !== JSON.stringify(plug.auth)) return;
+  const doc = await tx.doc(PlugTools, plug.id, null);
+  if (newerVersion(version, doc.protocolVersion)) doc.protocolVersion = version;
+}
+
+/** Whether `version` says more than what is `known`. Versions are dates, so a newer one sorts last. */
+export const newerVersion = (version: string, known: string | undefined): boolean =>
+  version !== "" && (known === undefined || version > known);
+
 export type SignInStart =
   | { readonly kind: "started"; readonly authorizeUrl: string }
   | {
