@@ -2,24 +2,36 @@
  * A throwaway copy of MiPi at an address of its own, to try PR #296 with real sign-ins (MIPI-261). Never merge this file.
  * Run it from a checkout of this branch, on a machine where `wrangler login` was done:
  *
- *   node scripts/preview-worker.ts up   --checkout <folder with a built MiPi> [--dry-run]
- *   node scripts/preview-worker.ts down [--dry-run]
+ *   node scripts/preview-worker.ts check --account <Cloudflare account ID>
+ *   node scripts/preview-worker.ts up    --account <ID> --checkout <folder with a built MiPi>
+ *   node scripts/preview-worker.ts up    --checkout <folder> --dry-run      (builds only: no account, no keys)
+ *   node scripts/preview-worker.ts down  --account <ID>
  *
  * It can only ever deploy or delete the Worker named below. The checkout must be a plain `pnpm build`: that config names
  * the production Worker, so it is never handed to Wrangler. A copy is, with another name and nothing else of production's.
- * The keys are made on the first run and kept in `.dev.vars.preview-296.json` (ignored by git), so that a second deploy
- * can open what the first one stored. The model key comes from OPENCODE_API_KEY.
+ *
+ * Before it deploys or deletes, it checks who it is dealing with and asks:
+ * - the account is the one named, the login reaches it, and MiPi's staging Worker lives there;
+ * - a Worker that already has this name is the one these keys belong to, by a tag each deploy carries;
+ * - then the Worker's name has to be typed.
+ *
+ * The keys are made on the first deploy and kept in `.dev.vars.preview-296.json` (ignored by git), so that a second deploy
+ * can open what the first one stored. They are deleted only once Cloudflare says that the Worker is gone: Wrangler ends
+ * the same way whether a deletion was declined or done. The model key comes from OPENCODE_API_KEY.
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-const NAME = "mipi-preview-296";
+export const NAME = "mipi-preview-296";
+/** A Worker only the right account has. Only ever looked up. */
+const NEIGHBOR = "mipi-staging";
 const ROOT = join(import.meta.dirname, "..");
-const KEYS = join(ROOT, ".dev.vars.preview-296.json");
 /** What the copy may hold. Anything else in a built config stops the deploy: a route or a bucket could be production's. */
 const TAKEN = [
   "compatibility_date",
@@ -43,31 +55,131 @@ const SHARED = [
   "queues",
 ];
 
-const { positionals, values } = parseArgs({
-  allowPositionals: true,
-  options: { checkout: { type: "string" }, "dry-run": { type: "boolean", default: false } },
-});
+type Answer = { readonly status: number; readonly out: string; readonly err: string };
 
-function wrangler(...args: string[]): void {
-  const bin = join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
-  // From an empty folder: in the repository, Wrangler would find a config that names the production Worker.
-  const away = mkdtempSync(join(tmpdir(), "mipi-preview-"));
-  const { status } = spawnSync(process.execPath, [bin, ...args], { cwd: away, stdio: "inherit" });
-  rmSync(away, { recursive: true, force: true });
-  if (status !== 0) throw new Error(`wrangler ${args[0]} failed.`);
+/** What the script reaches the world through, so that a test can stand in for all of it. */
+export type World = {
+  /** Runs Wrangler in `account` and shows it to the person; what it exits with. */
+  readonly show: (args: readonly string[], account?: string) => number;
+  /** Runs Wrangler and reads what it says. */
+  readonly read: (args: readonly string[], account?: string) => Answer;
+  /** What the person types; undefined where nobody can answer. */
+  readonly ask: (question: string) => Promise<string | undefined>;
+  readonly say: (line: string) => void;
+  readonly keysFile: string;
+  readonly modelKey: string | undefined;
+};
+
+/** The keys file. `account` and `tag` say which Worker the secrets belong to. */
+type Kept = {
+  readonly account: string;
+  readonly tag: string;
+  readonly secrets: Readonly<Record<string, string>>;
+};
+
+const readKept = (file: string): Kept | undefined =>
+  existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Kept) : undefined;
+
+type Found =
+  | { readonly kind: "gone" }
+  | { readonly kind: "there"; readonly tags: readonly string[]; readonly newest: string }
+  /** No clear answer: never taken for gone. */
+  | { readonly kind: "unknown"; readonly why: string };
+
+type Version = {
+  readonly metadata?: { readonly created_on?: string };
+  readonly annotations?: Readonly<Record<string, string>>;
+};
+
+export function find(world: World, account: string, name: string): Found {
+  const { status, out, err } = world.read(["versions", "list", "--name", name, "--json"], account);
+  // 10007 and 10090 are Cloudflare's codes for a Worker that doesn't exist.
+  if (status !== 0)
+    return /\[code: (?:10007|10090)\]/.test(err + out)
+      ? { kind: "gone" }
+      : { kind: "unknown", why: (err || out).trim().slice(-600) };
+  let versions: readonly Version[];
+  try {
+    versions = JSON.parse(out) as readonly Version[];
+  } catch {
+    return { kind: "unknown", why: "Wrangler's answer isn't JSON." };
+  }
+  if (!Array.isArray(versions) || versions.length === 0)
+    return { kind: "unknown", why: "Wrangler listed no versions." };
+  return {
+    kind: "there",
+    tags: versions.flatMap(({ annotations }) => annotations?.["workers/tag"] ?? []),
+    newest: versions
+      .map(({ metadata }) => metadata?.created_on ?? "")
+      .toSorted()
+      .at(-1)!,
+  };
 }
 
-function keys(): Record<string, string> {
-  if (existsSync(KEYS)) return JSON.parse(readFileSync(KEYS, "utf8")) as Record<string, string>;
-  const model = process.env["OPENCODE_API_KEY"];
-  if (model === undefined || model === "") throw new Error("Set OPENCODE_API_KEY first.");
-  const made = {
-    OPENCODE_API_KEY: model,
-    MIPI_SPIKE_TOKEN: randomBytes(32).toString("hex"),
-    ADMIN_TOKEN: randomBytes(32).toString("hex"),
-    MIPI_VAULT_KEY: randomBytes(32).toString("base64"),
+/** The account and the Worker, both checked, or an error that says what doesn't fit. */
+function identify(world: World, account: string | undefined) {
+  if (account === undefined || !/^[0-9a-f]{32}$/.test(account))
+    throw new Error(
+      "Pass --account with the 32-character account ID: Cloudflare dashboard → Workers & Pages → Account details.",
+    );
+  const who = world.read(["whoami", "--json"]);
+  if (who.status !== 0)
+    throw new Error("Not signed in to Cloudflare. Run: pnpm exec wrangler login");
+  const { email, accounts = [] } = JSON.parse(who.out) as {
+    readonly email?: string;
+    readonly accounts?: readonly { readonly id: string; readonly name: string }[];
   };
-  writeFileSync(KEYS, `${JSON.stringify(made, null, 2)}\n`, { mode: 0o600 });
+  const mine = accounts.find(({ id }) => id === account);
+  if (mine === undefined)
+    throw new Error(
+      `This login can't reach account ${account}. It reaches: ${accounts.map(({ id, name }) => `${name} (${id})`).join(", ") || "none"}.`,
+    );
+  const neighbor = find(world, account, NEIGHBOR);
+  if (neighbor.kind !== "there")
+    throw new Error(
+      `${mine.name} has no ${NEIGHBOR} Worker that this login can see, so it doesn't look like MiPi's account.`,
+    );
+  const kept = readKept(world.keysFile);
+  if (kept !== undefined && kept.account !== account)
+    throw new Error(
+      `The keys in ${world.keysFile} belong to account ${kept.account}, not ${account}.`,
+    );
+  const found = find(world, account, NAME);
+  if (found.kind === "unknown") throw new Error(`Can't tell whether ${NAME} exists:\n${found.why}`);
+  if (found.kind === "there" && (kept === undefined || !found.tags.includes(kept.tag)))
+    throw new Error(
+      `${mine.name} already has a Worker named ${NAME}, and ${kept === undefined ? "there are no keys for it here" : "it isn't the one these keys belong to"}. Nothing was changed.`,
+    );
+  world.say(`Signed in as  ${email ?? "an API token"}`);
+  world.say(`Account       ${mine.name} (${account})`);
+  world.say(
+    `Worker        ${NAME}, ${found.kind === "gone" ? "which doesn't exist yet" : `made by this script (tag ${kept!.tag}), last deployed ${found.newest}`}`,
+  );
+  return { account, kept, found };
+}
+
+async function confirmed(world: World, what: string): Promise<boolean> {
+  const typed = await world.ask(`${what} Type ${NAME} to go on: `);
+  if (typed?.trim() === NAME) return true;
+  world.say(typed === undefined ? "Nobody is here to confirm." : "Not confirmed.");
+  return false;
+}
+
+function newKeys(world: World, account: string): Kept {
+  if (world.modelKey === undefined || world.modelKey === "")
+    throw new Error("Set OPENCODE_API_KEY first.");
+  const made: Kept = {
+    account,
+    tag: `preview-${randomBytes(6).toString("hex")}`,
+    secrets: {
+      OPENCODE_API_KEY: world.modelKey,
+      MIPI_SPIKE_TOKEN: randomBytes(32).toString("hex"),
+      ADMIN_TOKEN: randomBytes(32).toString("hex"),
+      MIPI_VAULT_KEY: randomBytes(32).toString("base64"),
+    },
+  };
+  // `wx`: never over keys that are there.
+  writeFileSync(world.keysFile, `${JSON.stringify(made, null, 2)}\n`, { mode: 0o600, flag: "wx" });
   return made;
 }
 
@@ -76,7 +188,8 @@ const isFilled = (value: unknown): boolean =>
   value !== null &&
   (typeof value !== "object" || JSON.stringify(value).replace(/[[\]{}]|"\w+":|,/g, "") !== "");
 
-function up(checkout: string): void {
+/** Writes the copy of the built config that Wrangler gets, and says where. */
+export function previewConfig(checkout: string, account?: string): string {
   const dist = join(resolve(checkout), "dist");
   const found = readdirSync(dist).filter((name) => existsSync(join(dist, name, "wrangler.json")));
   if (found.length !== 1 || found[0] !== "mipi")
@@ -95,34 +208,142 @@ function up(checkout: string): void {
   const copy = {
     ...Object.fromEntries(TAKEN.flatMap((name) => (name in built ? [[name, built[name]]] : []))),
     name: NAME,
+    ...(account === undefined ? {} : { account_id: account }),
     workers_dev: true,
     preview_urls: false,
     vars: { ...(built["vars"] as object), MIPI_ENV: "preview" },
   };
   writeFileSync(config, `${JSON.stringify(copy, null, 2)}\n`);
-  if (!values["dry-run"]) keys();
-  // `--name` again, so that Wrangler uses this name whatever it reads.
-  wrangler(
-    "deploy",
-    "--config",
-    config,
-    "--name",
-    NAME,
-    ...(values["dry-run"] ? ["--dry-run"] : ["--secrets-file", KEYS]),
-  );
-  if (!values["dry-run"]) console.log(`\nUnlock it with MIPI_SPIKE_TOKEN from ${KEYS}`);
+  return config;
 }
 
-switch (positionals[0]) {
-  case "up":
-    if (values.checkout === undefined) throw new Error("up needs --checkout <folder>.");
-    up(values.checkout);
-    break;
-  case "down":
-    // Wrangler asks before it deletes. The Worker's storage goes with it.
-    wrangler("delete", NAME, ...(values["dry-run"] ? ["--dry-run"] : []));
-    if (!values["dry-run"]) rmSync(KEYS, { force: true });
-    break;
-  default:
-    throw new Error("Use up or down.");
+/** Exit code: 0 done, 1 not done. */
+async function up(world: World, checkout: string, account: string | undefined, dryRun: boolean) {
+  if (dryRun) {
+    const config = previewConfig(checkout);
+    return world.show(["deploy", "--config", config, "--name", NAME, "--dry-run"]) === 0 ? 0 : 1;
+  }
+  const known = identify(world, account);
+  const config = previewConfig(checkout, known.account);
+  world.say(`Build         ${resolve(checkout)}`);
+  if (!(await confirmed(world, "This deploys that build there."))) return 1;
+  const kept = known.kept ?? newKeys(world, known.account);
+  const folder = mkdtempSync(join(tmpdir(), "mipi-preview-secrets-"));
+  try {
+    const secrets = join(folder, "secrets.json");
+    writeFileSync(secrets, JSON.stringify(kept.secrets), { mode: 0o600 });
+    const args = [
+      "deploy",
+      "--config",
+      config,
+      "--name",
+      NAME,
+      "--tag",
+      kept.tag,
+      "--secrets-file",
+      secrets,
+    ];
+    if (world.show(args, known.account) !== 0) {
+      world.say(`The deploy failed. The keys stay in ${world.keysFile}.`);
+      return 1;
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+  world.say(`Unlock it with MIPI_SPIKE_TOKEN from ${world.keysFile}`);
+  return 0;
+}
+
+async function down(world: World, account: string | undefined) {
+  const { account: known, found, kept } = identify(world, account);
+  if (found.kind === "there") {
+    if (!(await confirmed(world, "This deletes that Worker and everything stored in it."))) {
+      world.say(`Nothing was deleted. The keys stay in ${world.keysFile}.`);
+      return 1;
+    }
+    // Wrangler asks once more. Declined there, it exits with 0 as well, so its exit code says nothing here.
+    world.show(["delete", NAME], known);
+    const after = find(world, known, NAME);
+    if (after.kind !== "gone") {
+      world.say(
+        `${after.kind === "there" ? `${NAME} is still there` : `Can't tell whether ${NAME} is gone`}. The keys stay in ${world.keysFile}. Run down again to finish.`,
+      );
+      return 1;
+    }
+  }
+  if (kept !== undefined) rmSync(world.keysFile);
+  world.say(`${NAME} is gone${kept === undefined ? "" : ", and so are its keys"}.`);
+  return 0;
+}
+
+export async function main(argv: readonly string[], world: World): Promise<number> {
+  const { positionals, values } = parseArgs({
+    args: [...argv],
+    allowPositionals: true,
+    options: {
+      account: { type: "string" },
+      checkout: { type: "string" },
+      "dry-run": { type: "boolean", default: false },
+    },
+  });
+  const [command, ...rest] = positionals;
+  if (rest.length > 0) throw new Error(`Unexpected: ${rest.join(" ")}`);
+  if (values["dry-run"] && command !== "up") throw new Error("Only up has --dry-run.");
+  switch (command) {
+    case "check":
+      identify(world, values.account);
+      return 0;
+    case "up":
+      if (values.checkout === undefined) throw new Error("up needs --checkout <folder>.");
+      return up(world, values.checkout, values.account, values["dry-run"]);
+    case "down":
+      return down(world, values.account);
+    default:
+      throw new Error("Use check, up or down.");
+  }
+}
+
+/** Wrangler from an empty folder: in the repository it would find a config that names the production Worker. */
+function wrangler(args: readonly string[], account: string | undefined, stdio: "inherit" | "pipe") {
+  const bin = join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
+  const away = mkdtempSync(join(tmpdir(), "mipi-preview-"));
+  const { CLOUDFLARE_ENV: _env, CLOUDFLARE_ACCOUNT_ID: _account, ...env } = process.env;
+  try {
+    return spawnSync(process.execPath, [bin, ...args], {
+      cwd: away,
+      stdio,
+      encoding: "utf8",
+      env: { ...env, ...(account === undefined ? {} : { CLOUDFLARE_ACCOUNT_ID: account }) },
+    });
+  } finally {
+    rmSync(away, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const world: World = {
+    show: (args, account) => wrangler(args, account, "inherit").status ?? 1,
+    read: (args, account) => {
+      const { status, stdout, stderr } = wrangler(args, account, "pipe");
+      return { status: status ?? 1, out: stdout ?? "", err: stderr ?? "" };
+    },
+    ask: async (question) => {
+      if (!process.stdin.isTTY) return undefined;
+      const line = createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        return await line.question(question);
+      } finally {
+        line.close();
+      }
+    },
+    say: (line) => console.log(line),
+    keysFile: join(ROOT, ".dev.vars.preview-296.json"),
+    modelKey: process.env["OPENCODE_API_KEY"],
+  };
+  try {
+    process.exitCode = await main(process.argv.slice(2), world);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  }
 }
