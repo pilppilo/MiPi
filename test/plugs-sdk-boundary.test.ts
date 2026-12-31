@@ -33,11 +33,14 @@ vi.mock("@modelcontextprotocol/client", async (original) => {
             JSON.stringify([String(input), [...new Headers(init?.headers)], String(init?.body)]),
           );
           const response = await send(input, init);
-          const isJson = response.headers.get("content-type") === "application/json";
-          const body = isJson ? await response.json() : null;
-          reached.push(JSON.stringify([response.status, [...response.headers], body]));
-          // An answer MiPi has parsed is read with `json()`, as the client reads it.
-          return isJson ? Object.assign(response, { json: async () => body }) : response;
+          // Whatever its type: a refusal's page counts too. An answer MiPi has parsed has no text, only its `json()`.
+          const text = await response.clone().text();
+          const parsed =
+            text === "" && response.headers.get("content-type") === "application/json"
+              ? await response.json()
+              : null;
+          reached.push(JSON.stringify([response.status, [...response.headers], text, parsed]));
+          return response;
         },
       });
     }
@@ -132,6 +135,10 @@ describe("the official client and a plug's token", () => {
       const heard = reached.join("\n");
       expect(heard).toContain("tools/call");
       expect(heard).toContain(`[REDACTED:${saved.id}]`);
+      // The older service's refusal of the version probe, a plain page that repeats the token, was heard too.
+      const refusals = reached.filter((one) => one.startsWith("[400,"));
+      expect(refusals).toHaveLength(newest ? 0 : 1);
+      for (const one of refusals) expect(one).toContain(`"Bearer [REDACTED:${saved.id}]"`);
       for (const text of [heard, JSON.stringify([listed, called])]) {
         expect(text).not.toContain(ACCESS);
         expect(text).not.toContain(REFRESH);

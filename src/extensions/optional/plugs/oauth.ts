@@ -274,11 +274,14 @@ export async function discover(
   const wellKnown = `${plug.origin}/.well-known/oauth-protected-resource`;
   const path = trimmed(plug.pathname);
   const guesses = path === "" ? [wellKnown] : [`${wellKnown}${path}`, wellKnown];
+  // The plug often names one of the guesses: each address is asked once.
+  const candidates =
+    pointed === undefined ? guesses : [...new Set([pointed.toString(), ...guesses])];
   // MCP 2025-03-26: with no resource metadata, the authorization server is at the service's own origin.
   let resource = plug.toString();
   let issuer = plug.origin;
   let supported: string[] | undefined;
-  for (const address of pointed === undefined ? guesses : [pointed.toString(), ...guesses]) {
+  for (const address of candidates) {
     const answer = await reach(address, ownHosts, fetcher);
     if (answer.kind !== "answer") {
       // The address the plug itself named must answer, and not with a redirect; a guess may just not be there.

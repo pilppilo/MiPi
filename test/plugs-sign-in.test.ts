@@ -218,6 +218,35 @@ describe("signing in to a plug", () => {
     },
   );
 
+  it("asks an address once when the plug names a well-known one, and still refuses its redirect", async () => {
+    const path = "/.well-known/oauth-protected-resource/mcp";
+    const naming = async (answer: () => Response) => {
+      const asked: string[] = [];
+      const found = await signIn({}, (url) => {
+        asked.push(url.pathname);
+        if (url.pathname === path) return answer();
+        if (url.pathname === "/.well-known/oauth-protected-resource") {
+          return Response.json({ resource: URL_, authorization_servers: [AS] });
+        }
+        return url.pathname === "/mcp"
+          ? new Response("", {
+              status: 401,
+              headers: { "WWW-Authenticate": `Bearer resource_metadata="${new URL(path, URL_)}"` },
+            })
+          : undefined;
+      });
+      return { found, asked: asked.filter((one) => one === path).length };
+    };
+    expect(await naming(() => new Response("", { status: 404 }))).toMatchObject({
+      found: { kind: "found" },
+      asked: 1,
+    });
+    expect(await naming(REDIRECT[1])).toMatchObject({
+      found: { kind: "refused", reason: expect.stringContaining("redirect") },
+      asked: 1,
+    });
+  });
+
   it("refuses when the address the plug named redirects, can't be reached or is for another plug", async () => {
     expect(await pointing(REDIRECT[1])).toMatchObject({
       reason: expect.stringContaining("redirect"),
