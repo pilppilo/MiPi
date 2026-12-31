@@ -7,13 +7,13 @@ Plugs connect MiPi's bots to any remote service that speaks MCP (the Model Conte
 ## Add a plug
 
 1. In **Settings → Plugs**, choose **Add plug**. Under **Quick add**, pick a well-known service from MiPi's built-in directory to fill in its name, address and sign-in (see [The directory](#the-directory)), or leave it on **Other**.
-2. Give it a name and the service's MCP address, starting with `https://`. MiPi uses MCP's Streamable HTTP transport. A service that only offers the older HTTP+SSE transport is refused, with a message saying so.
+2. Give it a name and the service's MCP address, starting with `https://`. MiPi uses MCP's Streamable HTTP transport, up to MCP 2026-07-28. A service that only offers the older HTTP+SSE transport is refused, with a message saying so.
 3. Choose how MiPi signs in:
    - **Nothing**, for a public service.
    - **A Vault secret**, for a service that takes an API key in a header. Add the key in **Settings → Vault** first, as a secret sent the way the service expects (most take `Authorization: Bearer <key>`). The secret must allow `POST` to the plug's address, and its bots must include the bots that will use the plug. Headers that aren't secret, such as a workspace slug, go in **Other headers**; the header the secret itself goes in can't be one of them.
    - **OAuth 2.1**, for a service you sign in to. See [Sign in with OAuth](#sign-in-with-oauth).
 4. Tick the bots that may use it. MiPi is ticked by default. A cobot uses its bot's plugs; a side chat uses none.
-5. Save, then open the plug and choose **Get tools**. MiPi asks the service which tools it offers and keeps that list. Choose **Refresh tools** when the service changes: see [Review changed tools](#review-changed-tools). MiPi reads up to 10 pages of a service's tool list and says so when it had more. A new address clears the plug's tools and starts every tool on the default again.
+5. Save, then open the plug and choose **Get tools**. MiPi asks the service which tools it offers and keeps that list. Choose **Refresh tools** when the service changes: see [Review changed tools](#review-changed-tools). MiPi reads up to 10 pages of a service's tool list and says so when it had more. It also asks anew which version of MCP the service speaks. A service that spoke an older version isn't asked for the newest one on every connection, only at the next refresh or if it turns the older one away. A new address clears the plug's tools and starts every tool on the default again.
 
 ## Add a plug from chat
 
@@ -63,13 +63,13 @@ A service that isn't listed still works: give its HTTPS address.
 2. Open the plug and choose **Connect**. Your browser goes to the service's own sign-in page. Sign in there and allow MiPi.
 3. The service sends you back to **Settings → Plugs**, on the plug, with **Connected** under **Connection**. MiPi lists the plug's tools straight away when the service lets it.
 
-Behind the scenes, MiPi follows MCP's authorization spec: it finds the service's authorization server from the plug's address (RFC 9728, then RFC 8414 or OpenID metadata), picks the client it signs in as, and signs you in with PKCE (S256). Every address a service names must be `https`, a public host, and never MiPi's own, and MiPi never follows a redirect to reach one. A service that doesn't offer PKCE with S256 is refused.
+Behind the scenes, signing in is MiPi's own code and follows MCP's authorization spec; the official MCP client (MIPI-261) speaks only the protocol, and never gets a token, a client secret or a registration. MiPi finds the service's authorization server from the plug's address (RFC 9728, then RFC 8414 or OpenID metadata), picks the client it signs in as, and signs you in with PKCE (S256). Every address a service names must be `https`, a public host, and never MiPi's own, and MiPi never follows a redirect to reach one. When a standard metadata address redirects, fails, or answers with a page, nothing or more than 64 KiB, MiPi tries the next one. A service that doesn't offer PKCE with S256 is refused.
 
 MiPi picks its client in the spec's order:
 
 1. **Your own client**, when you added one under **Advanced**.
 2. **MiPi's client metadata document**, when the authorization server says it takes one (`client_id_metadata_document_supported`) and MiPi is on `https`. MiPi's client ID is then the document's own address, `https://<your MiPi address>/api/plugs/oauth-client.json`, and there's nothing to register: the server fetches the document when you sign in. The document holds no secret, only MiPi's name, its address and its sign-in return address. With Cloudflare Access, that path needs a Bypass policy: see [Cloudflare Access](cloudflare-access.md).
-3. **A client MiPi registers** with the server (RFC 7591), when the server offers that.
+3. **A client MiPi registers** with the server (RFC 7591), when the server offers that. It registers for the same permissions the sign-in asks for. If the server refuses, it tries once more without them.
 4. Otherwise, the service has no one-click sign-in: see **Your own client** below.
 
 When the authorization server says it sends `iss` on its return (RFC 9207), MiPi requires it and checks it names the same server the sign-in started at; any `iss` that names another server is refused, even from a server that didn't say. Either way the code is never used, and Settings (or the chat that started the sign-in) says the sign-in came back from a different server.

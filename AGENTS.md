@@ -70,17 +70,18 @@ Agents work in their own Linux VMs with GitHub and Plane connected; the owner ma
 
 ## Commands
 
-| Command                     | What it does                                                                                                     |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `pnpm check`                | Format, lint, version stamp, ledger, types (app, client, scripts), build, dry-run deploy. Must pass before a PR. |
-| `pnpm test`                 | `pnpm test:node`, then Vitest in workerd: Pi Durable runs for real on DO SQLite; the model is faked.             |
-| `pnpm test:node`            | Only the tests workerd can't run (`test/*.node.ts`), in Node.                                                    |
-| `pnpm format`               | Fix formatting (oxfmt).                                                                                          |
-| `pnpm dev`                  | Local dev server (needs `.dev.vars`).                                                                            |
-| `pnpm changeset`            | Every PR. Use `--empty` when nothing that runs changes.                                                          |
-| `pnpm ledger`               | Open Pi Durable ledger entries and where they live in the code.                                                  |
-| `pnpm upgrade:pi <version>` | The only way to move Pi Durable to another version.                                                              |
-| `pnpm fixture:capture`      | After `pnpm bump` for a release that changes stored data: writes its fixture database (`test/fixtures/db/`).     |
+| Command                     | What it does                                                                                                    |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `pnpm check`                | Format, lint, version stamp, ledger, types (app, client, scripts), build, dry-run deploy. See Git for PR rules. |
+| `pnpm test`                 | `pnpm test:node`, then Vitest in workerd: Pi Durable runs for real on DO SQLite; the model is faked.            |
+| `pnpm test:node`            | Only the tests workerd can't run (`test/*.node.ts`), in Node.                                                   |
+| `pnpm format`               | Fix formatting (oxfmt).                                                                                         |
+| `pnpm dev`                  | Local dev server (needs `.dev.vars`).                                                                           |
+| `pnpm changeset`            | Every PR. Use `--empty` when nothing that runs changes.                                                         |
+| `pnpm bench <command>`      | Compares the speed of two commits (`bench/README.md`). Not part of `pnpm check` or CI.                          |
+| `pnpm ledger`               | Open Pi Durable ledger entries and where they live in the code.                                                 |
+| `pnpm upgrade:pi <version>` | The only way to move Pi Durable to another version.                                                             |
+| `pnpm fixture:capture`      | After `pnpm bump` for a release that changes stored data: writes its fixture database (`test/fixtures/db/`).    |
 
 ## Layout
 
@@ -93,6 +94,7 @@ Agents work in their own Linux VMs with GitHub and Plane connected; the owner ma
 - `src/protocol.ts`: WebSocket command/event protocol and wire validation.
 - `src/client/`: the web door.
 - `scripts/`: deploy, release notes, upgrade, ledger.
+- `bench/`: MiPi Bench, development tooling only. Nothing in `src/` imports it.
 - `docs/pi-durable-ledger.md`: every Pi Durable workaround, use of its internals, deliberate difference, and upstream item MiPi waits on.
 
 ## Code style
@@ -125,7 +127,10 @@ Agents work in their own Linux VMs with GitHub and Plane connected; the owner ma
 ## Git
 
 - Branch from `main`, named after the Plane issue (`mipi-90-…`), or from `mdist` for an MDIST issue (`mdist-6-…`). Never push to `main` or `mdist`.
-- Opening a PR needs `pnpm check` and the full `pnpm test`, both passing. For a small fix after a review, don't wait for the full suite twice: run `pnpm check` and the test files the fix affects (`pnpm exec vitest --run test/foo.test.ts`, or `node --test test/foo.node.ts`), push, and let GitHub run the rest. A fix in shared code (`src/agent/`, `src/protocol.ts`, `vitest.config.ts`, `wrangler.jsonc`) needs a wider run: the tests of what uses it, or the full suite. Say which tests you ran, and call the PR ready only once GitHub is green.
+- For a documentation-only PR, review the rendered Markdown, check changed links and images, and inspect screenshots for private data. Skip `pnpm check` and `pnpm test` locally. This applies only when every change is prose, documentation images, or the accompanying empty changeset. Changes to agent instructions, executable examples, generated inputs, scripts, configuration, workflows or application code follow the full checks below.
+- For every other PR, run `pnpm check` and the full `pnpm test`. Both must pass before opening the PR.
+- For a small fix after review on a PR that requires full checks, don't wait for the full suite twice: run `pnpm check` and the test files the fix affects (`pnpm exec vitest --run test/foo.test.ts`, or `node --test test/foo.node.ts`), push, and let GitHub run the rest. A fix in shared code (`src/agent/`, `src/protocol.ts`, `vitest.config.ts`, `wrangler.jsonc`) needs a wider run: the tests of what uses it, or the full suite.
+- For all PRs, report what you checked and call the PR ready only once GitHub is green.
 - Commit messages say what changed and why. Mention the Plane issue (MIPI-91) in the PR title or body.
 - Don't commit `.dev.vars`, `.wrangler/`, `dist/` or anything with a secret in it.
 
