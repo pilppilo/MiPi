@@ -2,9 +2,20 @@
 
 MiPi is a personal assistant that is always on and belongs to one person. You talk to it from a web page or from Telegram, and it remembers your conversations, keeps track of what matters to you, and reminds you when you ask.
 
-MiPi runs in your own Cloudflare account, so your conversations stay with you and the assistant is available whenever you are.
+MiPi runs in your own Cloudflare account. To answer you, it sends your messages and relevant conversation context to your model provider.
 
 > MiPi is in early alpha. It is used every day by its owner, but expect rough edges and changes between releases.
+
+## Our principles
+
+**Your software. Your infrastructure. Your identity. Your data.**
+
+If the original developers walked away tomorrow, you should still be able to run MiPi, maintain it and take your data with you. That is the test we use when deciding what to build.
+
+- **You control your identity.** You should never need an account with the MiPi project or have to give its developers your name or email address.
+- **Privacy comes first.** No hidden telemetry. Running MiPi should give its developers no access to your conversations, credentials or installation.
+- **You choose what to connect.** Optional services stay off until you enable them. Before you connect one, you should know what it can read or change.
+- **You can take MiPi with you.** We design for portable data and settings. You can [back up and restore your assistant](docs/deployment.md), inspect the source, and [modify and share your own version](LICENSE).
 
 ## What MiPi can do
 
