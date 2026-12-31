@@ -38,9 +38,12 @@ export function chatCloser({ storage, query, close }) {
         : undefined;
     const expiry = query(`SELECT min(expiresAt) AS at FROM ${SESSIONS}`)[0].at ?? undefined;
     const next = Math.min(retry ?? Infinity, expiry ?? Infinity);
-    if (next === Infinity || (armed !== undefined && armed > now && armed <= next)) return;
-    armed = next;
-    void storage.setAlarm(next);
+    if (next === armed) return;
+    // A retry that is already set stays: moving it on with each request could put it off for good.
+    if (retry !== undefined && armed !== undefined && armed > now && armed < next) return;
+    if (next !== Infinity) void storage.setAlarm(next);
+    else if (armed !== undefined) void storage.deleteAlarm();
+    armed = next === Infinity ? undefined : next;
   }
 
   /** One at a time. What ended while it ran is taken by the next round. */
@@ -85,7 +88,10 @@ export function chatCloser({ storage, query, close }) {
       arm();
       await flush();
     },
-    /** Whether a session still counts, read from storage at this moment. */
+    /**
+     * Whether a session still counts, read from storage at this moment. Looks at the session alone, so whatever ends a
+     * device must delete its sessions in the same transaction.
+     */
     live: (id) =>
       query(`SELECT 1 FROM ${SESSIONS} WHERE id = ? AND expiresAt > ?`, id, Date.now()).length > 0,
   };

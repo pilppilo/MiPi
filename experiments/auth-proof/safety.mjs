@@ -1279,14 +1279,34 @@ test("a chat still opening when its session ends doesn't open", async () => {
   await lab.stop();
 });
 
+test("the alarm waits for the next session to run out, and is gone when none is left", async () => {
+  const lab = await installation();
+  const at = lab.at("separate");
+  const alarm = async () => (await at.send("/alarm")).json();
+  const first = cookieOf(await at.claim());
+  const expiry = await alarm();
+  assert.ok(expiry > Date.now() + 86_400_000, "set for when the session runs out");
+  // A stranger's sign-out ends nothing, so it changes nothing.
+  await at.auth("/sign-out", {}, { cookie: "" });
+  assert.equal(await alarm(), expiry);
+  const second = cookieOf(await at.signIn());
+  assert.equal((await at.auth("/sign-out", {}, { cookie: first })).status, 200);
+  await until("no retry is left behind", async () => (await alarm()) > Date.now() + 86_400_000);
+  assert.equal((await at.auth("/sign-out", {}, { cookie: second })).status, 200);
+  // Within the second after which the retry would have run anyway.
+  await until("no alarm is left", async () => (await alarm()) === null, 700);
+  await lab.stop();
+});
+
 test("a client that ignores the close can't use the chat any more", async () => {
   const lab = await installation();
   const at = lab.at("separate");
   const lost = cookieOf(await at.claim());
   const cookie = cookieOf(await at.signIn());
   const chat = await at.chat(lost, { polite: false });
-  const rename = (ownerName) =>
-    chat.send({
+  const other = await at.chat(cookie);
+  const rename = (ownerName, from = chat) =>
+    from.send({
       type: "settings.update",
       requestId: crypto.randomUUID(),
       ownerProfile: { ownerName, timeZone: "Asia/Tokyo" },
@@ -1314,6 +1334,14 @@ test("a client that ignores the close can't use the chat any more", async () => 
   rename("After");
   await new Promise((resolve) => setTimeout(resolve, 500));
   assert.equal((await profile()).ownerName, "Before");
+  // Every open chat is told of a change like this one, but not this chat.
+  rename("Third", other);
+  await until("the other chat hears of it", () =>
+    other.events.some(
+      ({ type, options }) =>
+        type === "options.updated" && options.ownerProfile?.ownerName === "Third",
+    ),
+  );
   assert.equal(chat.events.length, seen, "and it is sent nothing");
   chat.end();
   await lab.stop();

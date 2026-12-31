@@ -98,7 +98,7 @@ function open(ctx, env, { setup = false, chats = false } = {}) {
   const auth = ownerAuth({ ...config, ...(chats ? { during: closer.during } : {}) });
   return {
     closer,
-    isOwner: auth.isOwner,
+    isOwner: (headers) => serve(headers, () => auth.isOwner(headers)),
     session: (headers) => serve(headers, () => auth.session(headers)),
     handle: (request) => serve(request.headers, () => auth.handle(request)),
   };
@@ -126,6 +126,10 @@ class SignIn extends DurableObject {
   }
   alarm() {
     return this.#auth.closer.alarm();
+  }
+  /** When the alarm goes off next, or null. */
+  nextAlarm() {
+    return this.ctx.storage.getAlarm();
   }
 }
 
@@ -255,6 +259,7 @@ export default {
         env,
         (layout === "lifecycle" ? env.FLOW : env.AUTH).getByName("owner"),
       );
+    if (rest[0] === "alarm") return Response.json(await env.AUTH.getByName("owner").nextAlarm());
     if (layout === "lifecycle")
       return await env.FLOW.getByName("owner")
         .fetch(new Request(origin + "/" + rest.join("/"), request))

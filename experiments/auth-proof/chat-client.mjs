@@ -76,7 +76,8 @@ export function openChat(url, cookie, { headers = {}, polite = true } = {}) {
         for (const { opcode, payload } of frames) {
           if (opcode === TEXT) chat.events.push(JSON.parse(payload.toString()));
           if (opcode !== CLOSE) continue;
-          chat.closed = payload.readUInt16BE(0);
+          // A close without a code is 1005 by the protocol.
+          chat.closed = payload.length < 2 ? 1005 : payload.readUInt16BE(0);
           if (polite) socket.end(frame(CLOSE, payload));
         }
       };

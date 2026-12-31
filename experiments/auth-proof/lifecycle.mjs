@@ -84,12 +84,13 @@ export function lifecycle({
     `CREATE TABLE IF NOT EXISTS ${signIns} (session TEXT PRIMARY KEY, credential TEXT NOT NULL)`,
   );
   const take = limiter(query, limits.networks, clock);
-  // The alarm goes with the write: a crash right after can't leave the chats of an ended session open.
-  const atomic = (fn) => {
-    const result = ctx.storage.transactionSync(fn);
-    arm();
-    return result;
-  };
+  // The alarm is part of the transaction: a crash can't leave an ended session's chats open with nothing to close them.
+  const atomic = (fn) =>
+    ctx.storage.transactionSync(() => {
+      const result = fn();
+      arm();
+      return result;
+    });
   const owned = () => query(`SELECT 1 FROM ${devices} LIMIT 1`).length > 0;
   const counts = (credential) =>
     query(`SELECT 1 FROM ${devices} WHERE credential = ?`, credential).length > 0;

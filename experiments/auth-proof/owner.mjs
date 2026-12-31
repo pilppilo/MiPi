@@ -196,7 +196,8 @@ export function ownerAuth({
         if (body === undefined) return no(413, "TOO_LARGE");
         ready = new Request(request.url, { method: "POST", headers: request.headers, body });
       }
-      if (path === "/sign-out")
+      // Without a live session there is none to end, and a stranger must not be able to set the alarm.
+      if (path === "/sign-out" && (await session(ready.headers)) !== undefined)
         return during(async () => {
           const response = await signedIn.handler(ready);
           await fail("signed out");
