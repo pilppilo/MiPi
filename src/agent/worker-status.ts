@@ -20,7 +20,6 @@ import {
   InboxDoc,
   LiveDoc,
   type Tx,
-  UserEntry,
 } from "./pi/durable.ts";
 import { ResetEntry } from "./pi/shared.ts";
 import { Proactive } from "./proactive.ts";
@@ -246,10 +245,10 @@ export class WorkerWatch {
   }
 
   #matters(change: CommitPublication["changes"][number], open: ReadonlySet<number>): boolean {
-    // The owner's next message, or a reset, may put an open chat's finished plan away.
+    // A reset puts away what an open chat kept from before it.
     if (change.type === "entry") {
       const entry = change.value;
-      return open.has(entry.conversationId) && (UserEntry.is(entry) || ResetEntry.is(entry));
+      return open.has(entry.conversationId) && ResetEntry.is(entry);
     }
     if (change.type !== "document") return false;
     if (change.record !== undefined && LIST_KINDS.has(change.record.kind)) return true;

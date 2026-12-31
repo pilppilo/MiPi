@@ -4,6 +4,7 @@
  * replay: the same list finds its own steps again and keeps their ids.
  */
 import { activeAssignmentIds } from "../../../agent/bot-messages.ts";
+import { runWork } from "../../../agent/chat-work.ts";
 import { plainResetSince } from "../../../agent/conversation-summaries.ts";
 import type { ToolRegistration } from "../../../agent/pi/durable.ts";
 import { arr, obj, oneOf, opt, str } from "../../../agent/pi/schema.ts";
@@ -128,12 +129,14 @@ export const updatePlanTool: ToolRegistration = {
           !(await plainResetSince(tx, id, plan.entry));
         return text(readable ? planText(plan.entries) : NO_PLAN);
       }
+      const work = await runWork(tx, id);
       const newest = Number((await tx.latestEntryId(id)) ?? 0);
       const next = withIds(plan, sent);
       plan.entries = next.entries;
       plan.nextId = next.nextId;
       plan.updatedAt = api.now();
       plan.entry = newest;
+      plan.work = [...work];
       if (active.length === 0) delete plan.assignmentIds;
       else plan.assignmentIds = active;
       return text(savedText(sent));

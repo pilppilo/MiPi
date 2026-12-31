@@ -1,10 +1,7 @@
 /** The strip of bots working for the open chat (MIPI-157 PR 4), and the one Stopping state it shares (MIPI-178). */
-import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   activityText,
-  planInChat,
-  ANSWER_WAIT_MS,
   workerApprovals,
   WorkerBox,
   WorkerStatusBar,
@@ -360,48 +357,18 @@ describe("the slim row (MIPI-245)", () => {
     expect(slim(ui.host).getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("keeps an open plan, and the box as it is, while a bot's answer is on its way to the chat", () => {
-    vi.useFakeTimers();
-    try {
-      const idle = { ...own, working: false };
-      const ui = mount(box({ own: idle, workers: [row(6, { kind: "thinking" })] }));
-      const later = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
-      click(slim(ui.host));
-      // The bot is done, and the chat hasn't begun to read its answer.
-      ui.rerender(box({ own: idle }));
-      later(ANSWER_WAIT_MS - 1);
-      expect(slim(ui.host).getAttribute("aria-expanded")).toBe("true");
-      ui.rerender(box({ own }));
-      later(ANSWER_WAIT_MS * 2);
-      expect(slim(ui.host).getAttribute("aria-expanded")).toBe("true");
-      // The chat itself ends, or is stopped: a leftover plan goes at once.
-      ui.rerender(box({ own: idle }));
-      expect(ui.host.textContent).toBe("");
-      // An answer that is held back doesn't keep it either.
-      ui.rerender(box({ own: idle, workers: [row(6, { kind: "thinking" })] }));
-      ui.rerender(box({ own: idle }));
-      expect(ui.host.textContent).not.toBe("");
-      later(ANSWER_WAIT_MS);
-      expect(ui.host.textContent).toBe("");
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("puts a leftover plan away at once when the last bot is stopped, or never began", () => {
+  it("shows the plan the agent sends, also while the chat itself runs nothing, until it is gone (MIPI-282)", () => {
     const idle = { ...own, working: false };
-    const thinking = [row(6, { kind: "thinking" })];
-    const pressed = mount(box({ own: idle, workers: thinking }));
-    pressed.rerender(box({ own: idle, workers: thinking, stopping: new Set([6]) }));
-    pressed.rerender(box({ own: idle }));
-    expect(pressed.host.textContent).toBe("");
-    const elsewhere = mount(box({ own: idle, workers: thinking }));
-    elsewhere.rerender(box({ own: idle, workers: [row(6, { kind: "stopping" })] }));
-    elsewhere.rerender(box({ own: idle }));
-    expect(elsewhere.host.textContent).toBe("");
-    const queued = mount(box({ own: idle, workers: [row(6, { kind: "queued" })] }));
-    queued.rerender(box({ own: idle }));
-    expect(queued.host.textContent).toBe("");
+    const ui = mount(box({ own: idle, workers: [row(6, { kind: "thinking" })] }));
+    click(slim(ui.host));
+    // The bot is done, and the chat hasn't begun to read its answer.
+    ui.rerender(box({ own: idle }));
+    expect(slim(ui.host).getAttribute("aria-expanded")).toBe("true");
+    expect(ui.host.textContent).toContain("Step 2");
+    ui.rerender(box({ own }));
+    expect(slim(ui.host).getAttribute("aria-expanded")).toBe("true");
+    ui.rerender(box());
+    expect(ui.host.textContent).toBe("");
   });
 
   it("opens a single bot's list with its row, Open and Stop in reach", () => {
@@ -413,19 +380,6 @@ describe("the slim row (MIPI-245)", () => {
     expect(host.querySelectorAll(".plan-step")).toHaveLength(2);
     expect(host.querySelector('button[aria-label="Open Coder"]')).not.toBeNull();
     expect(host.querySelector('button[aria-label="Stop Coder"]')).not.toBeNull();
-  });
-
-  it("leaves out a plan with steps left once nothing works for the chat, never a finished one", () => {
-    const idle = { ...own, working: false };
-    expect(planInChat(own, [])).toBe(own);
-    expect(planInChat(idle, [])).toBeUndefined();
-    expect(mount(box({ own: idle })).host.textContent).toBe("");
-    // The chat waits for a bot it gave the work to, or for the owner.
-    expect(planInChat(idle, [row(6, { kind: "queued" })])).toBe(idle);
-    const asks = { ...idle, approval: true };
-    expect(planInChat(asks, [])).toBe(asks);
-    const done = { ...idle, plan: plan("completed", "cancelled") };
-    expect(planInChat(done, [])).toBe(done);
   });
 });
 

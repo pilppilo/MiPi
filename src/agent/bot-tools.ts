@@ -21,6 +21,7 @@ import {
   liveBots,
   liveCobots,
 } from "./bots.ts";
+import { handingOut } from "./chat-work.ts";
 import { connectorsOf } from "./connectors.ts";
 import { bindChannel, ConversationMeta } from "./conversations.ts";
 import { botWorkHold, measureToday, tellHeld } from "./gates.ts";
@@ -558,6 +559,7 @@ async function sendBotWork(
       // On the owner's work only what this run read (MIPI-224): a page from an earlier turn marks no bot.
       const tainted = await outsideContentCounts(tx, api.registry, api.conversationId, inputs);
       const starter = startedBy(inputs);
+      const noteHanded = await handingOut(tx, api.conversationId);
       const assignmentId = work.mode === "steer" ? work.expectedAssignmentId : crypto.randomUUID();
       const input = {
         sender,
@@ -609,7 +611,10 @@ async function sendBotWork(
         );
       }
       work.markSent(receipt, to.id);
-      if (assignmentId !== undefined) receipt.assignmentId = assignmentId;
+      if (assignmentId !== undefined) {
+        receipt.assignmentId = assignmentId;
+        await noteHanded(assignmentId, to.id);
+      }
       return sent();
     }, context)
     .catch((error: unknown): SentWork => {

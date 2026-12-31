@@ -327,6 +327,15 @@ export async function openAssignments(
   return [...(await openWork(tx, worker, parent)).assignments.values()];
 }
 
+/** The assignments `parent` has with `worker`: running, queued, or finished with an answer it hasn't begun to read. */
+export async function openOrUnread(
+  tx: Tx,
+  worker: ConversationId,
+  parent: number,
+): Promise<readonly string[]> {
+  return [...(await parentWork(tx, worker, parent)).assignments.keys()];
+}
+
 /**
  * What an unfinished control is still to do on `worker`, whichever parent began it (MIPI-183), or undefined: abort its
  * run, or hand it a Redirect's replacement, which waits only here (MiPi may be paused) and an archive would drop.

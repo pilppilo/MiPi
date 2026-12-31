@@ -54,7 +54,7 @@ export interface WorkbenchProps {
   readonly onStop?: (conversationId: number) => void;
   /** The conversations being stopped, wherever Stop was pressed (MIPI-178): their cards say "Stopping…". */
   readonly stopping: ReadonlySet<number>;
-  /** The bot's own plan (MIPI-174), also once nothing runs, and whether a run is on. */
+  /** The bot's own plan (MIPI-174), for as long as its work goes on, and whether a run is on. */
   readonly plan?: PlanSummary | undefined;
   readonly working?: boolean;
   /** The bots working for this one (`workersOf`), with their plans. */

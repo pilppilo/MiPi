@@ -108,14 +108,9 @@ describe("what holds MiPi, in the chat header (MIPI-82)", () => {
     mocked.plans = new Map([[2, plan]]);
     expect(render()).not.toContain("worker-box");
     mocked.plans = new Map([[1, plan]]);
-    // Left over: nothing works on it (MIPI-245).
-    expect(render()).not.toContain("worker-box");
-    mocked.workers = [
-      { conversationId: 2, parentId: 1, task: "Help", more: 0, activity: { kind: "queued" } },
-    ];
+    // The agent says when it is over (MIPI-282): also shown while the chat itself runs nothing.
     const html = render();
     mocked.plans = new Map();
-    mocked.workers = [];
     expect(html).toContain("Read them");
     expect(html).toContain("1 of 2");
     expect(html.indexOf("worker-box")).toBeLessThan(html.indexOf("prompt-bar"));
