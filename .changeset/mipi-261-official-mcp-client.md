@@ -2,7 +2,7 @@
 "mipi": minor
 ---
 
-MIPI-261: Plugs run on the official MCP client (`@modelcontextprotocol/client` 2.6.0), so most fixes for a new MCP server come from updating it.
+MIPI-261: Plugs run on the official MCP client (`@modelcontextprotocol/client` 2.6.0), so most fixes for a change in the MCP protocol come from updating it. Signing in stays MiPi's own code.
 
 **Added**
 
@@ -12,7 +12,7 @@ MIPI-261: Plugs run on the official MCP client (`@modelcontextprotocol/client` 2
 
 **Changed**
 
-- The protocol, finding a service's sign-in, registering and building the sign-in link go through the official client, used only in `src/extensions/optional/plugs/sdk/` (lint-enforced). It never sees a token or a client secret: MiPi reads a service's answer to a registration itself, and the Vault still sends every signed-in request and exchanges and renews tokens itself. MiPi's own rules stay: no redirects, public https addresses only, PKCE with S256, capped answers, and nothing left open after a call.
+- Only the protocol goes through the official client, used only in `src/extensions/optional/plugs/sdk/` (lint-enforced). Finding a service's sign-in, registering and building the sign-in link are MiPi's own. The client never sees a token or a client secret: the Vault still sends every signed-in request and exchanges and renews tokens itself. MiPi's own rules stay: no redirects, public https addresses only, PKCE with S256, capped answers, and nothing left open after a call.
 - When a service says that a sign-in lacks permissions, the error says so and to reconnect the plug.
 - A service that only signs in to apps on its own list (Namecheap) is refused with that reason, instead of opening a sign-in page that fails.
 

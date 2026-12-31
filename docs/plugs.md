@@ -63,7 +63,7 @@ A service that isn't listed still works: give its HTTPS address.
 2. Open the plug and choose **Connect**. Your browser goes to the service's own sign-in page. Sign in there and allow MiPi.
 3. The service sends you back to **Settings → Plugs**, on the plug, with **Connected** under **Connection**. MiPi lists the plug's tools straight away when the service lets it.
 
-Behind the scenes, MiPi uses the official MCP client (MIPI-261) and follows MCP's authorization spec: it finds the service's authorization server from the plug's address (RFC 9728, then RFC 8414 or OpenID metadata), picks the client it signs in as, and signs you in with PKCE (S256). Every address a service names must be `https`, a public host, and never MiPi's own, and MiPi never follows a redirect to reach one. A service that doesn't offer PKCE with S256 is refused.
+Behind the scenes, signing in is MiPi's own code and follows MCP's authorization spec; the official MCP client (MIPI-261) speaks only the protocol, and never gets a token, a client secret or a registration. MiPi finds the service's authorization server from the plug's address (RFC 9728, then RFC 8414 or OpenID metadata), picks the client it signs in as, and signs you in with PKCE (S256). Every address a service names must be `https`, a public host, and never MiPi's own, and MiPi never follows a redirect to reach one. When a standard metadata address redirects, fails, or answers with a page, nothing or more than 64 KiB, MiPi tries the next one. A service that doesn't offer PKCE with S256 is refused.
 
 MiPi picks its client in the spec's order:
 
