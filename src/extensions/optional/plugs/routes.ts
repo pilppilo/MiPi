@@ -370,6 +370,9 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
       return error("Unknown sign-in", 500);
     }
   }
+  // From the start, with no hint of what it spoke last: a kept handshake would hide that the server speaks a newer
+  // protocol by now (MIPI-274).
+  forgetSession(sessionKey(plug));
   const listed = await listTools(sessionKey(plug), plug.url, post, staticHeadersOf(plug));
   switch (listed.kind) {
     case "tools":
@@ -403,10 +406,11 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
     // The first list is kept as it comes: there is nothing yet to compare, and every tool starts on the default.
     // A later one that changes nothing only notes when MiPi looked.
     const first = doc.fetchedAt === undefined;
+    // What it speaks isn't up for review: the next handshake opens with it, whatever the owner says to the tools.
+    doc.protocolVersion = listed.protocolVersion;
     if (first || !hasChanges(diff)) {
       if (first) doc.tools = kept;
       doc.fetchedAt = Date.now();
-      doc.protocolVersion = listed.protocolVersion;
       if (first) {
         plugs.plugs[index] = {
           ...current,
@@ -415,7 +419,7 @@ async function refresh(id: string, context: ExtensionRouteContext): Promise<Resp
       }
       return { kind: first ? ("saved" as const) : ("unchanged" as const), diff };
     }
-    // Anything added, removed or changed waits for the owner: nothing is kept yet.
+    // Anything added, removed or changed waits for the owner: none of the tools is kept yet.
     return { kind: "review" as const, diff, base: JSON.stringify(before), current };
   }, BACKGROUND_CONTEXT);
   const common = {
@@ -522,7 +526,8 @@ async function acceptReview(
     const diff = diffTools(current, before, review.tools, publicWriteToolsOf(current));
     doc.tools = plain(review.tools) as CachedTool[];
     doc.fetchedAt = Date.now();
-    doc.protocolVersion = review.protocolVersion;
+    // Not its protocol version: the refresh saved that, and a call may have found a newer one since (MIPI-274).
+    const protocolVersion = doc.protocolVersion ?? review.protocolVersion;
     const toolPermissions = acceptedPermissions(
       current,
       review.tools,
@@ -531,7 +536,12 @@ async function acceptReview(
       askPublicWrite === true ? diff.added : [],
     );
     plugs.plugs[index] = { ...current, toolPermissions, updatedAt: Date.now() };
-    return { kind: "kept" as const, diff, toolPermissions: plain(toolPermissions) };
+    return {
+      kind: "kept" as const,
+      diff,
+      toolPermissions: plain(toolPermissions),
+      protocolVersion,
+    };
   }, BACKGROUND_CONTEXT);
   switch (result.kind) {
     case "missing":
@@ -547,7 +557,7 @@ async function acceptReview(
         toolPermissions: result.toolPermissions,
         dropped: review.dropped,
         more: review.more,
-        protocolVersion: review.protocolVersion,
+        protocolVersion: result.protocolVersion,
         tools: review.tools.map(({ name, description }) => ({ name, description })),
       };
       return json(answer);
@@ -764,7 +774,10 @@ async function oauthCallback(
       auth: { ...current.auth, secretId: saved.id },
       updatedAt: Date.now(),
     };
-    const fetched = (await tx.doc(PlugTools, plug.id, null)).fetchedAt !== undefined;
+    const tools = await tx.doc(PlugTools, plug.id, null);
+    // Another sign-in may reach another server: ask what it speaks.
+    delete tools.protocolVersion;
+    const fetched = tools.fetchedAt !== undefined;
     return { kind: "linked" as const, replaced, bots: [...current.bots], fetched };
   }, BACKGROUND_CONTEXT);
   if (linked.kind === "moved") {
@@ -970,6 +983,7 @@ async function oauthDisconnect(id: string, context: ExtensionRouteContext): Prom
     const { secretId: dropped, ...auth } = current.auth;
     const next: PlugConfig = { ...current, auth, updatedAt: Date.now() };
     doc.plugs[index] = next;
+    delete (await tx.doc(PlugTools, id, null)).protocolVersion;
     return { kind: "signed-out" as const, dropped, plug: plain(next), before: current };
   }, BACKGROUND_CONTEXT);
   switch (result.kind) {

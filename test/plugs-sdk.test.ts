@@ -401,6 +401,142 @@ describe("what the client gets wrong for MiPi", () => {
   });
 });
 
+describe("a server whose protocol MiPi knows (MIPI-274)", () => {
+  const OLD = "2025-11-25";
+  /** One tool call with no kept handshake, as after an eviction; `spoke` is what the last refresh stored. */
+  const call = (key: string, post: McpPost, spoke?: string) =>
+    mcpRequest(key, URL_, post, "tools/call", { name: "a" }, {}, undefined, undefined, spoke);
+  const COMPLETE = { resultType: "complete", content: [], ttlMs: 0, cacheScope: "private" };
+
+  it("isn't asked for the newest protocol when it spoke an older one last", async () => {
+    for (const [spoke, first] of [
+      [OLD, "initialize"],
+      ["2025-03-26", "initialize"],
+      // Nothing known, or the newest: asked as ever.
+      [undefined, "server/discover"],
+      ["", "server/discover"],
+      ["2026-07-28", "server/discover"],
+    ] as const) {
+      const server = older((rpc) => json(rpc, { result: { content: [] } }));
+      forgetSession("known");
+      expect(await call("known", server.post, spoke)).toMatchObject({ kind: "result" });
+      expect([spoke, server.methods()[0]]).toEqual([spoke, first]);
+      expect(server.methods()).toHaveLength(first === "initialize" ? 3 : 4);
+    }
+  });
+
+  it("is found on the newest protocol at once when it turns initialize away", async () => {
+    const refusals: Record<string, (rpc: Rpc) => McpHttpReply> = {
+      "an error": (rpc) => json(rpc, { error: { code: -32601, message: "no" } }),
+      "a version MiPi doesn't speak": (rpc) =>
+        json(rpc, { result: { protocolVersion: "2031-01-01", capabilities: {} } }),
+      "400": () => status(400),
+      "404": () => status(404),
+      "405": () => status(405),
+    };
+    for (const [name, refusal] of Object.entries(refusals)) {
+      const server = newer(() => COMPLETE);
+      const seen: string[] = [];
+      const post: McpPost = async (body, headers) => {
+        const rpc = JSON.parse(body) as Rpc;
+        seen.push(rpc.method);
+        return rpc.method === "initialize" ? refusal(rpc) : server.post(body, headers);
+      };
+      forgetSession(name);
+      expect([name, await call(name, post, OLD)]).toMatchObject([
+        name,
+        { kind: "result", protocolVersion: "2026-07-28" },
+      ]);
+      // `initialize` once only.
+      expect([name, seen]).toEqual([name, ["initialize", "server/discover", "tools/call"]]);
+    }
+  });
+
+  it("is asked nothing more when the refusal says nothing of the protocol", async () => {
+    const page: McpHttpReply = {
+      kind: "response",
+      status: 200,
+      headers: [["content-type", "text/html"]],
+      body: "<html></html>",
+      cut: false,
+    };
+    const endings: Record<string, McpHttpReply> = {
+      "the Vault asks": { kind: "ask" },
+      "the Vault refuses": { kind: "refused", reason: "not this bot" },
+      "no answer in time": { kind: "failed", reason: "no answer within 10 seconds" },
+      "a redirect": status(302),
+      "a page": page,
+      ...Object.fromEntries([401, 403, 408, 429, 500, 503].map((code) => [code, status(code)])),
+    };
+    for (const [name, ending] of Object.entries(endings)) {
+      const seen: string[] = [];
+      forgetSession(name);
+      const outcome = await call(
+        name,
+        async (body) => {
+          seen.push((JSON.parse(body) as Rpc).method);
+          return ending;
+        },
+        OLD,
+      );
+      expect([name, seen]).toEqual([name, ["initialize"]]);
+      expect(["ask", "failed", "refused"]).toContain(outcome.kind);
+      // The call itself never went out.
+      expect(outcome).not.toHaveProperty("mayHaveRun");
+    }
+  });
+
+  it("says what initialize came to when it speaks neither, and passes the Vault's ask on", async () => {
+    let seen: string[] = [];
+    const answering = (probe: McpHttpReply) => async (body: string) => {
+      const { method } = JSON.parse(body) as Rpc;
+      seen.push(method);
+      return method === "initialize" ? status(400) : probe;
+    };
+    // A redirect says nothing of the sign-in, handed back as it is or refused by the sender.
+    const redirected: McpHttpReply = { kind: "refused", reason: "a redirect", sent: true };
+    for (const probe of [status(400), status(404), status(503), status(302), redirected]) {
+      seen = [];
+      forgetSession("neither");
+      expect(await call("neither", answering(probe), OLD)).toEqual({
+        kind: "failed",
+        reason: "the server answered 400",
+      });
+      // Never `initialize` a second time.
+      expect(seen).toEqual(["initialize", "server/discover"]);
+    }
+    forgetSession("asks");
+    expect(await call("asks", answering({ kind: "ask" }), OLD)).toEqual({ kind: "ask" });
+    // A refused sign-in is what to fix, so it isn't hidden behind the 400.
+    const scope: [string, string][] = [["www-authenticate", 'Bearer error="insufficient_scope"']];
+    for (const [probe, reason] of [
+      [status(401), "refused MiPi's sign-in (401)"],
+      [status(403, scope), "needs more permissions"],
+      [{ kind: "refused", reason: "not this bot" }, "not this bot"],
+    ] as const) {
+      forgetSession("refused");
+      expect(await call("refused", answering(probe), OLD)).toEqual({
+        kind: "refused",
+        reason: expect.stringContaining(reason),
+      });
+    }
+  });
+
+  it("shares one handshake among calls that start together, both steps of it", async () => {
+    const server = newer(() => COMPLETE);
+    forgetSession("together");
+    const outcomes = await Promise.all([1, 2, 3].map(() => call("together", server.post, OLD)));
+    expect(outcomes.map(({ kind }) => kind)).toEqual(["result", "result", "result"]);
+    expect(server.seen).toEqual([
+      "initialize",
+      "server/discover",
+      "tools/call",
+      "tools/call",
+      "tools/call",
+    ]);
+  });
+});
+
 describe("a site that isn't an MCP server", () => {
   it("is refused after one request each way", async () => {
     const asked: string[] = [];

@@ -13,7 +13,7 @@ Plugs connect MiPi's bots to any remote service that speaks MCP (the Model Conte
    - **A Vault secret**, for a service that takes an API key in a header. Add the key in **Settings → Vault** first, as a secret sent the way the service expects (most take `Authorization: Bearer <key>`). The secret must allow `POST` to the plug's address, and its bots must include the bots that will use the plug. Headers that aren't secret, such as a workspace slug, go in **Other headers**; the header the secret itself goes in can't be one of them.
    - **OAuth 2.1**, for a service you sign in to. See [Sign in with OAuth](#sign-in-with-oauth).
 4. Tick the bots that may use it. MiPi is ticked by default. A cobot uses its bot's plugs; a side chat uses none.
-5. Save, then open the plug and choose **Get tools**. MiPi asks the service which tools it offers and keeps that list. Choose **Refresh tools** when the service changes: see [Review changed tools](#review-changed-tools). MiPi reads up to 10 pages of a service's tool list and says so when it had more. A new address clears the plug's tools and starts every tool on the default again.
+5. Save, then open the plug and choose **Get tools**. MiPi asks the service which tools it offers and keeps that list. Choose **Refresh tools** when the service changes: see [Review changed tools](#review-changed-tools). MiPi reads up to 10 pages of a service's tool list and says so when it had more. It also asks anew which version of MCP the service speaks. A service that spoke an older version isn't asked for the newest one on every connection, only at the next refresh or if it turns the older one away. A new address clears the plug's tools and starts every tool on the default again.
 
 ## Add a plug from chat
 

@@ -8,6 +8,8 @@
  * - **The handshake is kept, not the client.** A kept 2025 handshake is played back to the next client from memory, so it
  *   knows what the server can do without asking again. A bare `sessionId` would skip the handshake, and the client would
  *   then think that the server has no tools. A 2026-07-28 server has no session: its `server/discover` answer is kept.
+ * - **A known older server isn't asked for the newest protocol again** (MIPI-274). The caller says what the plug spoke last,
+ *   as a hint: MiPi opens with `initialize`, and asks for the newest only when the server turns that away.
  * - **An answer is found before the client sees it.** The client would wait out its timeout for an answer that a finished
  *   body doesn't hold, and would reconnect to a stream that ended early. The wire reads the whole body, hands over the one
  *   answer in it, and stops there when it has none.
@@ -26,6 +28,7 @@ import { MIPI_VERSION } from "../../../../version.ts";
 import {
   clipped,
   findAnswer,
+  INITIALIZE_VERSION,
   type McpHttpReply,
   type McpOutcome,
   type McpPost,
@@ -317,13 +320,7 @@ function failure(wire: Wire): McpOutcome {
 
 type Opened = McpOutcome | { readonly kind: "open"; readonly kept: Kept };
 
-async function shakeHands(
-  url: string,
-  post: McpPost,
-  extra: Readonly<Record<string, string>>,
-  mode: Mode = "auto",
-): Promise<Opened> {
-  const wire = new Wire(post, extra);
+async function shakeHands(url: string, wire: Wire, mode: Mode = "auto"): Promise<Opened> {
   try {
     return await withClient(
       url,
@@ -354,9 +351,55 @@ async function shakeHands(
   }
 }
 
+/** Only the newest protocol, for a server that turned `initialize` away: `auto` could send that a second time. */
+const askNewest = (url: string, wire: Wire): Promise<Opened> =>
+  shakeHands(url, wire, { pin: PROTOCOL_VERSIONS[0] });
+
 /** Whether a server that turned `initialize` away speaks the newest protocol, asked unsigned. Keeps nothing. */
 export const speaksNewest = async (url: string, post: McpPost): Promise<boolean> =>
-  (await shakeHands(url, post, {}, { pin: PROTOCOL_VERSIONS[0] })).kind === "open";
+  (await askNewest(url, new Wire(post, {}))).kind === "open";
+
+/** Statuses that say nothing of the protocol: the sign-in, or a server that is busy. */
+const NOT_THE_PROTOCOL: ReadonlySet<number> = new Set([401, 403, 408, 429]);
+
+/**
+ * Whether the server itself turned `initialize` away, as one that has moved on to a newer protocol does. Not when the Vault
+ * asked or refused, nothing came back, the sign-in failed, it redirected, or it had trouble.
+ */
+function turnedInitializeAway({ last }: Wire): boolean {
+  if (last?.method !== "initialize" || last.reply.kind !== "response") return false;
+  const { status } = last.reply;
+  if (status >= 400) return status < 500 && !NOT_THE_PROTOCOL.has(status);
+  // It answered, with an error or a handshake the client can't use.
+  return last.found?.kind === "message";
+}
+
+/** Whether it was refused before it was sent, as the Vault does, or the server refused the sign-in it came with. */
+const signInRefused = ({ last }: Wire): boolean =>
+  (last?.reply.kind === "refused" && last.reply.sent !== true) ||
+  (last?.reply.kind === "response" && (last.reply.status === 401 || last.reply.status === 403));
+
+/** Whether a version has an `initialize`. Versions are dates, so an older one sorts first. */
+const isOlder = (version: string | undefined): boolean =>
+  version !== undefined && version !== "" && version <= INITIALIZE_VERSION;
+
+/** A new handshake: the older one first with a server that spoke it last (`spoke`), else the newest first. */
+async function greet(
+  url: string,
+  post: McpPost,
+  extra: Readonly<Record<string, string>>,
+  spoke: string | undefined,
+): Promise<Opened> {
+  const wire = new Wire(post, extra);
+  if (!isOlder(spoke)) return shakeHands(url, wire);
+  const older = await shakeHands(url, wire, "legacy");
+  if (older.kind === "open" || !turnedInitializeAway(wire)) return older;
+  const probe = new Wire(post, extra);
+  const newest = await askNewest(url, probe);
+  // The Vault's ask is the owner's to answer, and a refused sign-in is what to fix. Otherwise it speaks neither, and
+  // what it said to `initialize` tells more.
+  return newest.kind === "open" || newest.kind === "ask" || signInRefused(probe) ? newest : older;
+}
 
 /**
  * A plug's handshake: the kept one, the one another call is making now, or a new one. One that another call started is
@@ -368,6 +411,7 @@ async function open(
   url: string,
   post: McpPost,
   extra: Readonly<Record<string, string>>,
+  spoke: string | undefined,
 ): Promise<Opened> {
   // Twice: when the first one fails, the calls that waited for it share the next one too, instead of racing their own.
   for (let wait = 0; wait < 2; wait++) {
@@ -378,7 +422,7 @@ async function open(
     const shared = await inFlight;
     if (shared.kind === "open") return shared;
   }
-  const mine = shakeHands(url, post, extra);
+  const mine = greet(url, post, extra, spoke);
   opening.set(key, mine);
   try {
     const opened = await mine;
@@ -414,7 +458,8 @@ const ANY_RESULT: StandardSchemaV1<unknown, unknown> = {
 
 /**
  * One MCP request to a plug: shakes hands when there is no kept handshake, and once more when the server forgot its
- * session. `watch` hears of the request itself, never of a handshake.
+ * session. `watch` hears of the request itself, never of a handshake. `spoke` is the protocol version the plug spoke last,
+ * when that is known: only a hint for how to open.
  */
 export async function mcpRequest(
   key: string,
@@ -425,9 +470,11 @@ export async function mcpRequest(
   extra: Readonly<Record<string, string>> = {},
   maxRawBytes?: number,
   watch?: SendWatch,
+  spoke?: string,
 ): Promise<McpOutcome> {
+  let last = spoke;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const opened = await open(key, url, post, extra);
+    const opened = await open(key, url, post, extra, last);
     if (opened.kind !== "open") return notSent(opened);
     const { kept } = opened;
     const wire = new Wire(post, extra, {
@@ -470,6 +517,7 @@ export async function mcpRequest(
         await watch?.turnedAway();
         // Only this one: a call beside it may have opened a new session already.
         if (sessions.get(key) === kept) sessions.delete(key);
+        last = kept.protocolVersion;
         continue;
       }
       const found = wire.last?.found;
