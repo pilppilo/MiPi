@@ -29,13 +29,8 @@ import {
   ScheduledReminder,
 } from "../src/extensions/builtin/reminders/reminder-task.ts";
 import { plugsExtension } from "../src/extensions/optional/plugs/index.ts";
-import {
-  forgetSession,
-  type McpPost,
-  mcpRequest,
-  publicPost,
-  sessionKey,
-} from "../src/extensions/optional/plugs/mcp.ts";
+import { type McpPost, publicPost, sessionKey } from "../src/extensions/optional/plugs/mcp.ts";
+import { forgetSession, mcpRequest } from "../src/extensions/optional/plugs/sdk/mcp-client.ts";
 import { PlugsDoc, PlugTools } from "../src/extensions/optional/plugs/state.ts";
 import { endingOf, vaultPost } from "../src/extensions/optional/plugs/tools.ts";
 import {
@@ -421,10 +416,19 @@ describe("how a plug call ended", () => {
     );
 
   const request = async (post: McpPost, told: string[] = []) => {
-    const outcome = await mcpRequest("k", post, "tools/call", {}, {}, undefined, {
-      sending: async () => void told.push("sending"),
-      turnedAway: async () => void told.push("turned away"),
-    });
+    const outcome = await mcpRequest(
+      "k",
+      "https://mcp.example/mcp",
+      post,
+      "tools/call",
+      {},
+      {},
+      undefined,
+      {
+        sending: async () => void told.push("sending"),
+        turnedAway: async () => void told.push("turned away"),
+      },
+    );
     return { ending: endingOf(outcome), told, outcome };
   };
   const ended = async (post: McpPost) => {

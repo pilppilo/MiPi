@@ -50,7 +50,9 @@ import { actionOf } from "../../../lib/change-line.ts";
 import { MAY_HAVE_RUN, SERVICE } from "../../../lib/failed-call.ts";
 import { attribute, clip, defang } from "../../../lib/fence.ts";
 import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
-import { type McpOutcome, type McpPost, mcpRequest, publicPost, sessionKey } from "./mcp.ts";
+import { type McpOutcome, type McpPost, publicPost, sessionKey } from "./mcp.ts";
+import { newerVersion, noteVersion } from "./ops.ts";
+import { mcpRequest } from "./sdk/mcp-client.ts";
 import { callReads, toolReads } from "./reads.ts";
 import {
   argumentProblem,
@@ -273,12 +275,16 @@ function changeMark(decision: PlugDecision): string {
   }
 }
 
+/** What MiPi keeps of a plug's last tool list: its tools, and the protocol version it spoke. */
+const listedOf = (api: ToolExecutionApi, context: Context, plug: PlugConfig) =>
+  api.commit(async (tx) => plain(await tx.doc(PlugTools, plug.id, null)), context);
+
 async function toolsOf(
   api: ToolExecutionApi,
   context: Context,
   plug: PlugConfig,
 ): Promise<readonly CachedTool[]> {
-  return api.commit(async (tx) => plain((await tx.doc(PlugTools, plug.id, null)).tools), context);
+  return (await listedOf(api, context, plug)).tools;
 }
 
 export const plugListTool: ToolRegistration = {
@@ -677,7 +683,8 @@ async function callPlug(
     }
   }
 
-  const tool = (await toolsOf(api, context, plug)).find(({ name }) => name === call.tool);
+  const listed = await listedOf(api, context, plug);
+  const tool = listed.tools.find(({ name }) => name === call.tool);
   if (tool === undefined) {
     return toolText(
       `${plug.name} has no tool "${clip(call.tool, 80)}": see plug_list. If the service added it, the owner refreshes the plug in Settings → Plugs.`,
@@ -801,12 +808,14 @@ async function callPlug(
       });
   const outcome = await mcpRequest(
     sessionKey(plug),
+    plug.url,
     post,
     "tools/call",
     { name: tool.name, arguments: toolArgs },
     staticHeadersOf(plug),
     MAX_EXTENDED_RAW_BYTES,
     note,
+    listed.protocolVersion,
   );
   const ending = endingOf(outcome);
   await note?.ended(ending);
@@ -816,8 +825,16 @@ async function callPlug(
   // A signed-in plug's answer is private data from its host (MIPI-119), recorded before the model reads it with
   // where it came from as the plug stands now (MIPI-154). A plug set to public results only records nothing.
   const source = plugOriginSource(plug);
-  if (source !== undefined && (outcome.kind === "result" || outcome.kind === "error")) {
-    await api.commit((tx) => recordOrigin(tx, api.conversationId, host, source), context);
+  const origin = outcome.kind === "result" || outcome.kind === "error" ? source : undefined;
+  const spoke =
+    outcome.kind === "result" && newerVersion(outcome.protocolVersion, listed.protocolVersion)
+      ? outcome.protocolVersion
+      : undefined;
+  if (origin !== undefined || spoke !== undefined) {
+    await api.commit(async (tx) => {
+      if (origin !== undefined) await recordOrigin(tx, api.conversationId, host, origin);
+      if (spoke !== undefined) await noteVersion(tx, plug, spoke);
+    }, context);
   }
   switch (outcome.kind) {
     case "ask": {
