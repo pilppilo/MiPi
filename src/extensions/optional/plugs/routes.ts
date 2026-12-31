@@ -526,7 +526,8 @@ async function acceptReview(
     const diff = diffTools(current, before, review.tools, publicWriteToolsOf(current));
     doc.tools = plain(review.tools) as CachedTool[];
     doc.fetchedAt = Date.now();
-    doc.protocolVersion = review.protocolVersion;
+    // Not its protocol version: the refresh saved that, and a call may have found a newer one since (MIPI-274).
+    const protocolVersion = doc.protocolVersion ?? review.protocolVersion;
     const toolPermissions = acceptedPermissions(
       current,
       review.tools,
@@ -535,7 +536,12 @@ async function acceptReview(
       askPublicWrite === true ? diff.added : [],
     );
     plugs.plugs[index] = { ...current, toolPermissions, updatedAt: Date.now() };
-    return { kind: "kept" as const, diff, toolPermissions: plain(toolPermissions) };
+    return {
+      kind: "kept" as const,
+      diff,
+      toolPermissions: plain(toolPermissions),
+      protocolVersion,
+    };
   }, BACKGROUND_CONTEXT);
   switch (result.kind) {
     case "missing":
@@ -551,7 +557,7 @@ async function acceptReview(
         toolPermissions: result.toolPermissions,
         dropped: review.dropped,
         more: review.more,
-        protocolVersion: review.protocolVersion,
+        protocolVersion: result.protocolVersion,
         tools: review.tools.map(({ name, description }) => ({ name, description })),
       };
       return json(answer);

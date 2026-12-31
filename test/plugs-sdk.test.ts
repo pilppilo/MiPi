@@ -493,10 +493,12 @@ describe("a server whose protocol MiPi knows (MIPI-274)", () => {
       seen.push(method);
       return method === "initialize" ? status(400) : probe;
     };
-    for (const probe of [400, 404, 503]) {
+    // A redirect says nothing of the sign-in, handed back as it is or refused by the sender.
+    const redirected: McpHttpReply = { kind: "refused", reason: "a redirect", sent: true };
+    for (const probe of [status(400), status(404), status(503), status(302), redirected]) {
       seen = [];
       forgetSession("neither");
-      expect(await call("neither", answering(status(probe)), OLD)).toEqual({
+      expect(await call("neither", answering(probe), OLD)).toEqual({
         kind: "failed",
         reason: "the server answered 400",
       });

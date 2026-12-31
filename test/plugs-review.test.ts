@@ -520,4 +520,24 @@ describe("Settings → Plugs refresh review", () => {
       await dispatch(request(`/api/plugs/${id}`, "DELETE"));
       expect(await note(moved, "2026-07-28")).toBeUndefined();
     }));
+
+  it("keeps a newer protocol found while the tools waited, when the owner accepts them (MIPI-274)", () =>
+    withAgent("accept-newer", async ({ dispatch, harness, tools }) => {
+      const { id, refreshed } = await changedPlug(dispatch, tools);
+      expect(refreshed.json).toMatchObject({ kind: "review", protocolVersion: "2025-06-18" });
+      await harness.commit(async (tx) => {
+        const plug = (await tx.doc(PlugsDoc)).plugs.find((one) => one.id === id)!;
+        await noteVersion(tx, JSON.parse(JSON.stringify(plug)) as PlugConfig, "2026-07-28");
+      }, ctx);
+      const accepted = await dispatch(
+        request(`/api/plugs/${id}/refresh/accept`, "POST", {
+          previewToken: refreshed.json!["previewToken"],
+        }),
+      );
+      expect(accepted).toMatchObject({
+        status: 200,
+        json: { kind: "saved", protocolVersion: "2026-07-28" },
+      });
+      expect((await kept(harness, id)).protocolVersion).toBe("2026-07-28");
+    }));
 });

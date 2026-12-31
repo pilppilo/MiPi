@@ -374,9 +374,9 @@ function turnedInitializeAway({ last }: Wire): boolean {
   return last.found?.kind === "message";
 }
 
-/** Whether the Vault refused to send it, or the server refused the sign-in it came with. */
+/** Whether it was refused before it was sent, as the Vault does, or the server refused the sign-in it came with. */
 const signInRefused = ({ last }: Wire): boolean =>
-  last?.reply.kind === "refused" ||
+  (last?.reply.kind === "refused" && last.reply.sent !== true) ||
   (last?.reply.kind === "response" && (last.reply.status === 401 || last.reply.status === 403));
 
 /** Whether a version has an `initialize`. Versions are dates, so an older one sorts first. */
