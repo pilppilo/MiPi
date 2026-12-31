@@ -13,6 +13,7 @@ import { getMigrations } from "better-auth/db/migration";
 import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { origin } from "./auth.mjs";
+import { openChat } from "./chat-client.mjs";
 import { device } from "./device.mjs";
 import { network } from "./lifecycle.mjs";
 import { MODEL_TABLES, PREFIX, models, passkeys } from "./owner.mjs";
@@ -49,6 +50,7 @@ const bundle = await build({
   logLevel: "error",
 });
 
+const NAME = "safety";
 const labs = new Set();
 after(async () => {
   for (const lab of labs) await lab.stop();
@@ -67,9 +69,12 @@ async function installation(limits = LOOSE) {
         : createHash("sha256").update(provisioned.ticket).digest("hex");
     mf = new Miniflare(
       convertV4MiniflareOptions({
+        name: NAME,
         cf: false,
         modules: true,
         script: bundle.outputFiles[0].text,
+        // Nothing in here may reach the network: MiPi would ask its model provider for the model list.
+        outboundService: () => new Response(null, { status: 503 }),
         compatibilityDate: "2026-09-23",
         resourcePersistencePath: files,
         durableObjects: {
@@ -85,10 +90,8 @@ async function installation(limits = LOOSE) {
           SECRET: secret,
           INSTALLER: installer,
           LIMITS: JSON.stringify(limits),
-          MIPI_OWNER: "owner",
           MIPI_ENV: "production",
           MIPI_MODEL: "deepseek-v4.1-flash",
-          MIPI_TIMEZONE: "America/Chicago",
           MIPI_PROFILE: "default",
           MIPI_DAILY_RUN_CAP: "0",
           MIPI_DAILY_SPEND_CAP: "0",
@@ -110,19 +113,22 @@ async function installation(limits = LOOSE) {
       await mf.dispose();
       await start();
     },
-    /** Reads the passkey-only object's own database. Only after `stop`. */
-    stored: (sql) => {
+    /** Takes the agent out of memory with its chats left open, as Cloudflare does with one that is idle. */
+    hibernate: () =>
+      mf.unsafeEvictDurableObject(NAME, "Agent", { name: "default", webSockets: "hibernate" }),
+    /** Reads the database of one sign-in object, the passkey-only one unless `table` is the other's. Only after `stop`. */
+    stored: (sql, table = "tickets") => {
       for (const file of readdirSync(files, { recursive: true })) {
         if (!file.endsWith(".sqlite")) continue;
         const db = new DatabaseSync(join(files, file));
         try {
-          if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(`${PREFIX}tickets`))
+          if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(PREFIX + table))
             return db.prepare(sql).all();
         } finally {
           db.close();
         }
       }
-      throw new Error("No passkey-only database");
+      throw new Error(`No database with ${table}`);
     },
     at: (layout) => {
       const send = (path, init) => fetch(`${base}/${layout}${path}`, init);
@@ -145,6 +151,7 @@ async function installation(limits = LOOSE) {
         send,
         auth,
         admin,
+        chat: (cookie, options) => openChat(`${base}/${layout}/chat`, cookie, options),
         claim: (headers = {}, body = owner) =>
           auth("/sign-up/email", body, { "x-installer": installer, ...headers }),
         signIn: (password = owner.password, headers = {}) =>
@@ -1150,4 +1157,203 @@ test("two devices removing each other at the same time leave one that works", as
   for (const phone of phones) signIns.push((await login(phone)).status);
   assert.equal(signIns.filter((status) => status === 200).length, 1, signIns.join());
   await lab.stop();
+});
+
+// ---- 8. Open chats end with their session ----
+/** Waits until `check` holds, and fails with `what` when it doesn't in time. */
+async function until(what, check, ms = 5_000) {
+  for (const end = Date.now() + ms; Date.now() < end;) {
+    if (await check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.fail(`Not in time: ${what}`);
+}
+const signedOut = (chat, ms) => until("the chat closes with 4401", () => chat.closed === 4401, ms);
+
+test("only the owner's session opens a chat, and signing out closes that session's chats alone", async () => {
+  const lab = await installation();
+  const at = lab.at("separate");
+  const phone = cookieOf(await at.claim());
+  const laptop = cookieOf(await at.signIn());
+  assert.equal((await at.chat("")).status, 401);
+  assert.equal((await at.chat(phone, { headers: { origin: "https://wrong.test" } })).status, 403);
+  // Whose chat it is, is the Worker's word and not the client's.
+  const claimsOther = { headers: { "x-mipi-session": "someone else's" } };
+  const phones = [await at.chat(phone), await at.chat(phone, claimsOther)];
+  const other = await at.chat(laptop);
+  for (const chat of [...phones, other]) {
+    assert.equal(chat.status, 101);
+    await until("the first snapshot", () => chat.events.length > 0);
+  }
+  // Which session a chat belongs to must outlast the agent's memory.
+  await lab.hibernate();
+  assert.equal((await at.auth("/sign-out", {}, { cookie: phone })).status, 200);
+  for (const chat of phones) await signedOut(chat);
+  assert.equal((await at.chat(phone)).status, 401);
+  assert.equal(other.closed, undefined);
+  assert.equal((await at.chat(laptop)).status, 101);
+  await lab.stop();
+  assert.equal(lab.stored(`SELECT count(*) AS n FROM ${PREFIX}ended`, "owner")[0].n, 0);
+});
+
+test("removing a device and recovering close the chats they sign out", async () => {
+  const lab = await installation();
+  const { codes, enrollment, login, listed, remove, claimed } = passkeyFlow(lab);
+  const { chat } = lab.at("lifecycle");
+  const [keep, lost, next] = [device("owner.test"), device("owner.test"), device("owner.test")];
+  const cookie = await claimed(keep);
+  assert.equal((await (await enrollment(lost, { cookie }))()).status, 204);
+  const mine = await chat(cookie);
+  const theirs = await chat(cookieOf(await login(lost)));
+  assert.deepEqual([mine.status, theirs.status], [101, 101]);
+  const { id } = (await (await listed(cookie)).json()).find((d) => !d.current);
+  assert.equal((await remove(cookie, id)).status, 200);
+  await signedOut(theirs);
+  assert.equal(mine.closed, undefined);
+  const [code] = await (await codes(cookie)).json();
+  assert.equal((await (await enrollment(next, { "x-recovery": code }))()).status, 204);
+  await signedOut(mine);
+  await lab.stop();
+});
+
+test("a chat closes when its session runs out, with no request to notice it", async () => {
+  const lab = await installation({ ...LOOSE, session: 3 });
+  const at = lab.at("separate");
+  const chat = await at.chat(cookieOf(await at.claim()));
+  assert.equal(chat.status, 101);
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  assert.equal(chat.closed, undefined);
+  await signedOut(chat);
+  await lab.stop();
+});
+
+test("a crash right after a session ended still closes its chats, with no request to wake sign-in", async (t) => {
+  await t.test("Better Auth ended it, at sign-out", async () => {
+    const lab = await installation();
+    const at = lab.at("separate");
+    const cookie = cookieOf(await at.claim());
+    const chat = await at.chat(cookie);
+    const stop = { cookie, "x-lab-stop": "signed out" };
+    assert.equal((await at.auth("/sign-out", {}, stop)).status, 500);
+    await signedOut(chat, 15_000);
+    await lab.stop();
+  });
+  await t.test("MiPi ended it, by removing the device", async () => {
+    const lab = await installation();
+    const { enrollment, login, listed, remove, claimed } = passkeyFlow(lab);
+    const [keep, lost] = [device("owner.test"), device("owner.test")];
+    const cookie = await claimed(keep);
+    assert.equal((await (await enrollment(lost, { cookie }))()).status, 204);
+    const chat = await lab.at("lifecycle").chat(cookieOf(await login(lost)));
+    const { id } = (await (await listed(cookie)).json()).find((d) => !d.current);
+    assert.equal((await remove(cookie, id, { "x-lab-stop": "removed" })).status, 500);
+    await signedOut(chat, 15_000);
+    await lab.stop();
+  });
+});
+
+test("an agent that can't be reached is asked again until the chats are closed", async () => {
+  const lab = await installation();
+  const at = lab.at("separate");
+  const lost = cookieOf(await at.claim());
+  const cookie = cookieOf(await at.signIn());
+  const chat = await at.chat(lost);
+  assert.equal((await at.admin(cookie, "deafen", 2)).status, 200);
+  assert.equal((await at.auth("/sign-out", {}, { cookie: lost })).status, 200);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(chat.closed, undefined, "the first try failed");
+  await signedOut(chat, 15_000);
+  await lab.stop();
+  assert.equal(lab.stored(`SELECT count(*) AS n FROM ${PREFIX}ended`, "owner")[0].n, 0);
+});
+
+test("a chat still opening when its session ends doesn't open", async () => {
+  const lab = await installation();
+  const at = lab.at("separate");
+  const cookie = cookieOf(await at.claim());
+  // The session was checked, and it ends before the agent has the socket: nothing to close at that moment.
+  const opening = at.chat(cookie, { headers: { "x-lab-wait": "1000" } });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal((await at.auth("/sign-out", {}, { cookie })).status, 200);
+  assert.equal((await opening).status, 401);
+  await lab.stop();
+});
+
+test("a client that ignores the close can't use the chat any more", async () => {
+  const lab = await installation();
+  const at = lab.at("separate");
+  const lost = cookieOf(await at.claim());
+  const cookie = cookieOf(await at.signIn());
+  const chat = await at.chat(lost, { polite: false });
+  const rename = (ownerName) =>
+    chat.send({
+      type: "settings.update",
+      requestId: crypto.randomUUID(),
+      ownerProfile: { ownerName, timeZone: "Asia/Tokyo" },
+    });
+  const profile = async () => {
+    const look = await at.chat(cookie);
+    look.send({ type: "options.list", requestId: "profile" });
+    const answer = () => look.events.find((event) => event.requestId === "profile");
+    await until("the options", answer);
+    look.end();
+    return answer().options.ownerProfile;
+  };
+  // A new installation sets no name or time zone (MDIST-6): they are the owner's settings.
+  assert.deepEqual(await profile(), { ownerName: "Owner", timeZone: "UTC" });
+  rename("Before");
+  await until("the name changes", async () => (await profile()).ownerName === "Before");
+  assert.equal((await at.auth("/sign-out", {}, { cookie: lost })).status, 200);
+  await signedOut(chat);
+  const seen = chat.events.length;
+  rename("After");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal((await profile()).ownerName, "Before");
+  // The next message starts the agent again, which then has the socket from storage and not from memory.
+  await lab.hibernate();
+  rename("After");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal((await profile()).ownerName, "Before");
+  assert.equal(chat.events.length, seen, "and it is sent nothing");
+  chat.end();
+  await lab.stop();
+});
+
+// ---- 9. The agent refuses to start ----
+test("while the agent refuses its data, the owner signs in, sees why and restores a backup", async () => {
+  const lab = await installation();
+  const at = lab.at("separate");
+  const before = cookieOf(await at.claim());
+  await at.admin(before, "note", "in the backup");
+  const saved = await backup(at, before);
+  await at.admin(before, "outdate");
+  await lab.restart();
+
+  const { result } = await at.admin(before, "adminStatus");
+  assert.equal(result.state.kind, "refused");
+  assert.match(result.state.reason, /newer than this build/);
+  assert.equal((await at.chat(before)).status, 503);
+  // Nobody else gets as far as that answer, and the installation can't be claimed again.
+  assert.equal((await at.chat("")).status, 401);
+  assert.equal((await at.admin("", "adminStatus")).status, 401);
+  assert.equal(await codeOf(await at.claim()), "CLAIMED");
+  const signedIn = await at.signIn();
+  assert.equal(signedIn.status, 200);
+  const cookie = cookieOf(signedIn);
+  assert.equal((await at.auth("/sign-out", {}, { cookie: before })).status, 200);
+  assert.equal((await at.admin(before, "adminStatus")).status, 401);
+
+  for (const step of [
+    ["restoreBegin", saved.header, saved.confirm],
+    ["restoreRows", saved.rows],
+    ["restoreEnd", saved.counts],
+  ]) {
+    const answer = await at.admin(cookie, ...step);
+    assert.equal(answer.status, 200, `${step[0]}: ${answer.error}`);
+  }
+  assert.equal((await at.admin(cookie, "adminStatus")).result.state.kind, "open");
+  assert.equal((await at.admin(cookie, "note")).result, "in the backup");
+  assert.equal((await at.chat(cookie)).status, 101);
+  await lab.stop();
+  assert.equal(lab.stored(`SELECT count(*) AS n FROM ${PREFIX}ended`, "owner")[0].n, 0);
 });

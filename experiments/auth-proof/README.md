@@ -81,7 +81,7 @@ node --test safety.mjs    # local only; needs the checkout's own `pnpm install` 
 - **In its own object, owner access survives and the signed-out session stays revoked through** a finished restore and one stopped after each step. The same session finishes it, and a device signed out after the backup stays out.
 - **Changing `restoreBegin` to spare the sign-in tables would not be enough.** `restoreBookmark` rolls back [the entire database](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api) of its object, so sessions ended and recovery codes used since the bookmark would come back. This one is read from the documentation: bookmarks don't exist in local development.
 
-A separate object does not keep sign-in bursts away from the agent: two objects in one isolate share its thread. The limits below do that. It costs one more object call per session check, needs its own way to close the agent's sockets, and adding the class is one-way.
+A separate object does not keep sign-in bursts away from the agent: two objects in one isolate share its thread. The limits below do that. It costs one more object call per session check, needs its own way to close the agent's sockets (below), and adding the class is one-way.
 
 **First claim.** An owner row, written last, is what makes an installation claimed. Until then nothing signs in, and each attempt first clears what an interrupted one left. A refused claim, a crash at any of four points and eight claims at once all end with one working owner or a claim that can be tried again.
 
@@ -91,7 +91,23 @@ A separate object does not keep sign-in bursts away from the agent: two objects 
 - Over the whole installation, so many addresses together are limited too. **An attacker can use this one up and keep the owner's password from working.** A passkey still gets in, which the test checks, and recovery codes must stay outside it as well.
 - One password is checked at a time. Others get 429 and `Retry-After: 1` instead of a place in a queue. The body is read first, so a slow sender holds nothing.
 
-**Not covered:** bookmark restore on Cloudflare, the limits' real values, rate limits on the installer's proof, wrong-order restores between the two objects, closing the agent's sockets from the sign-in object, and the local runtime. The installer's proof here is a fixed secret without a limit; the passkey-only flow below uses one-use tickets.
+**Not covered:** bookmark restore on Cloudflare, the limits' real values, rate limits on the installer's proof, wrong-order restores between the two objects, and the local runtime. The installer's proof here is a fixed secret without a limit; the passkey-only flow below uses one-use tickets.
+
+**While the agent refuses to start.** With stored data from a newer build, the agent answers chats with 503. Sign-in is not affected: the owner signs in, sees the reason in the admin status, signs a device out, and restores a backup, after which the agent opens. Everyone else still gets 401, and the installation can't be claimed again.
+
+**Settings.** The agent runs as a new installation does since MDIST-6: no `MIPI_OWNER` and no `MIPI_TIMEZONE`, under the default agent id. The lab blocks every outbound request.
+
+## Open chats end with their session
+
+`chats.mjs` closes a session's chats with `4401`, whatever ended it: signing out, removing the device, recovery, or running out of time. Other sessions' chats stay open.
+
+- **Ending a session writes it down.** Sign-in and the agent are two objects, so no single step covers both. A SQLite trigger on the session table notes each deleted session in the same write, because Better Auth deletes sessions of its own accord as well. The note goes once the agent has answered.
+- **An alarm does the rest.** It is set before or with the deletion, so after a crash the chats still close with no request to wake the object. If the agent can't be reached it is asked again, after 1 second and then less often, up to every 5 minutes. The same alarm ends sessions that run out.
+- **Each chat carries its session as a socket tag,** which outlasts hibernation. The Worker sets it and overwrites what a client sends.
+- **A chat is checked twice:** before the agent sees it, and once the agent has the socket. A session that ends in between had nothing to close yet, so the second check refuses the chat.
+- **`close` alone doesn't stop a client.** The unmodified agent carried out a settings change sent by a client that had ignored its `4401`. The lab's agent drops whatever arrives on a socket that is no longer open. **MDIST-8 must do the same in `MipiAgent`,** along with adding the tag where it accepts the socket.
+
+**What remains:** until the agent can be reached, its chats stay open. A session renews only when it is checked, and an open chat doesn't do that, so with Better Auth's default of 7 days a tab left open is signed out after that. MDIST-8 has to choose the times. The web client has to show sign-in on `4401` and not reconnect. All of this ran locally, not on Cloudflare.
 
 ## Local passkey-only enrollment and recovery
 
@@ -117,7 +133,7 @@ Better Auth verifies a new credential before the object lists it as one that cou
 
 ## Remaining decisions
 
-- **Installer and recovery.** Test actual private link delivery and cross-object socket revocation. Choose the limits' real values. The lab requires an `Origin` header on every request, which browsers leave out of a same-origin GET. The passkey-only experiment is independent of password reset.
+- **Installer and recovery.** Test actual private link delivery. Choose the limits' real values. The lab requires an `Origin` header on every request, which browsers leave out of a same-origin GET. The passkey-only experiment is independent of password reset.
 - **Storage.** The DO adapter disables Drizzle transactions because asynchronous operations do not fit the synchronous SQL transaction in this harness. No claim of crash atomicity, schema upgrades, Pi transaction isolation or backup safety follows. Keep sessions, verification records, installer material and signing keys out of exports. Validate reset and challenge consumption under concurrency on the DO before selecting the adapter.
 - **Desktop (MDIST-12).** The bundled client is a tiny React fixture. It starts with a supplied cookie in a same-origin browser. No Tauri shell, WebView2, WKWebView, WebKitGTK, native credential store or packaged MiPi client ran. Rust and Cargo were unavailable. The origin denials show why direct desktop requests cannot use this policy. Test a narrowly scoped native transport with an installation-specific session held in OS storage and system-browser enrollment bound to that installation. Compare with isolated webview sessions on each OS. Test profile switching, wrong-process port reuse, Access redirects, locked storage, restarts and revocation. Never rely on localhost port numbers to partition cookies.
-- **Account and Vault.** Keep one owner per installation. An Access decision must supplement the installation session. Validate the existing Access gate and service paths separately. Test physical authenticators, expiry, remote logout and socket close races. Keep the account secret, Vault master password, wrapped keys, relay signing and computer enrollment independent. Sign-in and recovery must grant no implicit Vault unlock.
+- **Account and Vault.** Keep one owner per installation. An Access decision must supplement the installation session. Validate the existing Access gate and service paths separately. Test physical authenticators. Keep the account secret, Vault master password, wrapped keys, relay signing and computer enrollment independent. Sign-in and recovery must grant no implicit Vault unlock.
