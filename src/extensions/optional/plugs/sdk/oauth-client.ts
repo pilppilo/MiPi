@@ -1,6 +1,7 @@
 /**
  * Finding a plug's sign-in, registering MiPi and building the sign-in link, through the official MCP client's separate
- * functions (MIPI-261). Never its `auth()`, which would hold the tokens, nor `discoverOAuthServerInfo`, which falls back
+ * functions (MIPI-261). The client never gets a token, a client secret or anything else a registration hands out: `register`
+ * keeps the service's answer to itself. Never its `auth()`, which would hold the tokens, nor `discoverOAuthServerInfo`, which falls back
  * to the plug's own address when a service's metadata is broken. Token exchange and renewal stay in core
  * (`src/agent/oauth-token.ts`), one path for both.
  *
@@ -49,6 +50,19 @@ const probeBody = (): string =>
     },
   });
 
+/** A JSON object, or undefined for anything else. */
+function jsonObject(text: string): Record<string, unknown> | undefined {
+  let answer: unknown;
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  return answer !== null && typeof answer === "object" && !Array.isArray(answer)
+    ? (answer as Record<string, unknown>)
+    : undefined;
+}
+
 /** A JSON answer passed on with `fill` applied; anything that isn't a JSON object passes as it is. */
 async function filled(
   response: Response,
@@ -56,16 +70,8 @@ async function filled(
 ): Promise<Response> {
   if (!response.ok) return response;
   const text = await response.text();
-  let answer: unknown;
-  try {
-    answer = JSON.parse(text);
-  } catch {
-    answer = undefined;
-  }
-  const body =
-    answer !== null && typeof answer === "object" && !Array.isArray(answer)
-      ? JSON.stringify(fill(answer as Record<string, unknown>))
-      : text;
+  const answer = jsonObject(text);
+  const body = answer === undefined ? text : JSON.stringify(fill(answer));
   return readResponse(body, response.status, response.headers);
 }
 
@@ -259,7 +265,12 @@ export async function register(
     response_types: ["code"],
     token_endpoint_auth_method: registrationAuth(tokenAuthMethods),
   };
-  /** What the server registered, as it said it: the client's own reading fills in nothing and drops nothing. */
+  /**
+   * What the client gets for any registration that worked. The real answer holds the client secret and the token that
+   * manages the registration (RFC 7591, RFC 7592), in its body or a header, so only MiPi reads it.
+   */
+  const standIn = { client_id: "registered", redirect_uris: metadata.redirect_uris };
+  /** What the server registered, as it said it. */
   let answered: Record<string, unknown> | undefined;
   const attempt = async (asked: string | undefined): Promise<void> => {
     answered = undefined;
@@ -273,12 +284,13 @@ export async function register(
       },
       clientMetadata: metadata,
       ...(asked === undefined ? {} : { scope: asked }),
-      // The client insists on `redirect_uris` in the answer, which some servers leave out.
-      fetchFn: async (input, init) =>
-        filled(await fetch(input, init), (answer) => {
-          answered = answer;
-          return { redirect_uris: metadata.redirect_uris, ...answer };
-        }),
+      fetchFn: async (input, init) => {
+        const response = await fetch(input, init);
+        // The status alone says how it was refused.
+        if (!response.ok) return new Response(null, { status: response.status });
+        answered = jsonObject(await response.text());
+        return answered === undefined ? Response.json({}) : Response.json(standIn);
+      },
     });
   };
   try {
