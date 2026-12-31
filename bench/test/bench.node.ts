@@ -9,6 +9,7 @@ import { cleanEnvironment, lockedVersion, whyFailed } from "../build.ts";
 import { runNode } from "../child.ts";
 import { answerOf, CASES, expectedTurn, questionOf, scriptOf } from "../cases.ts";
 import { floorOf, toleranceFor } from "../noise.ts";
+import { type PlugRequest, PlugServer, READ_TOOL, wireProblems } from "../plug-server.ts";
 import type { Measured } from "../protocol.ts";
 import { judge, type Sample, sideOf } from "../run.ts";
 import type { TurnSample } from "../session.ts";
@@ -238,6 +239,78 @@ describe("a turn's requests and tools", () => {
   });
 });
 
+describe("what a turn sent its plug", () => {
+  const got = (...wire: (readonly [string, number])[]): PlugRequest[] =>
+    wire.map(([method, status]) => ({ http: "POST", path: "/mcp", method, status, problem: null }));
+  const CALL = ["tools/call", 200] as const;
+  const warm = { calls: [200], handshake: false };
+  const stale = { calls: [404, 200], handshake: true };
+  const OLDER = [
+    ["initialize", 200],
+    ["notifications/initialized", 202],
+  ] as const;
+
+  test("one call on a kept session passes; none, two and a failed one are refused", () => {
+    assert.deepEqual(wireProblems(got(CALL), warm), []);
+    assert.match(wireProblems([], warm)[0]!, /got: none; expected 200/);
+    assert.match(wireProblems(got(CALL, CALL), warm)[0]!, /got: 200, 200; expected 200/);
+    assert.match(wireProblems(got(["tools/call", 502]), warm)[0]!, /got: 502/);
+  });
+  test("a handshake is refused where a session is open, and needed where it is gone", () => {
+    assert.match(wireProblems(got(...OLDER, CALL), warm)[0]!, /also got: initialize/);
+    const gone = ["tools/call", 404] as const;
+    assert.deepEqual(wireProblems(got(gone, ...OLDER, CALL), stale), []);
+    // Another client may ask for the newest protocol first.
+    assert.deepEqual(wireProblems(got(gone, ["server/discover", 400], ...OLDER, CALL), stale), []);
+    assert.match(wireProblems(got(gone, CALL), stale)[0]!, /no handshake/);
+    assert.match(wireProblems(got(gone, ...OLDER, ...OLDER, CALL), stale)[0]!, /sent twice/);
+    assert.match(
+      wireProblems(got(gone, ...OLDER, ["tools/list", 200], CALL), stale)[0]!,
+      /also got: tools\/list/,
+    );
+  });
+
+  test("the server objects to a missing key, session or version, and to a listening stream", async () => {
+    const server = new PlugServer({ host: "a.example", auth: { kind: "key", key: "k" } });
+    const post = (method: string, headers: Record<string, string> = {}) =>
+      server.handle(
+        new Request(server.url, {
+          method: "POST",
+          headers: { Authorization: "Bearer k", ...headers },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method,
+            params: { name: READ_TOOL, arguments: { plant: "beans" } },
+          }),
+        }),
+      );
+    assert.equal((await post("initialize", { Authorization: "" }))!.status, 401);
+    const session = (await post("initialize"))!.headers.get("Mcp-Session-Id")!;
+    const kept = { "Mcp-Session-Id": session, "MCP-Protocol-Version": "2025-11-25" };
+    assert.equal((await post("tools/call"))!.status, 400);
+    assert.equal((await post("tools/call", kept))!.status, 200);
+    assert.equal((await post("tools/call", { "Mcp-Session-Id": session }))!.status, 200);
+    server.forget();
+    assert.equal((await post("tools/call", kept))!.status, 404);
+    assert.equal((await server.handle(new Request(server.url)))!.status, 405);
+    assert.deepEqual(
+      server.seen.map(({ problem }) => problem),
+      [
+        "came without the key",
+        null,
+        "tools/call came without a session",
+        null,
+        "tools/call came without the agreed protocol version",
+        null,
+        "sent GET",
+      ],
+    );
+    assert.equal(server.worked.length, 2);
+    assert.equal(await server.handle(new Request("https://other.example/mcp")), undefined);
+  });
+});
+
 /** A sample whose warm turns all took `ms`. */
 function sample(
   arm: "base" | "head",
@@ -253,7 +326,9 @@ function sample(
     requestMs: 10,
     firstTextMs: 100,
     completeMs: ms,
+    toolMs: null,
     requests: [request()],
+    plugWire: [],
     socketBytes: 1000,
     socketFrames: 10,
     ...more,
@@ -316,6 +391,11 @@ describe("a report", () => {
   test("a tool offered in one warmup turn only is found", () => {
     const { problems } = judge(both(6, 20, { requests: [request(["bash"])] }), 6, 5);
     assert.match(problems[0]!, /tools offered in round 1 head turn 2 differ/);
+  });
+  test("plug requests moved from one turn to another are found", () => {
+    const { problems, outcome } = judge(both(10, 100, { plugWire: ["tools/call 200"] }), 10, 5);
+    assert.equal(outcome, "invalid");
+    assert.match(problems[0]!, /turns sent the plug different requests/);
   });
   test("a run that failed invalidates the report and names the round", () => {
     const samples = both(6, 20);

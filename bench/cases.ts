@@ -3,6 +3,8 @@
  * calls on the way. Everything follows from the seed and the turn's number, so both arms get the same words. What a
  * turn must look like (`expectedTurn`) comes from the same script, never from what an arm did.
  */
+import { type ExpectedPlugWire, type PlugServerOptions, READ_TOOL } from "./plug-server.ts";
+
 export type ToolStep = { readonly name: string; readonly arguments: Record<string, unknown> };
 
 export type BenchCase = {
@@ -10,6 +12,13 @@ export type BenchCase = {
   readonly description: string;
   /** The tool calls the mocked model makes before it answers, one model request each. */
   readonly steps: readonly ToolStep[];
+  /** A plug the bot has (MIPI-270): its server, and what a turn may send it. */
+  readonly plug?: {
+    readonly server: PlugServerOptions;
+    /** The server forgets its session before every turn, so each one shakes hands again. */
+    readonly forgets?: boolean;
+    readonly wire: ExpectedPlugWire;
+  };
 };
 
 export const SEED = 1;
@@ -18,6 +27,17 @@ export const BOT = {
   purpose: "Look after the garden.",
   profile: "default",
 } as const;
+
+/** The plug's name in MiPi. */
+export const PLUG = "Shed";
+const PLUG_HOST = "shed.bench.example";
+/** Made up, and only this process ever sees it. */
+const PLUG_KEY = "bench-key-0123456789abcdefghij";
+const CALL: ToolStep = {
+  name: "plug_call",
+  arguments: { plug: PLUG, tool: READ_TOOL, arguments: { plant: "beans" } },
+};
+const WARM_CALL: ExpectedPlugWire = { calls: [200], handshake: false };
 
 export const CASES = {
   "garden-plain": {
@@ -30,6 +50,34 @@ export const CASES = {
     description:
       "The bot lists its cobots once, then answers. Two model requests, one read-only tool.",
     steps: [{ name: "list_cobots", arguments: {} }],
+  },
+  "plug-warm": {
+    id: "plug-warm",
+    description: "The bot reads from a public plug on a kept session, then answers.",
+    steps: [CALL],
+    plug: { server: { host: PLUG_HOST }, wire: WARM_CALL },
+  },
+  "plug-key": {
+    id: "plug-key",
+    description: "As plug-warm, signed in with a key the Vault adds.",
+    steps: [CALL],
+    plug: { server: { host: PLUG_HOST, auth: { kind: "key", key: PLUG_KEY } }, wire: WARM_CALL },
+  },
+  "plug-stale": {
+    id: "plug-stale",
+    description: "As plug-warm, but the server forgot the session: a 404, a handshake, the call.",
+    steps: [CALL],
+    plug: {
+      server: { host: PLUG_HOST },
+      forgets: true,
+      wire: { calls: [404, 200], handshake: true },
+    },
+  },
+  "plug-large": {
+    id: "plug-large",
+    description: "As plug-warm, with about 1 MB of structured data beside the answer.",
+    steps: [CALL],
+    plug: { server: { host: PLUG_HOST, structuredBytes: 1_000_000 }, wire: WARM_CALL },
   },
 } as const satisfies Record<string, BenchCase>;
 

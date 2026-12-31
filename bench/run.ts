@@ -160,6 +160,10 @@ export function sampleProblems(samples: readonly Sample[]): string[] {
         `${where}: started with ${measured.startingConversations} chats, not a fresh agent`,
       );
     const turns = turnsOf(measured);
+    // A handshake may differ between the arms, never between two turns of one.
+    const wires = new Set(turns.map(({ plugWire }) => plugWire.join(", ")));
+    if (wires.size > 1)
+      problems.push(`${where}: turns sent the plug different requests: ${[...wires].join(" | ")}`);
     const bad = turns.filter(({ status }) => status !== "ok");
     if (bad.length > 0)
       problems.push(
@@ -178,12 +182,25 @@ export function judge(
   warmToleranceMs: number,
 ): { readonly rows: ReportRow[]; readonly outcome: Outcome; readonly problems: string[] } {
   const problems = sampleProblems(samples);
-  const definitions = METRICS.map(({ read, combine = median, ...metric }) => ({
-    read,
-    combine,
-    metric:
-      metric.decides && metric.unit === "ms" ? { ...metric, tolerance: warmToleranceMs } : metric,
-  }));
+  const ran = samples.flatMap((sample) => (sample.status === "ran" ? [sample.measured] : []));
+  // Judged by the samples, both arms together: one arm that stopped reporting still shows as incomplete.
+  const has = {
+    tool: ran.some(({ warm }) => warm.some(({ toolMs }) => toolMs !== null)),
+    plug: ran.some(({ plugConnect }) => plugConnect !== undefined),
+    cpu: ran.some(({ cpu }) => cpu !== undefined),
+  };
+  const definitions = METRICS.filter(({ needs }) => needs === undefined || has[needs]).map(
+    ({ read, combine = median, name, unit, decides, tolerance }) => ({
+      read,
+      combine,
+      metric: {
+        name,
+        unit,
+        decides,
+        tolerance: decides && unit === "ms" ? warmToleranceMs : tolerance,
+      },
+    }),
+  );
   const measuredOf = (arm: ArmName, round?: number) =>
     samples.flatMap((sample) =>
       sample.status === "ran" &&
@@ -226,6 +243,14 @@ export function judge(
   return { rows, outcome: outcomeOf(compared, problems), problems };
 }
 
+/** The Worker's requests go to the mock, so a proxy would only break the local ones. The rest keeps workerd offline. */
+export const offlineEnvironment = (): NodeJS.ProcessEnv =>
+  Object.fromEntries(
+    Object.entries({ ...cleanEnvironment(), CLOUDFLARE_CF_FETCH_ENABLED: "false" }).filter(
+      ([name]) => !/^(https?|no)_proxy$/i.test(name),
+    ),
+  );
+
 export async function compareBuilds(options: {
   readonly kind: Report["kind"];
   readonly base: Build;
@@ -245,12 +270,7 @@ export async function compareBuilds(options: {
   // A run that is stopped exits without reaching `finally`.
   const clear = () => rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
   process.once("exit", clear);
-  // The Worker's requests go to the mock, so a proxy would only break the local ones. The rest keeps workerd offline.
-  const env = Object.fromEntries(
-    Object.entries({ ...cleanEnvironment(), CLOUDFLARE_CF_FETCH_ENABLED: "false" }).filter(
-      ([name]) => !/^(https?|no)_proxy$/i.test(name),
-    ),
-  );
+  const env = offlineEnvironment();
   const samples: Sample[] = [];
   try {
     for (let round = 1; round <= rounds; round++) {
