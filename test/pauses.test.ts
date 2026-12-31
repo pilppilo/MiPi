@@ -22,7 +22,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { env } from "cloudflare:workers";
 import { applyImmutable, type Op } from "@earendil-works/chord/delta";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { BOT_REPLY_KIND } from "../src/agent/bot-hops.ts";
 import { admitBotInput, BotReplies } from "../src/agent/bot-messages.ts";
 import { createCobot, ensureBots } from "../src/agent/bots.ts";
@@ -847,6 +847,12 @@ describe("a stream's own cut", () => {
 });
 
 describe("in the Durable Object, with a real provider's client", () => {
+  // pi-ai loads this client on the first model request. That took 2 seconds idle and over 7 on a busy machine, more
+  // than a step below may take, so it is loaded before they are timed.
+  beforeAll(async () => {
+    await import("@earendil-works/pi-ai/api/openai-completions");
+  }, 60_000);
+
   /** A chat completion as server-sent events. `open`: the stream never ends by itself. */
   const stream = (deltas: readonly object[], open: boolean, signal?: AbortSignal | null) => {
     const encoder = new TextEncoder();

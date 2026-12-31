@@ -50,13 +50,15 @@ import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { plugsExtension } from "../src/extensions/optional/plugs/index.ts";
 import {
   findAnswer,
-  forgetSession,
-  listTools,
   type McpHttpReply,
   type McpPost,
-  mcpRequest,
   publicPost,
 } from "../src/extensions/optional/plugs/mcp.ts";
+import {
+  forgetSession,
+  listTools,
+  mcpRequest,
+} from "../src/extensions/optional/plugs/sdk/mcp-client.ts";
 import { shapeResult } from "../src/extensions/optional/plugs/tools.ts";
 import {
   argumentProblem,
@@ -258,6 +260,7 @@ describe("the MCP client", () => {
     forgetSession(key);
     const outcome = await mcpRequest(
       key,
+      URL_,
       direct(server.handle),
       "tools/call",
       { name: "ping", arguments: {} },
@@ -267,9 +270,11 @@ describe("the MCP client", () => {
     );
     expect(outcome).toMatchObject({ kind: "result", protocolVersion: "2025-06-18" });
     expect(server.seen.map(({ method }) => method)).toEqual([
+      "server/discover",
       "initialize",
       "notifications/initialized",
       "tools/call",
+      // It just spoke an older protocol: not asked for the newest again (MIPI-274).
       "initialize",
       "notifications/initialized",
       "tools/call",
@@ -278,15 +283,15 @@ describe("the MCP client", () => {
     expect(call.headers.get("MCP-Protocol-Version")).toBe("2025-06-18");
     expect(call.headers.get("Accept")).toBe("application/json, text/event-stream");
     expect(call.headers.get("X-Workspace")).toBe("acme");
-    expect(server.seen[0]!.body.params).toMatchObject({
+    expect(server.seen[1]!.body.params).toMatchObject({
       capabilities: {},
       protocolVersion: "2025-11-25",
     });
 
     // A session kept: the next request goes straight to the call.
-    await mcpRequest(key, direct(server.handle), "tools/call", { name: "ping" });
+    await mcpRequest(key, URL_, direct(server.handle), "tools/call", { name: "ping" });
     expect(server.seen.at(-1)!.method).toBe("tools/call");
-    expect(server.seen).toHaveLength(7);
+    expect(server.seen).toHaveLength(8);
   });
 
   it("refuses an unknown protocol version, the older transport, and a refused sign-in, plainly", async () => {
@@ -295,6 +300,7 @@ describe("the MCP client", () => {
     expect(
       await mcpRequest(
         "v",
+        URL_,
         answer(() => Response.json({ jsonrpc: "2.0", id: 999, result: {} })),
         "tools/list",
         undefined,
@@ -311,13 +317,14 @@ describe("the MCP client", () => {
         cut: false,
       };
     };
-    expect(await mcpRequest("v", versioned, "tools/list", undefined)).toMatchObject({
+    expect(await mcpRequest("v", URL_, versioned, "tools/list", undefined)).toMatchObject({
       kind: "refused",
       reason: expect.stringContaining("2024-11-05"),
     });
     expect(
       await mcpRequest(
         "v",
+        URL_,
         answer(() => new Response("", { status: 405 })),
         "tools/list",
         undefined,
@@ -329,6 +336,7 @@ describe("the MCP client", () => {
     expect(
       await mcpRequest(
         "v",
+        URL_,
         answer(() => new Response("", { status: 401 })),
         "tools/list",
         undefined,
@@ -364,7 +372,10 @@ describe("the MCP client", () => {
   it("stops listing when a server repeats a cursor, and says when it had more pages than MiPi reads", async () => {
     forgetSession("loop");
     const looping = lister(() => ({ tools: [{ name: "a" }], nextCursor: "same" }));
-    expect(await listTools("loop", looping.post)).toMatchObject({ kind: "tools", more: false });
+    expect(await listTools("loop", URL_, looping.post)).toMatchObject({
+      kind: "tools",
+      more: false,
+    });
     // The first page, then the one the cursor named: no third trip for the same cursor.
     expect(looping.lists()).toBe(2);
 
@@ -373,13 +384,16 @@ describe("the MCP client", () => {
       tools: [{ name: `t${String(cursor ?? 0)}` }],
       nextCursor: String(Number(cursor ?? 0) + 1),
     }));
-    const listed = await listTools("long", long.post);
+    const listed = await listTools("long", URL_, long.post);
     expect(listed).toMatchObject({ kind: "tools", more: true });
     expect(long.lists()).toBe(10);
 
     forgetSession("short");
     const short = lister(() => ({ tools: [{ name: "only" }] }));
-    expect(await listTools("short", short.post)).toMatchObject({ kind: "tools", more: false });
+    expect(await listTools("short", URL_, short.post)).toMatchObject({
+      kind: "tools",
+      more: false,
+    });
   });
 });
 
@@ -728,8 +742,8 @@ describe("plug result images", () => {
       limits.push(maxRawBytes);
       return direct(mcpServer().handle)(body, headers);
     };
-    await mcpRequest("extended-tool-body", wrapped, "tools/call", { name: "ping" }, {}, size);
-    expect(limits).toEqual([undefined, undefined, size]);
+    await mcpRequest("extended-tool-body", URL_, wrapped, "tools/call", { name: "ping" }, {}, size);
+    expect(limits).toEqual([undefined, undefined, undefined, size]);
   });
 
   it.each([false, true])(
@@ -983,9 +997,11 @@ describe("the plug tools", () => {
         SECRET,
         SECRET,
         SECRET,
+        SECRET,
       ]);
       expect(sent.every((request) => request.headers.get("X-Workspace") === "acme")).toBe(true);
       expect(vault.readAudit().map(({ tool, decision }) => [tool, decision])).toEqual([
+        ["plug_call:Plane/workitem", "approved"],
         ["plug_call:Plane/workitem", "approved"],
         ["plug_call:Plane/workitem", "approved"],
         ["plug_call:Plane/workitem", "approved"],
@@ -1024,9 +1040,9 @@ describe("the plug tools", () => {
       expect(result!.isError).toBe(false);
       const [scheduled] = await (await turn(scheduler, "sched", [plugChange()]))();
       expect(scheduled!.isError).toBe(false);
-      // The second call reuses the plug's session: initialize, initialized and two calls.
-      expect(sent.length).toBe(4);
-      expect(vault.readAudit().map(({ decision }) => decision)).toEqual(Array(4).fill("allowed"));
+      // The second call reuses the plug's session: the version probe, initialize, initialized and two calls.
+      expect(sent.length).toBe(5);
+      expect(vault.readAudit().map(({ decision }) => decision)).toEqual(Array(5).fill("allowed"));
       void pending;
     }));
 

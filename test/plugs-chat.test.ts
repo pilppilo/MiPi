@@ -69,6 +69,8 @@ const ORIGIN = "https://mipi.example";
 const NODCR = "mcp.nodcr.example";
 const NODCR_URL = `https://${NODCR}/mcp`;
 const NODCR_AS = "https://auth.nodcr.example";
+/** Registers every client as its own, for a list of apps MiPi isn't on, as Namecheap does. */
+const LISTED = "https://mcp.listed.example";
 /** Only the older HTTP+SSE transport, a redirect, and a broken server. */
 const LEGACY_URL = "https://mcp.legacy.example/mcp";
 const MOVED_URL = "https://mcp.moved.example/mcp";
@@ -138,6 +140,25 @@ function services() {
         headers: {
           "WWW-Authenticate": `Bearer resource_metadata="https://${NODCR}/.well-known/oauth-protected-resource/mcp"`,
         },
+      });
+    }
+    if (url.origin === LISTED) {
+      if (url.pathname === "/mcp") return new Response("sign in", { status: 401 });
+      if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+        return Response.json({ resource: `${LISTED}/mcp`, authorization_servers: [LISTED] });
+      }
+      if (url.pathname === "/register") {
+        return Response.json(
+          { client_id: "shared", redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] },
+          { status: 201 },
+        );
+      }
+      return Response.json({
+        issuer: LISTED,
+        authorization_endpoint: `${LISTED}/authorize`,
+        token_endpoint: `${LISTED}/token`,
+        registration_endpoint: `${LISTED}/register`,
+        code_challenge_methods_supported: ["S256"],
       });
     }
     if (url.origin === NODCR_AS && url.pathname === "/.well-known/oauth-authorization-server") {
@@ -1248,6 +1269,19 @@ describe("plug_add with auth auto (MIPI-144)", () => {
         `"Nodcr token" (id ${saved.id}, sent in the Authorization header)`,
       );
       expect(second!.text).not.toContain("nodcr-token-0123456789");
+      expect(await plugs()).toEqual([]);
+    }));
+
+  it("says when a service only signs in to apps on its own list", () =>
+    withAgent("listed-apps", async ({ bot, decide, knowOrigin, plugs, turn }) => {
+      const writer = await bot("Writer");
+      await knowOrigin();
+      const done = await turn(writer, [call("plug_add", { url: `${LISTED}/mcp` })]);
+      await decide("approve");
+      const [result] = await done();
+      expect(result!.isError).toBe(true);
+      expect(result!.text).toMatch(/only signs in to apps on its own list/);
+      expect(result!.text).toMatch(/Don't retry plug_connect/);
       expect(await plugs()).toEqual([]);
     }));
 
