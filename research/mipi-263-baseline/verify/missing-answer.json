@@ -1,9 +1,9 @@
 {
  "schema": "mipi-bench/1",
- "runId": "a23ee5fe-cd2c-4b79-862a-db6fb9ccea27",
+ "runId": "b4054f6a-4622-4978-b964-87755b8be389",
  "kind": "verify",
- "startedAt": "2026-12-30T23:07:19.224Z",
- "finishedAt": "2026-12-30T23:07:33.499Z",
+ "startedAt": "2026-12-31T00:12:06.331Z",
+ "finishedAt": "2026-12-31T00:12:20.594Z",
  "protocol": {
   "warmupTurns": 5,
   "measuredTurns": 20,
@@ -19,7 +19,7 @@
   }
  },
  "harness": {
-  "commit": "11cd031903b609c049be52db5e0a81d15ad67ab6",
+  "commit": "2af325e84c5ee8811d6ae9bafc25fffa1b2b9237",
   "dirty": false
  },
  "environment": {
@@ -32,17 +32,17 @@
   "memoryBytes": 8405164032,
   "wrangler": "4.171.0",
   "workerd": "1.20261201.1",
-  "network": "none: every outbound request is answered in this process"
+  "network": "none: outbound requests are answered or refused in this process"
  },
  "noise": "5 ms for a warm turn, provisional",
  "arms": {
   "base": {
    "ref": "HEAD",
-   "commit": "11cd031903b609c049be52db5e0a81d15ad67ab6",
-   "dist": "/tmp/mipi-bench/11cd031903b609c049be52db5e0a81d15ad67ab6-a/dist/mipi",
-   "sha256": "28ef02c45ee1519cbe5019d61927931fdfeaea3db6c669c8a8e283c963837964",
-   "rawBytes": 6472208,
-   "gzipBytes": 1399083,
+   "commit": "2af325e84c5ee8811d6ae9bafc25fffa1b2b9237",
+   "dist": "/tmp/mipi-bench/2af325e84c5ee8811d6ae9bafc25fffa1b2b9237-a/dist/mipi",
+   "sha256": "a15f09f36bde57d0698832f618aeb332295f30b76a8f08f55faa36f28b21881a",
+   "rawBytes": 7032774,
+   "gzipBytes": 1613718,
    "versions": {
     "wrangler": "4.171.0",
     "workerd": "1.20261201.1",
@@ -51,11 +51,11 @@
   },
   "head": {
    "ref": "HEAD",
-   "commit": "11cd031903b609c049be52db5e0a81d15ad67ab6",
-   "dist": "/tmp/mipi-bench/11cd031903b609c049be52db5e0a81d15ad67ab6-b/dist/mipi",
-   "sha256": "28ef02c45ee1519cbe5019d61927931fdfeaea3db6c669c8a8e283c963837964",
-   "rawBytes": 6472208,
-   "gzipBytes": 1399083,
+   "commit": "2af325e84c5ee8811d6ae9bafc25fffa1b2b9237",
+   "dist": "/tmp/mipi-bench/2af325e84c5ee8811d6ae9bafc25fffa1b2b9237-b/dist/mipi",
+   "sha256": "a15f09f36bde57d0698832f618aeb332295f30b76a8f08f55faa36f28b21881a",
+   "rawBytes": 7032774,
+   "gzipBytes": 1613718,
    "versions": {
     "wrangler": "4.171.0",
     "workerd": "1.20261201.1",
@@ -73,9 +73,9 @@
    },
    "change": {
     "pairs": 2,
-    "median": 0.986884999999802,
-    "low": 0.8619049999996378,
-    "high": 1.1118649999999661,
+    "median": -0.3999650000000088,
+    "low": -0.5650050000001556,
+    "high": -0.23492499999986194,
     "confidence": 0.5
    },
    "verdict": {
@@ -83,17 +83,49 @@
    },
    "base": {
     "n": 40,
-    "median": 18.218785000000025,
-    "min": 14.602989999999863,
-    "max": 25.52014999999983,
-    "spread": 2.730630000000019
+    "median": 19.10893499999986,
+    "min": 15.361679999999978,
+    "max": 26.790379999999914,
+    "spread": 3.3673100000000886
    },
    "head": {
     "n": 40,
-    "median": 19.35492499999998,
-    "min": 14.997209999999995,
-    "max": 25.23655000000008,
-    "spread": 3.396600000000035
+    "median": 18.804054999999835,
+    "min": 15.451540000000023,
+    "max": 23.18060000000014,
+    "spread": 2.199120000000221
+   }
+  },
+  {
+   "metric": {
+    "name": "warm turn: slowest 5, question to stored answer",
+    "unit": "ms",
+    "decides": true,
+    "tolerance": 5
+   },
+   "change": {
+    "pairs": 2,
+    "median": -1.7888710000000394,
+    "low": -2.122206000000048,
+    "high": -1.4555360000000306,
+    "confidence": 0.5
+   },
+   "verdict": {
+    "kind": "invalid"
+   },
+   "base": {
+    "n": 10,
+    "median": 21.726634999999987,
+    "min": 20.572580000000016,
+    "max": 26.790379999999914,
+    "spread": 2.703070000000025
+   },
+   "head": {
+    "n": 10,
+    "median": 20.05695999999989,
+    "min": 19.198769999999968,
+    "max": 23.18060000000014,
+    "spread": 2.451550000000452
    }
   },
   {
@@ -105,9 +137,9 @@
    },
    "change": {
     "pairs": 2,
-    "median": -0.457775000000197,
-    "low": -1.0930000000001883,
-    "high": 0.17744999999979427,
+    "median": -0.3884125000000722,
+    "low": -0.900045000000091,
+    "high": 0.1232199999999466,
     "confidence": 0.5
    },
    "verdict": {
@@ -115,17 +147,17 @@
    },
    "base": {
     "n": 40,
-    "median": 12.358279999999922,
-    "min": 9.464019999999891,
-    "max": 16.076590000000124,
-    "spread": 1.7158699999999953
+    "median": 12.56541500000003,
+    "min": 9.781109999999899,
+    "max": 18.569000000000415,
+    "spread": 2.2122800000001916
    },
    "head": {
     "n": 40,
-    "median": 11.934014999999818,
-    "min": 9.570130000000063,
-    "max": 16.122699999999895,
-    "spread": 2.4490200000000186
+    "median": 12.030989999999747,
+    "min": 10.220389999999952,
+    "max": 15.499029999999948,
+    "spread": 1.5773399999993671
    }
   },
   {
@@ -179,16 +211,16 @@
    },
    "base": {
     "n": 40,
-    "median": 3523,
-    "min": 3488,
-    "max": 3541,
+    "median": 3524,
+    "min": 3489,
+    "max": 3542,
     "spread": 27
    },
    "head": {
     "n": 40,
-    "median": 3447,
-    "min": 3414,
-    "max": 3465,
+    "median": 3448,
+    "min": 3415,
+    "max": 3466,
     "spread": 29
    }
   },
@@ -204,10 +236,10 @@
    },
    "base": {
     "n": 10,
-    "median": 114.93020999999999,
-    "min": 113.51076999999987,
-    "max": 117.08623000000034,
-    "spread": 1.2987400000001799
+    "median": 115.13907000000017,
+    "min": 114.19245999999976,
+    "max": 116.69276000000036,
+    "spread": 1.3985600000000886
    }
   },
   {
@@ -219,9 +251,9 @@
    },
    "change": {
     "pairs": 2,
-    "median": -0.2749549999999772,
-    "low": -0.7657899999999245,
-    "high": 0.2158799999999701,
+    "median": -0.011879999999905522,
+    "low": -0.1598199999998542,
+    "high": 0.13606000000004315,
     "confidence": 0.5
    },
    "verdict": {
@@ -229,17 +261,17 @@
    },
    "base": {
     "n": 40,
-    "median": 4.515675000000101,
-    "min": 2.9869400000002315,
-    "max": 19.522719999999936,
-    "spread": 2.1051699999993616
+    "median": 4.115684999999985,
+    "min": 2.78153999999995,
+    "max": 16.416589999999815,
+    "spread": 1.91341999999986
    },
    "head": {
     "n": 40,
-    "median": 4.3929749999999785,
-    "min": 3.070420000000013,
-    "max": 15.589429999999993,
-    "spread": 1.9712799999992967
+    "median": 4.098700000000008,
+    "min": 2.795820000000276,
+    "max": 13.33827999999994,
+    "spread": 2.6686399999998685
    }
   },
   {
@@ -251,9 +283,9 @@
    },
    "change": {
     "pairs": 2,
-    "median": 0.26735499999995227,
-    "low": -2.4758500000001504,
-    "high": 3.010560000000055,
+    "median": -18.19233500000007,
+    "low": -27.879390000000058,
+    "high": -8.505280000000084,
     "confidence": 0.5
    },
    "verdict": {
@@ -261,17 +293,17 @@
    },
    "base": {
     "n": 2,
-    "median": 717.2472600000001,
-    "min": 709.9457,
-    "max": 724.5488200000001,
-    "spread": 14.603120000000104
+    "median": 726.67617,
+    "min": 725.92094,
+    "max": 727.4314,
+    "spread": 1.51046000000008
    },
    "head": {
     "n": 2,
-    "median": 717.514615,
-    "min": 712.95626,
-    "max": 722.0729699999999,
-    "spread": 9.116709999999898
+    "median": 708.483835,
+    "min": 698.0415499999999,
+    "max": 718.92612,
+    "spread": 20.884570000000053
    }
   },
   {
@@ -283,9 +315,9 @@
    },
    "change": {
     "pairs": 2,
-    "median": -7.212570000000142,
-    "low": -11.76987000000031,
-    "high": -2.655269999999973,
+    "median": 5.041254999999978,
+    "low": 2.4545099999998,
+    "high": 7.628000000000156,
     "confidence": 0.5
    },
    "verdict": {
@@ -293,17 +325,17 @@
    },
    "base": {
     "n": 2,
-    "median": 44.288580000000024,
-    "min": 42.08737999999994,
-    "max": 46.48978000000011,
-    "spread": 4.402400000000171
+    "median": 36.398550000000114,
+    "min": 33.59815000000003,
+    "max": 39.198950000000195,
+    "spread": 5.600800000000163
    },
    "head": {
     "n": 2,
-    "median": 37.07600999999988,
-    "min": 34.7199099999998,
-    "max": 39.432109999999966,
-    "spread": 4.712200000000166
+    "median": 41.43980500000009,
+    "min": 41.22615000000019,
+    "max": 41.653459999999995,
+    "spread": 0.4273099999998067
    }
   },
   {
@@ -315,9 +347,9 @@
    },
    "change": {
     "pairs": 2,
-    "median": -0.01845499999990352,
-    "low": -0.07566999999971813,
-    "high": 0.03875999999991109,
+    "median": -1.015890000000013,
+    "low": -2.051429999999982,
+    "high": 0.01964999999995598,
     "confidence": 0.5
    },
    "verdict": {
@@ -325,17 +357,17 @@
    },
    "base": {
     "n": 2,
-    "median": 71.68635999999992,
-    "min": 71.39093000000003,
-    "max": 71.98178999999982,
-    "spread": 0.5908599999997932
+    "median": 70.41512,
+    "min": 69.12795000000006,
+    "max": 71.70228999999995,
+    "spread": 2.574339999999893
    },
    "head": {
     "n": 2,
-    "median": 71.66790500000002,
-    "min": 71.42968999999994,
-    "max": 71.9061200000001,
-    "spread": 0.476430000000164
+    "median": 69.39922999999999,
+    "min": 69.14760000000001,
+    "max": 69.65085999999997,
+    "spread": 0.5032599999999547
    }
   },
   {
@@ -347,9 +379,9 @@
    },
    "change": {
     "pairs": 2,
-    "median": -0.25921500000004016,
-    "low": -0.33996000000001914,
-    "high": -0.1784700000000612,
+    "median": -3.037644999999884,
+    "low": -3.085270000000037,
+    "high": -2.9900199999997312,
     "confidence": 0.5
    },
    "verdict": {
@@ -357,17 +389,17 @@
    },
    "base": {
     "n": 2,
-    "median": 63.64263500000004,
-    "min": 63.61365000000001,
-    "max": 63.671620000000075,
-    "spread": 0.05797000000006847
+    "median": 63.591609999999946,
+    "min": 62.20484999999985,
+    "max": 64.97837000000004,
+    "spread": 2.7735200000001896
    },
    "head": {
     "n": 2,
-    "median": 63.38342,
-    "min": 63.27368999999999,
-    "max": 63.493150000000014,
-    "spread": 0.2194600000000264
+    "median": 60.55396500000006,
+    "min": 59.21483000000012,
+    "max": 61.893100000000004,
+    "spread": 2.678269999999884
    }
   }
  ],
@@ -389,30 +421,31 @@
  ],
  "samples": [
   {
-   "runId": "a23ee5fe-cd2c-4b79-862a-db6fb9ccea27",
-   "commit": "11cd031903b609c049be52db5e0a81d15ad67ab6",
+   "runId": "b4054f6a-4622-4978-b964-87755b8be389",
+   "commit": "2af325e84c5ee8811d6ae9bafc25fffa1b2b9237",
    "case": "garden-plain",
    "arm": "base",
    "round": 1,
    "order": "AB",
-   "load": 1.11,
+   "load": 1.41,
    "status": "ran",
    "measured": {
-    "processStartMs": 709.9457,
-    "workerStartMs": 46.48978000000011,
-    "firstSnapshotMs": 71.39093000000003,
+    "processStartMs": 727.4314,
+    "workerStartMs": 39.198950000000195,
+    "firstSnapshotMs": 69.12795000000006,
     "startingConversations": 1,
     "first": {
      "turn": 1,
      "status": "ok",
      "problems": [],
-     "ackMs": 10.348369999999932,
-     "requestMs": 38.91088999999988,
+     "ackMs": 15.333020000000033,
+     "requestMs": 37.73609999999985,
      "firstTextMs": null,
-     "completeMs": 63.61365000000001,
+     "completeMs": 62.20484999999985,
      "requests": [
       {
-       "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n1: water the herbs when?",
+       "model": "deepseek-v4.1-flash",
+       "problem": null,
        "toolsOffered": [
         "schedule",
         "search_history",
@@ -440,10 +473,11 @@
         "plug_update",
         "plug_remove"
        ],
+       "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
        "bytes": 34380
       }
      ],
-     "socketBytes": 36449,
+     "socketBytes": 36457,
      "socketFrames": 13
     },
     "warmup": [
@@ -451,13 +485,14 @@
       "turn": 2,
       "status": "ok",
       "problems": [],
-      "ackMs": 5.46347999999989,
-      "requestMs": 13.172880000000077,
+      "ackMs": 5.296069999999872,
+      "requestMs": 12.624849999999924,
       "firstTextMs": null,
-      "completeMs": 21.71329999999989,
+      "completeMs": 20.289399999999887,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n2: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -485,23 +520,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34580
        }
       ],
-      "socketBytes": 3492,
+      "socketBytes": 3493,
       "socketFrames": 11
      },
      {
       "turn": 3,
       "status": "ok",
       "problems": [],
-      "ackMs": 7.986619999999903,
-      "requestMs": 12.405569999999898,
+      "ackMs": 6.685050000000047,
+      "requestMs": 11.109380000000101,
       "firstTextMs": null,
-      "completeMs": 21.212620000000015,
+      "completeMs": 18.439280000000053,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n3: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -529,23 +566,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34785
        }
       ],
-      "socketBytes": 3490,
+      "socketBytes": 3491,
       "socketFrames": 11
      },
      {
       "turn": 4,
       "status": "ok",
       "problems": [],
-      "ackMs": 5.6400200000000495,
-      "requestMs": 13.78469999999993,
+      "ackMs": 6.253130000000056,
+      "requestMs": 14.00045,
       "firstTextMs": null,
-      "completeMs": 20.040950000000066,
+      "completeMs": 20.28017,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n4: water the beans when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -573,67 +612,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34986
-       }
-      ],
-      "socketBytes": 3485,
-      "socketFrames": 11
-     },
-     {
-      "turn": 5,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 7.02782000000002,
-      "requestMs": 13.439010000000053,
-      "firstTextMs": null,
-      "completeMs": 23.153749999999945,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n5: water the squash when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 35185
        }
       ],
       "socketBytes": 3486,
       "socketFrames": 11
      },
      {
-      "turn": 6,
+      "turn": 5,
       "status": "ok",
       "problems": [],
-      "ackMs": 4.929819999999836,
-      "requestMs": 11.216949999999997,
+      "ackMs": 6.480540000000019,
+      "requestMs": 13.567639999999983,
       "firstTextMs": null,
-      "completeMs": 19.190159999999878,
+      "completeMs": 21.05901000000017,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n6: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -661,10 +658,57 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 35185
+       }
+      ],
+      "socketBytes": 3487,
+      "socketFrames": 11
+     },
+     {
+      "turn": 6,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.464399999999841,
+      "requestMs": 12.611979999999903,
+      "firstTextMs": null,
+      "completeMs": 18.620859999999993,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 35387
        }
       ],
-      "socketBytes": 3488,
+      "socketBytes": 3489,
       "socketFrames": 11
      }
     ],
@@ -673,13 +717,14 @@
       "turn": 7,
       "status": "ok",
       "problems": [],
-      "ackMs": 7.343649999999798,
-      "requestMs": 12.367199999999912,
+      "ackMs": 6.459729999999809,
+      "requestMs": 11.744199999999864,
       "firstTextMs": null,
-      "completeMs": 17.830649999999878,
+      "completeMs": 17.49000000000001,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n7: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -707,23 +752,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 35589
        }
       ],
-      "socketBytes": 3505,
+      "socketBytes": 3506,
       "socketFrames": 11
      },
      {
       "turn": 8,
       "status": "ok",
       "problems": [],
-      "ackMs": 9.473739999999907,
-      "requestMs": 13.741330000000062,
+      "ackMs": 6.441340000000082,
+      "requestMs": 12.50613999999996,
       "firstTextMs": null,
-      "completeMs": 22.41330999999991,
+      "completeMs": 18.472950000000083,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n8: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -751,23 +798,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 35793
        }
       ],
-      "socketBytes": 3488,
+      "socketBytes": 3489,
       "socketFrames": 11
      },
      {
       "turn": 9,
       "status": "ok",
       "problems": [],
-      "ackMs": 8.033950000000004,
-      "requestMs": 13.65057999999999,
+      "ackMs": 6.076520000000073,
+      "requestMs": 12.711029999999937,
       "firstTextMs": null,
-      "completeMs": 22.297199999999975,
+      "completeMs": 19.50836000000004,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n9: water the herbs when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -795,23 +844,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 35993
        }
       ],
-      "socketBytes": 3499,
+      "socketBytes": 3500,
       "socketFrames": 11
      },
      {
       "turn": 10,
       "status": "ok",
       "problems": [],
-      "ackMs": 4.993649999999889,
-      "requestMs": 12.349359999999933,
+      "ackMs": 6.16560000000004,
+      "requestMs": 13.842699999999923,
       "firstTextMs": null,
-      "completeMs": 22.937839999999824,
+      "completeMs": 26.790379999999914,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n10: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -839,6 +890,7 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36195
        }
       ],
@@ -849,13 +901,14 @@
       "turn": 11,
       "status": "ok",
       "problems": [],
-      "ackMs": 5.941260000000057,
-      "requestMs": 11.570850000000064,
+      "ackMs": 6.881909999999834,
+      "requestMs": 10.337260000000015,
       "firstTextMs": null,
-      "completeMs": 16.928530000000137,
+      "completeMs": 15.806249999999864,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n11: water the herbs when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -883,155 +936,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36399
-       }
-      ],
-      "socketBytes": 3520,
-      "socketFrames": 11
-     },
-     {
-      "turn": 12,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 6.682330000000093,
-      "requestMs": 12.003349999999955,
-      "firstTextMs": null,
-      "completeMs": 19.346620000000257,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n12: water the squash when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 36602
-       }
-      ],
-      "socketBytes": 3506,
-      "socketFrames": 11
-     },
-     {
-      "turn": 13,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 6.609490000000278,
-      "requestMs": 11.68645000000015,
-      "firstTextMs": null,
-      "completeMs": 19.69219000000021,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n13: water the peppers when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 36805
-       }
-      ],
-      "socketBytes": 3510,
-      "socketFrames": 11
-     },
-     {
-      "turn": 14,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 6.919630000000325,
-      "requestMs": 10.557670000000144,
-      "firstTextMs": null,
-      "completeMs": 15.804130000000441,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n14: water the squash when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 37010
        }
       ],
       "socketBytes": 3521,
       "socketFrames": 11
      },
      {
-      "turn": 15,
+      "turn": 12,
       "status": "ok",
       "problems": [],
-      "ackMs": 8.6248700000001,
-      "requestMs": 13.062930000000051,
+      "ackMs": 7.266309999999976,
+      "requestMs": 13.319640000000163,
       "firstTextMs": null,
-      "completeMs": 18.728610000000117,
+      "completeMs": 22.35710999999992,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n15: water the beans when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -1059,67 +982,209 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 36602
+       }
+      ],
+      "socketBytes": 3507,
+      "socketFrames": 11
+     },
+     {
+      "turn": 13,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.4006899999999405,
+      "requestMs": 10.717809999999645,
+      "firstTextMs": null,
+      "completeMs": 18.5646899999997,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 36805
+       }
+      ],
+      "socketBytes": 3511,
+      "socketFrames": 11
+     },
+     {
+      "turn": 14,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 4.61093000000028,
+      "requestMs": 10.020860000000084,
+      "firstTextMs": null,
+      "completeMs": 16.321220000000267,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 37010
+       }
+      ],
+      "socketBytes": 3522,
+      "socketFrames": 11
+     },
+     {
+      "turn": 15,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 7.294380000000274,
+      "requestMs": 14.636310000000321,
+      "firstTextMs": null,
+      "completeMs": 20.407610000000204,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 37213
+       }
+      ],
+      "socketBytes": 3521,
+      "socketFrames": 11
+     },
+     {
+      "turn": 16,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 9.187889999999697,
+      "requestMs": 12.646569999999883,
+      "firstTextMs": null,
+      "completeMs": 19.91478999999981,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 37415
        }
       ],
       "socketBytes": 3520,
       "socketFrames": 11
      },
      {
-      "turn": 16,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 7.036550000000261,
-      "requestMs": 13.208540000000085,
-      "firstTextMs": null,
-      "completeMs": 20.9370600000002,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n16: water the beans when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 37415
-       }
-      ],
-      "socketBytes": 3519,
-      "socketFrames": 11
-     },
-     {
       "turn": 17,
       "status": "ok",
       "problems": [],
-      "ackMs": 5.62059999999974,
-      "requestMs": 10.885779999999613,
+      "ackMs": 9.751459999999952,
+      "requestMs": 10.266950000000179,
       "firstTextMs": null,
-      "completeMs": 17.129839999999604,
+      "completeMs": 15.650250000000142,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n17: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -1147,23 +1212,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 37619
        }
       ],
-      "socketBytes": 3523,
+      "socketBytes": 3524,
       "socketFrames": 11
      },
      {
       "turn": 18,
       "status": "ok",
       "problems": [],
-      "ackMs": 7.547280000000228,
-      "requestMs": 10.718020000000251,
+      "ackMs": 6.327389999999923,
+      "requestMs": 11.8449999999998,
       "firstTextMs": null,
-      "completeMs": 17.783590000000004,
+      "completeMs": 18.18080000000009,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n18: water the tomatoes when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -1191,111 +1258,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 37826
-       }
-      ],
-      "socketBytes": 3540,
-      "socketFrames": 11
-     },
-     {
-      "turn": 19,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 8.595499999999902,
-      "requestMs": 11.49267000000009,
-      "firstTextMs": null,
-      "completeMs": 16.338580000000093,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n19: water the squash when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 38032
-       }
-      ],
-      "socketBytes": 3537,
-      "socketFrames": 11
-     },
-     {
-      "turn": 20,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 6.329160000000229,
-      "requestMs": 12.782830000000104,
-      "firstTextMs": null,
-      "completeMs": 18.01792000000023,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n20: water the tomatoes when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 38236
        }
       ],
       "socketBytes": 3541,
       "socketFrames": 11
      },
      {
-      "turn": 21,
+      "turn": 19,
       "status": "ok",
       "problems": [],
-      "ackMs": 6.070379999999659,
-      "requestMs": 11.467290000000048,
+      "ackMs": 10.534120000000257,
+      "requestMs": 18.569000000000415,
       "firstTextMs": null,
-      "completeMs": 18.216930000000048,
+      "completeMs": 26.064120000000003,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n21: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -1323,23 +1304,25 @@
          "plug_update",
          "plug_remove"
         ],
-        "bytes": 38441
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 38032
        }
       ],
-      "socketBytes": 3539,
+      "socketBytes": 3538,
       "socketFrames": 11
      },
      {
-      "turn": 22,
+      "turn": 20,
       "status": "ok",
       "problems": [],
-      "ackMs": 4.668839999999818,
-      "requestMs": 9.464019999999891,
+      "ackMs": 5.266980000000331,
+      "requestMs": 13.33062000000018,
       "firstTextMs": null,
-      "completeMs": 14.602989999999863,
+      "completeMs": 20.25375000000031,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n22: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -1367,23 +1350,71 @@
          "plug_update",
          "plug_remove"
         ],
-        "bytes": 38645
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 38236
+       }
+      ],
+      "socketBytes": 3542,
+      "socketFrames": 11
+     },
+     {
+      "turn": 21,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 7.969890000000305,
+      "requestMs": 12.334020000000237,
+      "firstTextMs": null,
+      "completeMs": 20.062490000000253,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 38441
        }
       ],
       "socketBytes": 3540,
       "socketFrames": 11
      },
      {
-      "turn": 23,
+      "turn": 22,
       "status": "ok",
       "problems": [],
-      "ackMs": 5.998729999999796,
-      "requestMs": 11.428010000000086,
+      "ackMs": 13.117809999999736,
+      "requestMs": 10.061709999999948,
       "firstTextMs": null,
-      "completeMs": 16.249869999999646,
+      "completeMs": 18.098089999999956,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n23: water the beans when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -1411,23 +1442,71 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 38645
+       }
+      ],
+      "socketBytes": 3541,
+      "socketFrames": 11
+     },
+     {
+      "turn": 23,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 5.765390000000025,
+      "requestMs": 12.472659999999905,
+      "firstTextMs": null,
+      "completeMs": 21.94984999999997,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 38848
        }
       ],
-      "socketBytes": 3523,
+      "socketBytes": 3524,
       "socketFrames": 11
      },
      {
       "turn": 24,
       "status": "ok",
       "problems": [],
-      "ackMs": 6.0560199999999895,
-      "requestMs": 11.508389999999963,
+      "ackMs": 5.174930000000131,
+      "requestMs": 11.150320000000193,
       "firstTextMs": null,
-      "completeMs": 16.271040000000085,
+      "completeMs": 16.79872000000023,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n24: water the tomatoes when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -1455,23 +1534,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 39051
        }
       ],
-      "socketBytes": 3528,
+      "socketBytes": 3529,
       "socketFrames": 11
      },
      {
       "turn": 25,
       "status": "ok",
       "problems": [],
-      "ackMs": 5.982420000000275,
-      "requestMs": 12.073280000000068,
+      "ackMs": 9.264079999999922,
+      "requestMs": 13.021719999999732,
       "firstTextMs": null,
-      "completeMs": 16.819560000000365,
+      "completeMs": 20.572580000000016,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n25: water the roses when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -1499,23 +1580,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 39254
        }
       ],
-      "socketBytes": 3539,
+      "socketBytes": 3540,
       "socketFrames": 11
      },
      {
       "turn": 26,
       "status": "ok",
       "problems": [],
-      "ackMs": 7.935699999999997,
-      "requestMs": 12.625920000000406,
+      "ackMs": 8.30618000000004,
+      "requestMs": 12.851760000000013,
       "firstTextMs": null,
-      "completeMs": 19.75007000000005,
+      "completeMs": 19.858560000000125,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n26: water the beans when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -1543,10 +1626,11 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 39457
        }
       ],
-      "socketBytes": 3536,
+      "socketBytes": 3537,
       "socketFrames": 11
      }
     ],
@@ -1555,13 +1639,14 @@
       "turn": 27,
       "status": "ok",
       "problems": [],
-      "ackMs": 5.605509999999867,
-      "requestMs": 10.73250999999982,
-      "firstTextMs": 115.17576999999983,
-      "completeMs": 216.18793000000005,
+      "ackMs": 5.834310000000187,
+      "requestMs": 10.884379999999965,
+      "firstTextMs": 115.77738,
+      "completeMs": 218.6478500000003,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n27: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -1589,111 +1674,117 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 39660
+       }
+      ],
+      "socketBytes": 4030,
+      "socketFrames": 12
+     },
+     {
+      "turn": 28,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 4.427589999999782,
+      "requestMs": 10.398529999999937,
+      "firstTextMs": 114.3788199999999,
+      "completeMs": 217.87527,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 39863
+       }
+      ],
+      "socketBytes": 4027,
+      "socketFrames": 12
+     },
+     {
+      "turn": 29,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.838729999999941,
+      "requestMs": 11.353219999999965,
+      "firstTextMs": 115.1268100000002,
+      "completeMs": 218.98135999999977,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 40065
        }
       ],
       "socketBytes": 4029,
       "socketFrames": 12
      },
      {
-      "turn": 28,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 7.375140000000101,
-      "requestMs": 13.332720000000336,
-      "firstTextMs": 117.08623000000034,
-      "completeMs": 219.90098000000035,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n28: water the squash when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 39863
-       }
-      ],
-      "socketBytes": 4026,
-      "socketFrames": 12
-     },
-     {
-      "turn": 29,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 7.234980000000178,
-      "requestMs": 12.312440000000151,
-      "firstTextMs": 115.9674399999999,
-      "completeMs": 218.71068000000014,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n29: water the squash when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 40065
-       }
-      ],
-      "socketBytes": 4028,
-      "socketFrames": 12
-     },
-     {
       "turn": 30,
       "status": "ok",
       "problems": [],
-      "ackMs": 7.338079999999991,
-      "requestMs": 12.11785000000009,
-      "firstTextMs": 114.68465000000015,
-      "completeMs": 219.7183600000003,
+      "ackMs": 5.034820000000309,
+      "requestMs": 11.66310999999996,
+      "firstTextMs": 114.4056700000001,
+      "completeMs": 219.29035999999996,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n30: water the squash when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -1721,94 +1812,97 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 40269
-       }
-      ],
-      "socketBytes": 4016,
-      "socketFrames": 12
-     },
-     {
-      "turn": 31,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 6.968289999999797,
-      "requestMs": 10.470100000000002,
-      "firstTextMs": 114.13394999999991,
-      "completeMs": 218.59997999999996,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n31: water the lettuce when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 40475
        }
       ],
       "socketBytes": 4017,
       "socketFrames": 12
+     },
+     {
+      "turn": 31,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 5.5441900000000714,
+      "requestMs": 11.226700000000164,
+      "firstTextMs": 115.15133000000014,
+      "completeMs": 215.88018999999986,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 40475
+       }
+      ],
+      "socketBytes": 4018,
+      "socketFrames": 12
      }
     ],
     "sessionCheckMs": [
-     19.522719999999936,
-     10.054909999999836,
-     8.167459999999664,
-     8.168499999999767,
-     4.846649999999954,
-     5.0604900000003,
-     6.7483500000003005,
-     5.135229999999865,
-     5.106319999999869,
-     4.127730000000156,
-     3.7890699999998105,
-     3.6353699999999662,
-     4.347080000000005,
-     3.248910000000251,
-     2.9869400000002315,
-     3.323750000000018,
-     3.4050300000003517,
-     2.990639999999985,
-     4.240240000000085,
-     3.3491400000002614
+     6.592469999999594,
+     4.660309999999754,
+     4.21253999999999,
+     4.513899999999921,
+     10.48279999999977,
+     14.79852000000028,
+     12.099819999999909,
+     5.137780000000021,
+     4.448240000000169,
+     5.528099999999995,
+     9.580599999999777,
+     4.01882999999998,
+     3.2243600000001607,
+     3.5311299999998482,
+     3.129630000000361,
+     3.208799999999883,
+     2.8008300000001327,
+     2.8335100000003877,
+     4.0049699999999575,
+     3.591059999999743
     ]
    }
   },
   {
-   "runId": "a23ee5fe-cd2c-4b79-862a-db6fb9ccea27",
-   "commit": "11cd031903b609c049be52db5e0a81d15ad67ab6",
+   "runId": "b4054f6a-4622-4978-b964-87755b8be389",
+   "commit": "2af325e84c5ee8811d6ae9bafc25fffa1b2b9237",
    "case": "garden-plain",
    "arm": "head",
    "round": 1,
    "order": "AB",
-   "load": 1.1,
+   "load": 1.46,
    "status": "ran",
    "measured": {
-    "processStartMs": 712.95626,
-    "workerStartMs": 34.7199099999998,
-    "firstSnapshotMs": 71.42968999999994,
+    "processStartMs": 718.92612,
+    "workerStartMs": 41.653459999999995,
+    "firstSnapshotMs": 69.14760000000001,
     "startingConversations": 1,
     "first": {
      "turn": 1,
@@ -1816,13 +1910,14 @@
      "problems": [
       "no answer"
      ],
-     "ackMs": 12.901470000000018,
-     "requestMs": 39.00189999999998,
+     "ackMs": 11.30903000000012,
+     "requestMs": 37.03298000000018,
      "firstTextMs": null,
-     "completeMs": 63.27368999999999,
+     "completeMs": 59.21483000000012,
      "requests": [
       {
-       "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n1: water the herbs when?",
+       "model": "deepseek-v4.1-flash",
+       "problem": null,
        "toolsOffered": [
         "schedule",
         "search_history",
@@ -1850,10 +1945,11 @@
         "plug_update",
         "plug_remove"
        ],
+       "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
        "bytes": 34380
       }
      ],
-     "socketBytes": 36377,
+     "socketBytes": 36385,
      "socketFrames": 13
     },
     "warmup": [
@@ -1861,15 +1957,17 @@
       "turn": 2,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 7.867610000000013,
-      "requestMs": 13.920080000000098,
+      "ackMs": 6.446140000000014,
+      "requestMs": 14.048890000000029,
       "firstTextMs": null,
-      "completeMs": 21.641510000000153,
+      "completeMs": 22.784760000000006,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n2: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -1897,25 +1995,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34476
        }
       ],
-      "socketBytes": 3415,
+      "socketBytes": 3416,
       "socketFrames": 11
      },
      {
       "turn": 3,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 5.470730000000003,
-      "requestMs": 12.240860000000112,
+      "ackMs": 7.501400000000103,
+      "requestMs": 11.615040000000135,
       "firstTextMs": null,
-      "completeMs": 21.48588000000018,
+      "completeMs": 19.375500000000102,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n3: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -1943,25 +2044,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34572
        }
       ],
-      "socketBytes": 3415,
+      "socketBytes": 3416,
       "socketFrames": 11
      },
      {
       "turn": 4,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 7.696840000000066,
-      "requestMs": 12.625459999999975,
+      "ackMs": 4.940039999999954,
+      "requestMs": 11.427410000000009,
       "firstTextMs": null,
-      "completeMs": 19.771780000000035,
+      "completeMs": 21.22478000000001,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n4: water the beans when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -1989,25 +2093,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34666
        }
       ],
-      "socketBytes": 3413,
+      "socketBytes": 3414,
       "socketFrames": 11
      },
      {
       "turn": 5,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 6.502309999999852,
-      "requestMs": 13.729319999999916,
+      "ackMs": 4.685280000000148,
+      "requestMs": 11.504220000000032,
       "firstTextMs": null,
-      "completeMs": 20.2662499999999,
+      "completeMs": 18.251940000000104,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n5: water the squash when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -2035,25 +2142,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34761
        }
       ],
-      "socketBytes": 3412,
+      "socketBytes": 3413,
       "socketFrames": 11
      },
      {
       "turn": 6,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 8.51513,
-      "requestMs": 14.840740000000096,
+      "ackMs": 7.594630000000052,
+      "requestMs": 13.744390000000067,
       "firstTextMs": null,
-      "completeMs": 23.109390000000076,
+      "completeMs": 21.64530999999988,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n6: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -2081,10 +2191,11 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34857
        }
       ],
-      "socketBytes": 3414,
+      "socketBytes": 3415,
       "socketFrames": 11
      }
     ],
@@ -2093,15 +2204,17 @@
       "turn": 7,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 8.61685999999986,
-      "requestMs": 11.962699999999813,
+      "ackMs": 7.009339999999838,
+      "requestMs": 11.969540000000052,
       "firstTextMs": null,
-      "completeMs": 19.563649999999825,
+      "completeMs": 19.70416,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n7: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -2129,25 +2242,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34953
        }
       ],
-      "socketBytes": 3429,
+      "socketBytes": 3430,
       "socketFrames": 11
      },
      {
       "turn": 8,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 6.037429999999858,
-      "requestMs": 11.905329999999822,
+      "ackMs": 8.091480000000047,
+      "requestMs": 12.263009999999895,
       "firstTextMs": null,
-      "completeMs": 17.540319999999838,
+      "completeMs": 20.154179999999997,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n8: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -2175,25 +2291,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 35049
        }
       ],
-      "socketBytes": 3414,
+      "socketBytes": 3415,
       "socketFrames": 11
      },
      {
       "turn": 9,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 6.785930000000008,
-      "requestMs": 13.725310000000036,
+      "ackMs": 8.670229999999947,
+      "requestMs": 12.7507599999999,
       "firstTextMs": null,
-      "completeMs": 23.749390000000176,
+      "completeMs": 21.37916999999993,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n9: water the herbs when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -2221,25 +2340,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 35143
        }
       ],
-      "socketBytes": 3426,
+      "socketBytes": 3427,
       "socketFrames": 11
      },
      {
       "turn": 10,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 8.143679999999904,
-      "requestMs": 12.08199999999988,
+      "ackMs": 4.9078900000001795,
+      "requestMs": 11.307330000000093,
       "firstTextMs": null,
-      "completeMs": 22.225799999999936,
+      "completeMs": 19.017200000000003,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n10: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -2267,25 +2389,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 35240
        }
       ],
-      "socketBytes": 3448,
+      "socketBytes": 3449,
       "socketFrames": 11
      },
      {
       "turn": 11,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 8.110750000000053,
-      "requestMs": 12.10284999999999,
+      "ackMs": 7.732080000000224,
+      "requestMs": 14.177690000000212,
       "firstTextMs": null,
-      "completeMs": 19.54674,
+      "completeMs": 19.745890000000145,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n11: water the herbs when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -2313,301 +2438,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 35335
-       }
-      ],
-      "socketBytes": 3445,
-      "socketFrames": 11
-     },
-     {
-      "turn": 12,
-      "status": "invalid",
-      "problems": [
-       "no answer"
-      ],
-      "ackMs": 5.277450000000044,
-      "requestMs": 10.793520000000171,
-      "firstTextMs": null,
-      "completeMs": 18.000080000000025,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n12: water the squash when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 35431
-       }
-      ],
-      "socketBytes": 3432,
-      "socketFrames": 11
-     },
-     {
-      "turn": 13,
-      "status": "invalid",
-      "problems": [
-       "no answer"
-      ],
-      "ackMs": 6.11536000000001,
-      "requestMs": 10.764580000000024,
-      "firstTextMs": null,
-      "completeMs": 16.627980000000207,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n13: water the peppers when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 35528
-       }
-      ],
-      "socketBytes": 3433,
-      "socketFrames": 11
-     },
-     {
-      "turn": 14,
-      "status": "invalid",
-      "problems": [
-       "no answer"
-      ],
-      "ackMs": 6.053400000000238,
-      "requestMs": 11.621380000000045,
-      "firstTextMs": null,
-      "completeMs": 18.52556000000004,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n14: water the squash when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 35624
-       }
-      ],
-      "socketBytes": 3445,
-      "socketFrames": 11
-     },
-     {
-      "turn": 15,
-      "status": "invalid",
-      "problems": [
-       "no answer"
-      ],
-      "ackMs": 4.886009999999715,
-      "requestMs": 10.466659999999592,
-      "firstTextMs": null,
-      "completeMs": 15.934869999999592,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n15: water the beans when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 35719
-       }
-      ],
-      "socketBytes": 3445,
-      "socketFrames": 11
-     },
-     {
-      "turn": 16,
-      "status": "invalid",
-      "problems": [
-       "no answer"
-      ],
-      "ackMs": 9.760809999999765,
-      "requestMs": 14.83246999999983,
-      "firstTextMs": null,
-      "completeMs": 22.003060000000005,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n16: water the beans when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 35814
-       }
-      ],
-      "socketBytes": 3444,
-      "socketFrames": 11
-     },
-     {
-      "turn": 17,
-      "status": "invalid",
-      "problems": [
-       "no answer"
-      ],
-      "ackMs": 5.151040000000194,
-      "requestMs": 10.89337999999998,
-      "firstTextMs": null,
-      "completeMs": 18.33748999999989,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n17: water the berries when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 35911
        }
       ],
       "socketBytes": 3446,
       "socketFrames": 11
      },
      {
-      "turn": 18,
+      "turn": 12,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 7.293839999999818,
-      "requestMs": 10.9990600000001,
+      "ackMs": 7.3149200000002566,
+      "requestMs": 12.922090000000026,
       "firstTextMs": null,
-      "completeMs": 16.44966999999997,
+      "completeMs": 18.26096000000007,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n18: water the tomatoes when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -2635,25 +2487,322 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 35431
+       }
+      ],
+      "socketBytes": 3433,
+      "socketFrames": 11
+     },
+     {
+      "turn": 13,
+      "status": "invalid",
+      "problems": [
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
+      ],
+      "ackMs": 6.280659999999898,
+      "requestMs": 12.05206999999973,
+      "firstTextMs": null,
+      "completeMs": 18.080209999999624,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 35528
+       }
+      ],
+      "socketBytes": 3434,
+      "socketFrames": 11
+     },
+     {
+      "turn": 14,
+      "status": "invalid",
+      "problems": [
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
+      ],
+      "ackMs": 6.176289999999881,
+      "requestMs": 11.676719999999932,
+      "firstTextMs": null,
+      "completeMs": 18.905989999999747,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 35624
+       }
+      ],
+      "socketBytes": 3446,
+      "socketFrames": 11
+     },
+     {
+      "turn": 15,
+      "status": "invalid",
+      "problems": [
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
+      ],
+      "ackMs": 7.441409999999905,
+      "requestMs": 10.993029999999635,
+      "firstTextMs": null,
+      "completeMs": 17.448849999999766,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 35719
+       }
+      ],
+      "socketBytes": 3446,
+      "socketFrames": 11
+     },
+     {
+      "turn": 16,
+      "status": "invalid",
+      "problems": [
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
+      ],
+      "ackMs": 7.487839999999778,
+      "requestMs": 13.336159999999836,
+      "firstTextMs": null,
+      "completeMs": 19.21970999999985,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 35814
+       }
+      ],
+      "socketBytes": 3445,
+      "socketFrames": 11
+     },
+     {
+      "turn": 17,
+      "status": "invalid",
+      "problems": [
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
+      ],
+      "ackMs": 7.972219999999652,
+      "requestMs": 12.866809999999987,
+      "firstTextMs": null,
+      "completeMs": 19.441869999999653,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 35911
+       }
+      ],
+      "socketBytes": 3447,
+      "socketFrames": 11
+     },
+     {
+      "turn": 18,
+      "status": "invalid",
+      "problems": [
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
+      ],
+      "ackMs": 8.070709999999963,
+      "requestMs": 13.348219999999856,
+      "firstTextMs": null,
+      "completeMs": 19.31345999999985,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36009
        }
       ],
-      "socketBytes": 3462,
+      "socketBytes": 3463,
       "socketFrames": 11
      },
      {
       "turn": 19,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 11.42376000000013,
-      "requestMs": 16.122699999999895,
+      "ackMs": 11.849499999999807,
+      "requestMs": 15.499029999999948,
       "firstTextMs": null,
-      "completeMs": 21.67939000000024,
+      "completeMs": 22.449319999999716,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n19: water the squash when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -2681,25 +2830,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36105
        }
       ],
-      "socketBytes": 3463,
+      "socketBytes": 3464,
       "socketFrames": 11
      },
      {
       "turn": 20,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 6.500690000000304,
-      "requestMs": 14.99917000000005,
+      "ackMs": 4.547889999999825,
+      "requestMs": 10.538180000000011,
       "firstTextMs": null,
-      "completeMs": 22.065200000000004,
+      "completeMs": 17.652100000000246,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n20: water the tomatoes when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -2727,25 +2879,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36203
        }
       ],
-      "socketBytes": 3465,
+      "socketBytes": 3466,
       "socketFrames": 11
      },
      {
       "turn": 21,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 5.5304000000001,
-      "requestMs": 12.237540000000081,
+      "ackMs": 8.006959999999708,
+      "requestMs": 12.57537000000002,
       "firstTextMs": null,
-      "completeMs": 17.407470000000103,
+      "completeMs": 19.959739999999783,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n21: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -2773,25 +2928,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36300
        }
       ],
-      "socketBytes": 3464,
+      "socketBytes": 3465,
       "socketFrames": 11
      },
      {
       "turn": 22,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 6.779039999999895,
-      "requestMs": 15.591269999999895,
+      "ackMs": 8.221550000000207,
+      "requestMs": 11.470940000000155,
       "firstTextMs": null,
-      "completeMs": 20.551050000000032,
+      "completeMs": 16.56937999999991,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n22: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -2819,25 +2977,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36397
        }
       ],
-      "socketBytes": 3464,
+      "socketBytes": 3465,
       "socketFrames": 11
      },
      {
       "turn": 23,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 7.179810000000089,
-      "requestMs": 12.89095000000043,
+      "ackMs": 8.608929999999873,
+      "requestMs": 12.729599999999664,
       "firstTextMs": null,
-      "completeMs": 20.221270000000004,
+      "completeMs": 17.792989999999918,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n23: water the beans when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -2865,25 +3026,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36492
        }
       ],
-      "socketBytes": 3450,
+      "socketBytes": 3451,
       "socketFrames": 11
      },
      {
       "turn": 24,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 4.497659999999996,
-      "requestMs": 10.470229999999901,
+      "ackMs": 6.434859999999844,
+      "requestMs": 12.649869999999737,
       "firstTextMs": null,
-      "completeMs": 17.55605000000014,
+      "completeMs": 18.541389999999865,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n24: water the tomatoes when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -2911,25 +3075,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36590
        }
       ],
-      "socketBytes": 3452,
+      "socketBytes": 3453,
       "socketFrames": 11
      },
      {
       "turn": 25,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 5.954519999999775,
-      "requestMs": 9.570130000000063,
+      "ackMs": 8.639920000000075,
+      "requestMs": 12.17908000000034,
       "firstTextMs": null,
-      "completeMs": 15.331290000000081,
+      "completeMs": 18.07306000000017,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n25: water the roses when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -2957,25 +3124,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36685
        }
       ],
-      "socketBytes": 3463,
+      "socketBytes": 3464,
       "socketFrames": 11
      },
      {
       "turn": 26,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 11.37386000000015,
-      "requestMs": 15.396780000000035,
+      "ackMs": 7.933989999999994,
+      "requestMs": 14.423040000000128,
       "firstTextMs": null,
-      "completeMs": 25.23655000000008,
+      "completeMs": 23.18060000000014,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n26: water the beans when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -3003,10 +3173,11 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36780
        }
       ],
-      "socketBytes": 3462,
+      "socketBytes": 3463,
       "socketFrames": 11
      }
     ],
@@ -3015,15 +3186,17 @@
       "turn": 27,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 6.731649999999718,
-      "requestMs": 12.414039999999659,
+      "ackMs": 6.425239999999576,
+      "requestMs": 9.71866,
       "firstTextMs": null,
-      "completeMs": 219.81755999999996,
+      "completeMs": 218.04469999999992,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n27: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -3051,25 +3224,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36877
        }
       ],
-      "socketBytes": 3466,
+      "socketBytes": 3467,
       "socketFrames": 11
      },
      {
       "turn": 28,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 6.652379999999994,
-      "requestMs": 10.649290000000292,
+      "ackMs": 5.427790000000186,
+      "requestMs": 11.743330000000242,
       "firstTextMs": null,
-      "completeMs": 217.8103100000003,
+      "completeMs": 218.09810000000016,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n28: water the squash when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -3097,25 +3273,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36973
        }
       ],
-      "socketBytes": 3465,
+      "socketBytes": 3466,
       "socketFrames": 11
      },
      {
       "turn": 29,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 4.738999999999578,
-      "requestMs": 11.361369999999624,
+      "ackMs": 6.969669999999951,
+      "requestMs": 10.204979999999978,
       "firstTextMs": null,
-      "completeMs": 215.91842999999972,
+      "completeMs": 217.73914999999988,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n29: water the squash when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -3143,25 +3322,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 37069
        }
       ],
-      "socketBytes": 3465,
+      "socketBytes": 3466,
       "socketFrames": 11
      },
      {
       "turn": 30,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 6.9507400000002235,
-      "requestMs": 11.98617000000013,
+      "ackMs": 6.868570000000091,
+      "requestMs": 10.193410000000313,
       "firstTextMs": null,
-      "completeMs": 219.28535999999986,
+      "completeMs": 217.66331000000037,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n30: water the squash when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -3189,25 +3371,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 37165
        }
       ],
-      "socketBytes": 3452,
+      "socketBytes": 3453,
       "socketFrames": 11
      },
      {
       "turn": 31,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 4.884140000000116,
-      "requestMs": 9.89280000000008,
+      "ackMs": 5.310100000000148,
+      "requestMs": 10.871839999999793,
       "firstTextMs": null,
-      "completeMs": 216.89305999999988,
+      "completeMs": 217.22940000000017,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n31: water the lettuce when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -3235,50 +3420,51 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 37262
        }
       ],
-      "socketBytes": 3454,
+      "socketBytes": 3455,
       "socketFrames": 11
      }
     ],
     "sessionCheckMs": [
-     15.589429999999993,
-     6.2605899999998655,
-     9.926939999999831,
-     8.560150000000249,
-     5.039749999999913,
-     4.956679999999778,
-     6.661009999999806,
-     5.840810000000147,
-     5.399959999999737,
-     4.613150000000132,
-     4.405929999999898,
-     3.92345000000023,
-     3.80016999999998,
-     3.537239999999656,
-     3.3525399999998626,
-     3.4432299999998577,
-     3.5448800000003757,
-     3.1074000000003252,
-     3.976629999999659,
-     3.3178499999999076
+     7.664009999999962,
+     11.962130000000343,
+     5.8507800000002135,
+     9.040790000000015,
+     12.025140000000192,
+     4.490150000000085,
+     9.310269999999946,
+     4.787269999999808,
+     9.070270000000164,
+     3.6643699999999626,
+     3.2749800000001414,
+     3.1699600000001737,
+     4.087130000000343,
+     3.3870499999998174,
+     3.0967000000000553,
+     3.0920399999999972,
+     3.494959999999992,
+     3.1806799999999384,
+     4.2540100000001075,
+     3.204369999999926
     ]
    }
   },
   {
-   "runId": "a23ee5fe-cd2c-4b79-862a-db6fb9ccea27",
-   "commit": "11cd031903b609c049be52db5e0a81d15ad67ab6",
+   "runId": "b4054f6a-4622-4978-b964-87755b8be389",
+   "commit": "2af325e84c5ee8811d6ae9bafc25fffa1b2b9237",
    "case": "garden-plain",
    "arm": "head",
    "round": 2,
    "order": "BA",
-   "load": 1.17,
+   "load": 1.34,
    "status": "ran",
    "measured": {
-    "processStartMs": 722.0729699999999,
-    "workerStartMs": 39.432109999999966,
-    "firstSnapshotMs": 71.9061200000001,
+    "processStartMs": 698.0415499999999,
+    "workerStartMs": 41.22615000000019,
+    "firstSnapshotMs": 69.65085999999997,
     "startingConversations": 1,
     "first": {
      "turn": 1,
@@ -3286,13 +3472,14 @@
      "problems": [
       "no answer"
      ],
-     "ackMs": 12.993240000000014,
-     "requestMs": 38.91345000000001,
+     "ackMs": 12.81304,
+     "requestMs": 36.88580000000002,
      "firstTextMs": null,
-     "completeMs": 63.493150000000014,
+     "completeMs": 61.893100000000004,
      "requests": [
       {
-       "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n1: water the herbs when?",
+       "model": "deepseek-v4.1-flash",
+       "problem": null,
        "toolsOffered": [
         "schedule",
         "search_history",
@@ -3320,10 +3507,11 @@
         "plug_update",
         "plug_remove"
        ],
+       "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
        "bytes": 34380
       }
      ],
-     "socketBytes": 36377,
+     "socketBytes": 36385,
      "socketFrames": 13
     },
     "warmup": [
@@ -3331,15 +3519,17 @@
       "turn": 2,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 8.96483000000012,
-      "requestMs": 15.446719999999914,
+      "ackMs": 7.140930000000026,
+      "requestMs": 13.960160000000087,
       "firstTextMs": null,
-      "completeMs": 23.211369999999988,
+      "completeMs": 22.69182999999998,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n2: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -3367,25 +3557,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34476
        }
       ],
-      "socketBytes": 3415,
+      "socketBytes": 3416,
       "socketFrames": 11
      },
      {
       "turn": 3,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 5.8452800000000025,
-      "requestMs": 12.170929999999998,
+      "ackMs": 5.541050000000041,
+      "requestMs": 12.716969999999947,
       "firstTextMs": null,
-      "completeMs": 19.250389999999925,
+      "completeMs": 21.79144999999994,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n3: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -3413,25 +3606,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34572
        }
       ],
-      "socketBytes": 3415,
+      "socketBytes": 3416,
       "socketFrames": 11
      },
      {
       "turn": 4,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 6.632690000000139,
-      "requestMs": 13.837150000000065,
+      "ackMs": 5.476699999999937,
+      "requestMs": 12.919110000000046,
       "firstTextMs": null,
-      "completeMs": 22.595370000000003,
+      "completeMs": 22.139830000000075,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n4: water the beans when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -3459,25 +3655,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34666
        }
       ],
-      "socketBytes": 3413,
+      "socketBytes": 3414,
       "socketFrames": 11
      },
      {
       "turn": 5,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 6.105250000000069,
-      "requestMs": 13.529729999999972,
+      "ackMs": 8.13752999999997,
+      "requestMs": 13.132129999999961,
       "firstTextMs": null,
-      "completeMs": 19.73998000000006,
+      "completeMs": 22.612910000000056,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n5: water the squash when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -3505,25 +3704,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34761
        }
       ],
-      "socketBytes": 3412,
+      "socketBytes": 3413,
       "socketFrames": 11
      },
      {
       "turn": 6,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 7.914749999999913,
-      "requestMs": 13.794599999999946,
+      "ackMs": 9.928300000000036,
+      "requestMs": 14.070370000000139,
       "firstTextMs": null,
-      "completeMs": 22.50369999999998,
+      "completeMs": 21.250960000000077,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n6: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -3551,10 +3753,11 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34857
        }
       ],
-      "socketBytes": 3414,
+      "socketBytes": 3415,
       "socketFrames": 11
      }
     ],
@@ -3563,15 +3766,17 @@
       "turn": 7,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 7.0734899999999925,
-      "requestMs": 11.834059999999909,
+      "ackMs": 5.571530000000166,
+      "requestMs": 11.117440000000215,
       "firstTextMs": null,
-      "completeMs": 19.460839999999962,
+      "completeMs": 18.27527000000009,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n7: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -3599,25 +3804,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34953
        }
       ],
-      "socketBytes": 3429,
+      "socketBytes": 3430,
       "socketFrames": 11
      },
      {
       "turn": 8,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 5.303560000000061,
-      "requestMs": 11.7648200000001,
+      "ackMs": 7.449280000000044,
+      "requestMs": 11.643480000000181,
       "firstTextMs": null,
-      "completeMs": 19.24901,
+      "completeMs": 19.494320000000016,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n8: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -3645,25 +3853,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 35049
        }
       ],
-      "socketBytes": 3414,
+      "socketBytes": 3415,
       "socketFrames": 11
      },
      {
       "turn": 9,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 5.422019999999975,
-      "requestMs": 12.87817999999993,
+      "ackMs": 8.452639999999974,
+      "requestMs": 12.452980000000025,
       "firstTextMs": null,
-      "completeMs": 21.838140000000067,
+      "completeMs": 19.125590000000102,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n9: water the herbs when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -3691,25 +3902,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 35143
        }
       ],
-      "socketBytes": 3426,
+      "socketBytes": 3427,
       "socketFrames": 11
      },
      {
       "turn": 10,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 5.990259999999807,
-      "requestMs": 13.114619999999832,
+      "ackMs": 8.28002000000015,
+      "requestMs": 12.667480000000069,
       "firstTextMs": null,
-      "completeMs": 20.936919999999873,
+      "completeMs": 22.025150000000167,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n10: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -3737,25 +3951,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 35240
        }
       ],
-      "socketBytes": 3448,
+      "socketBytes": 3449,
       "socketFrames": 11
      },
      {
       "turn": 11,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 10.346540000000005,
-      "requestMs": 16.041839999999866,
+      "ackMs": 7.32607999999982,
+      "requestMs": 13.156459999999925,
       "firstTextMs": null,
-      "completeMs": 22.309929999999895,
+      "completeMs": 18.38019999999983,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n11: water the herbs when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -3783,301 +4000,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 35335
-       }
-      ],
-      "socketBytes": 3445,
-      "socketFrames": 11
-     },
-     {
-      "turn": 12,
-      "status": "invalid",
-      "problems": [
-       "no answer"
-      ],
-      "ackMs": 5.645649999999932,
-      "requestMs": 11.151090000000067,
-      "firstTextMs": null,
-      "completeMs": 19.92886999999996,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n12: water the squash when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 35431
-       }
-      ],
-      "socketBytes": 3432,
-      "socketFrames": 11
-     },
-     {
-      "turn": 13,
-      "status": "invalid",
-      "problems": [
-       "no answer"
-      ],
-      "ackMs": 4.7215799999999035,
-      "requestMs": 10.482169999999769,
-      "firstTextMs": null,
-      "completeMs": 18.09367999999995,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n13: water the peppers when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 35528
-       }
-      ],
-      "socketBytes": 3433,
-      "socketFrames": 11
-     },
-     {
-      "turn": 14,
-      "status": "invalid",
-      "problems": [
-       "no answer"
-      ],
-      "ackMs": 5.160609999999906,
-      "requestMs": 11.856760000000122,
-      "firstTextMs": null,
-      "completeMs": 19.014349999999922,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n14: water the squash when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 35624
-       }
-      ],
-      "socketBytes": 3445,
-      "socketFrames": 11
-     },
-     {
-      "turn": 15,
-      "status": "invalid",
-      "problems": [
-       "no answer"
-      ],
-      "ackMs": 7.081449999999677,
-      "requestMs": 10.702179999999771,
-      "firstTextMs": null,
-      "completeMs": 18.368419999999787,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n15: water the beans when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 35719
-       }
-      ],
-      "socketBytes": 3445,
-      "socketFrames": 11
-     },
-     {
-      "turn": 16,
-      "status": "invalid",
-      "problems": [
-       "no answer"
-      ],
-      "ackMs": 6.092290000000048,
-      "requestMs": 11.646690000000035,
-      "firstTextMs": null,
-      "completeMs": 16.415930000000117,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n16: water the beans when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 35814
-       }
-      ],
-      "socketBytes": 3444,
-      "socketFrames": 11
-     },
-     {
-      "turn": 17,
-      "status": "invalid",
-      "problems": [
-       "no answer"
-      ],
-      "ackMs": 6.694430000000011,
-      "requestMs": 14.011890000000221,
-      "firstTextMs": null,
-      "completeMs": 21.778600000000097,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n17: water the berries when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 35911
        }
       ],
       "socketBytes": 3446,
       "socketFrames": 11
      },
      {
-      "turn": 18,
+      "turn": 12,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 4.979499999999916,
-      "requestMs": 10.341669999999795,
+      "ackMs": 6.6930600000000595,
+      "requestMs": 12.267110000000002,
       "firstTextMs": null,
-      "completeMs": 17.040179999999964,
+      "completeMs": 17.295199999999795,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n18: water the tomatoes when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4105,25 +4049,322 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 35431
+       }
+      ],
+      "socketBytes": 3433,
+      "socketFrames": 11
+     },
+     {
+      "turn": 13,
+      "status": "invalid",
+      "problems": [
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
+      ],
+      "ackMs": 7.699770000000171,
+      "requestMs": 12.009909999999763,
+      "firstTextMs": null,
+      "completeMs": 19.105329999999867,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 35528
+       }
+      ],
+      "socketBytes": 3434,
+      "socketFrames": 11
+     },
+     {
+      "turn": 14,
+      "status": "invalid",
+      "problems": [
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
+      ],
+      "ackMs": 6.721739999999954,
+      "requestMs": 10.220389999999952,
+      "firstTextMs": null,
+      "completeMs": 16.171020000000226,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 35624
+       }
+      ],
+      "socketBytes": 3446,
+      "socketFrames": 11
+     },
+     {
+      "turn": 15,
+      "status": "invalid",
+      "problems": [
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
+      ],
+      "ackMs": 8.358900000000176,
+      "requestMs": 11.152260000000297,
+      "firstTextMs": null,
+      "completeMs": 16.989850000000388,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 35719
+       }
+      ],
+      "socketBytes": 3446,
+      "socketFrames": 11
+     },
+     {
+      "turn": 16,
+      "status": "invalid",
+      "problems": [
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
+      ],
+      "ackMs": 7.174619999999777,
+      "requestMs": 12.57663999999977,
+      "firstTextMs": null,
+      "completeMs": 18.765219999999772,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 35814
+       }
+      ],
+      "socketBytes": 3445,
+      "socketFrames": 11
+     },
+     {
+      "turn": 17,
+      "status": "invalid",
+      "problems": [
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
+      ],
+      "ackMs": 5.194719999999961,
+      "requestMs": 10.480509999999867,
+      "firstTextMs": null,
+      "completeMs": 15.516450000000077,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 35911
+       }
+      ],
+      "socketBytes": 3447,
+      "socketFrames": 11
+     },
+     {
+      "turn": 18,
+      "status": "invalid",
+      "problems": [
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
+      ],
+      "ackMs": 6.360609999999724,
+      "requestMs": 11.072719999999663,
+      "firstTextMs": null,
+      "completeMs": 19.573599999999715,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36009
        }
       ],
-      "socketBytes": 3462,
+      "socketBytes": 3463,
       "socketFrames": 11
      },
      {
       "turn": 19,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 7.621070000000145,
-      "requestMs": 13.342399999999998,
+      "ackMs": 7.06087000000025,
+      "requestMs": 11.90462000000025,
       "firstTextMs": null,
-      "completeMs": 17.99461999999994,
+      "completeMs": 19.198769999999968,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n19: water the squash when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4151,25 +4392,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36105
        }
       ],
-      "socketBytes": 3463,
+      "socketBytes": 3464,
       "socketFrames": 11
      },
      {
       "turn": 20,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 8.219990000000053,
-      "requestMs": 12.637189999999919,
+      "ackMs": 5.231580000000122,
+      "requestMs": 11.911349999999857,
       "firstTextMs": null,
-      "completeMs": 21.845720000000256,
+      "completeMs": 19.71792000000005,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n20: water the tomatoes when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4197,25 +4441,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36203
        }
       ],
-      "socketBytes": 3465,
+      "socketBytes": 3466,
       "socketFrames": 11
      },
      {
       "turn": 21,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 8.16886999999997,
-      "requestMs": 10.983099999999922,
+      "ackMs": 7.707429999999931,
+      "requestMs": 10.565810000000056,
       "firstTextMs": null,
-      "completeMs": 15.75220999999965,
+      "completeMs": 15.45871999999963,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n21: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4243,25 +4490,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36300
        }
       ],
-      "socketBytes": 3464,
+      "socketBytes": 3465,
       "socketFrames": 11
      },
      {
       "turn": 22,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 8.27586999999994,
-      "requestMs": 11.705159999999978,
+      "ackMs": 8.497199999999793,
+      "requestMs": 11.55029999999988,
       "firstTextMs": null,
-      "completeMs": 18.834859999999935,
+      "completeMs": 17.237519999999677,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n22: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4289,25 +4539,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36397
        }
       ],
-      "socketBytes": 3464,
+      "socketBytes": 3465,
       "socketFrames": 11
      },
      {
       "turn": 23,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 6.133919999999762,
-      "requestMs": 13.992989999999736,
+      "ackMs": 5.417339999999967,
+      "requestMs": 10.881349999999657,
       "firstTextMs": null,
-      "completeMs": 19.503169999999955,
+      "completeMs": 15.451540000000023,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n23: water the beans when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4335,25 +4588,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36492
        }
       ],
-      "socketBytes": 3450,
+      "socketBytes": 3451,
       "socketFrames": 11
      },
      {
       "turn": 24,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 9.058440000000246,
-      "requestMs": 12.934130000000096,
+      "ackMs": 6.081779999999981,
+      "requestMs": 11.83833999999979,
       "firstTextMs": null,
-      "completeMs": 20.22492000000011,
+      "completeMs": 16.337329999999838,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n24: water the tomatoes when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4381,25 +4637,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36590
        }
       ],
-      "socketBytes": 3452,
+      "socketBytes": 3453,
       "socketFrames": 11
      },
      {
       "turn": 25,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 4.458290000000034,
-      "requestMs": 10.300110000000132,
+      "ackMs": 5.734299999999621,
+      "requestMs": 10.837569999999687,
       "firstTextMs": null,
-      "completeMs": 14.997209999999995,
+      "completeMs": 15.65184999999974,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n25: water the roses when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4427,25 +4686,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36685
        }
       ],
-      "socketBytes": 3463,
+      "socketBytes": 3464,
       "socketFrames": 11
      },
      {
       "turn": 26,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 11.888030000000072,
-      "requestMs": 15.306410000000142,
+      "ackMs": 12.063799999999901,
+      "requestMs": 13.758159999999862,
       "firstTextMs": null,
-      "completeMs": 19.937220000000252,
+      "completeMs": 18.842889999999898,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n26: water the beans when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4473,10 +4735,11 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36780
        }
       ],
-      "socketBytes": 3462,
+      "socketBytes": 3463,
       "socketFrames": 11
      }
     ],
@@ -4485,15 +4748,17 @@
       "turn": 27,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 5.504190000000108,
-      "requestMs": 10.416789999999764,
+      "ackMs": 5.647719999999936,
+      "requestMs": 10.924379999999928,
       "firstTextMs": null,
-      "completeMs": 217.0265300000001,
+      "completeMs": 219.63137000000006,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n27: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4521,25 +4786,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36877
        }
       ],
-      "socketBytes": 3466,
+      "socketBytes": 3467,
       "socketFrames": 11
      },
      {
       "turn": 28,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 7.17534999999998,
-      "requestMs": 11.195010000000366,
+      "ackMs": 5.214860000000044,
+      "requestMs": 11.27453000000014,
       "firstTextMs": null,
-      "completeMs": 218.13892000000033,
+      "completeMs": 217.00428999999986,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n28: water the squash when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4567,25 +4835,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 36973
        }
       ],
-      "socketBytes": 3465,
+      "socketBytes": 3466,
       "socketFrames": 11
      },
      {
       "turn": 29,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 4.753240000000005,
-      "requestMs": 10.397119999999632,
+      "ackMs": 6.146910000000389,
+      "requestMs": 11.836840000000393,
       "firstTextMs": null,
-      "completeMs": 216.8398199999997,
+      "completeMs": 218.52624000000014,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n29: water the squash when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4613,25 +4884,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 37069
        }
       ],
-      "socketBytes": 3465,
+      "socketBytes": 3466,
       "socketFrames": 11
      },
      {
       "turn": 30,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 7.175299999999879,
-      "requestMs": 10.760909999999967,
+      "ackMs": 5.387049999999817,
+      "requestMs": 11.469959999999901,
       "firstTextMs": null,
-      "completeMs": 218.79426000000012,
+      "completeMs": 219.7140999999997,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n30: water the squash when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4659,25 +4933,28 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 37165
        }
       ],
-      "socketBytes": 3452,
+      "socketBytes": 3453,
       "socketFrames": 11
      },
      {
       "turn": 31,
       "status": "invalid",
       "problems": [
-       "no answer"
+       "no answer",
+       "a model request didn't hold exactly the answers so far"
       ],
-      "ackMs": 7.6555800000001,
-      "requestMs": 11.949679999999717,
+      "ackMs": 4.906779999999799,
+      "requestMs": 11.179229999999734,
       "firstTextMs": null,
-      "completeMs": 217.05994999999984,
+      "completeMs": 217.38715999999977,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n31: water the lettuce when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": "a model request didn't hold exactly the answers so far",
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4705,62 +4982,64 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 37262
        }
       ],
-      "socketBytes": 3454,
+      "socketBytes": 3455,
       "socketFrames": 11
      }
     ],
     "sessionCheckMs": [
-     5.516159999999672,
-     11.188630000000103,
-     6.883789999999863,
-     5.172360000000026,
-     4.835460000000239,
-     4.380020000000059,
-     10.504109999999855,
-     6.235479999999825,
-     4.600910000000113,
-     3.9638499999996384,
-     3.8667900000000373,
-     3.6886500000000524,
-     4.007529999999861,
-     3.659059999999954,
-     3.3827799999999115,
-     3.3057800000001407,
-     3.9211300000001756,
-     3.2806000000000495,
-     4.621450000000095,
-     3.070420000000013
+     6.0833599999996295,
+     13.33827999999994,
+     8.208929999999782,
+     6.055689999999686,
+     5.051879999999983,
+     4.607649999999921,
+     6.651139999999941,
+     5.101379999999608,
+     4.172689999999875,
+     3.8356999999996333,
+     3.7802599999999984,
+     3.6916300000002593,
+     3.8302600000001803,
+     3.5181499999998778,
+     4.103459999999814,
+     3.504630000000361,
+     3.0283699999999953,
+     2.795820000000276,
+     4.093940000000202,
+     2.983690000000024
     ]
    }
   },
   {
-   "runId": "a23ee5fe-cd2c-4b79-862a-db6fb9ccea27",
-   "commit": "11cd031903b609c049be52db5e0a81d15ad67ab6",
+   "runId": "b4054f6a-4622-4978-b964-87755b8be389",
+   "commit": "2af325e84c5ee8811d6ae9bafc25fffa1b2b9237",
    "case": "garden-plain",
    "arm": "base",
    "round": 2,
    "order": "BA",
-   "load": 1.08,
+   "load": 1.34,
    "status": "ran",
    "measured": {
-    "processStartMs": 724.5488200000001,
-    "workerStartMs": 42.08737999999994,
-    "firstSnapshotMs": 71.98178999999982,
+    "processStartMs": 725.92094,
+    "workerStartMs": 33.59815000000003,
+    "firstSnapshotMs": 71.70228999999995,
     "startingConversations": 1,
     "first": {
      "turn": 1,
      "status": "ok",
      "problems": [],
-     "ackMs": 14.690480000000207,
-     "requestMs": 38.4976700000002,
+     "ackMs": 12.609140000000025,
+     "requestMs": 39.20200999999997,
      "firstTextMs": null,
-     "completeMs": 63.671620000000075,
+     "completeMs": 64.97837000000004,
      "requests": [
       {
-       "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n1: water the herbs when?",
+       "model": "deepseek-v4.1-flash",
+       "problem": null,
        "toolsOffered": [
         "schedule",
         "search_history",
@@ -4788,10 +5067,11 @@
         "plug_update",
         "plug_remove"
        ],
+       "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
        "bytes": 34380
       }
      ],
-     "socketBytes": 36449,
+     "socketBytes": 36457,
      "socketFrames": 13
     },
     "warmup": [
@@ -4799,13 +5079,14 @@
       "turn": 2,
       "status": "ok",
       "problems": [],
-      "ackMs": 8.550070000000005,
-      "requestMs": 14.046659999999974,
+      "ackMs": 9.236970000000156,
+      "requestMs": 14.381330000000162,
       "firstTextMs": null,
-      "completeMs": 21.833669999999984,
+      "completeMs": 23.39300000000003,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n2: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4833,23 +5114,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34580
        }
       ],
-      "socketBytes": 3492,
+      "socketBytes": 3493,
       "socketFrames": 11
      },
      {
       "turn": 3,
       "status": "ok",
       "problems": [],
-      "ackMs": 7.922640000000001,
-      "requestMs": 12.639109999999846,
+      "ackMs": 6.47745000000009,
+      "requestMs": 12.35916999999995,
       "firstTextMs": null,
-      "completeMs": 21.96948999999995,
+      "completeMs": 19.82833000000005,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n3: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4877,23 +5160,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34785
        }
       ],
-      "socketBytes": 3490,
+      "socketBytes": 3491,
       "socketFrames": 11
      },
      {
       "turn": 4,
       "status": "ok",
       "problems": [],
-      "ackMs": 6.622869999999921,
-      "requestMs": 14.750970000000052,
+      "ackMs": 6.599719999999934,
+      "requestMs": 14.897219999999834,
       "firstTextMs": null,
-      "completeMs": 22.632560000000012,
+      "completeMs": 21.086509999999862,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n4: water the beans when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -4921,67 +5206,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 34986
-       }
-      ],
-      "socketBytes": 3485,
-      "socketFrames": 11
-     },
-     {
-      "turn": 5,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 6.403419999999869,
-      "requestMs": 13.545639999999821,
-      "firstTextMs": null,
-      "completeMs": 21.78184999999985,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n5: water the squash when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 35185
        }
       ],
       "socketBytes": 3486,
       "socketFrames": 11
      },
      {
-      "turn": 6,
+      "turn": 5,
       "status": "ok",
       "problems": [],
-      "ackMs": 7.089840000000095,
-      "requestMs": 13.493020000000115,
+      "ackMs": 6.0609699999999975,
+      "requestMs": 12.90976999999998,
       "firstTextMs": null,
-      "completeMs": 19.80510000000004,
+      "completeMs": 20.714929999999868,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n6: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -5009,10 +5252,57 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 35185
+       }
+      ],
+      "socketBytes": 3487,
+      "socketFrames": 11
+     },
+     {
+      "turn": 6,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.492260000000215,
+      "requestMs": 12.542790000000196,
+      "firstTextMs": null,
+      "completeMs": 18.857280000000173,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 35387
        }
       ],
-      "socketBytes": 3488,
+      "socketBytes": 3489,
       "socketFrames": 11
      }
     ],
@@ -5021,13 +5311,14 @@
       "turn": 7,
       "status": "ok",
       "problems": [],
-      "ackMs": 6.933369999999968,
-      "requestMs": 12.808680000000095,
+      "ackMs": 6.689160000000129,
+      "requestMs": 12.6246900000001,
       "firstTextMs": null,
-      "completeMs": 18.220640000000003,
+      "completeMs": 19.168949999999995,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n7: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -5055,243 +5346,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 35589
-       }
-      ],
-      "socketBytes": 3505,
-      "socketFrames": 11
-     },
-     {
-      "turn": 8,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 6.663379999999961,
-      "requestMs": 13.108999999999924,
-      "firstTextMs": null,
-      "completeMs": 19.19730000000004,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n8: water the peppers when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 35793
-       }
-      ],
-      "socketBytes": 3488,
-      "socketFrames": 11
-     },
-     {
-      "turn": 9,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 6.495730000000094,
-      "requestMs": 13.835299999999961,
-      "firstTextMs": null,
-      "completeMs": 22.718920000000026,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n9: water the herbs when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 35993
-       }
-      ],
-      "socketBytes": 3499,
-      "socketFrames": 11
-     },
-     {
-      "turn": 10,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 8.007939999999962,
-      "requestMs": 14.419729999999845,
-      "firstTextMs": null,
-      "completeMs": 23.807669999999916,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n10: water the berries when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 36195
-       }
-      ],
-      "socketBytes": 3525,
-      "socketFrames": 11
-     },
-     {
-      "turn": 11,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 5.536280000000033,
-      "requestMs": 10.605589999999893,
-      "firstTextMs": null,
-      "completeMs": 15.925119999999879,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n11: water the herbs when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 36399
-       }
-      ],
-      "socketBytes": 3520,
-      "socketFrames": 11
-     },
-     {
-      "turn": 12,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 8.415880000000016,
-      "requestMs": 12.021359999999959,
-      "firstTextMs": null,
-      "completeMs": 17.207040000000006,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n12: water the squash when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 36602
        }
       ],
       "socketBytes": 3506,
       "socketFrames": 11
      },
      {
-      "turn": 13,
+      "turn": 8,
       "status": "ok",
       "problems": [],
-      "ackMs": 6.0214499999997315,
-      "requestMs": 11.63000000000011,
+      "ackMs": 6.708090000000084,
+      "requestMs": 13.93667000000005,
       "firstTextMs": null,
-      "completeMs": 17.01460999999972,
+      "completeMs": 20.001780000000053,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n13: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -5319,23 +5392,25 @@
          "plug_update",
          "plug_remove"
         ],
-        "bytes": 36805
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 35793
        }
       ],
-      "socketBytes": 3510,
+      "socketBytes": 3489,
       "socketFrames": 11
      },
      {
-      "turn": 14,
+      "turn": 9,
       "status": "ok",
       "problems": [],
-      "ackMs": 7.6277900000000045,
-      "requestMs": 11.06775000000016,
+      "ackMs": 6.166739999999891,
+      "requestMs": 13.834550000000036,
       "firstTextMs": null,
-      "completeMs": 16.408030000000053,
+      "completeMs": 20.655389999999898,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n14: water the squash when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -5363,23 +5438,117 @@
          "plug_update",
          "plug_remove"
         ],
-        "bytes": 37010
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 35993
+       }
+      ],
+      "socketBytes": 3500,
+      "socketFrames": 11
+     },
+     {
+      "turn": 10,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.2263399999999365,
+      "requestMs": 13.996499999999969,
+      "firstTextMs": null,
+      "completeMs": 23.358459999999923,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 36195
+       }
+      ],
+      "socketBytes": 3526,
+      "socketFrames": 11
+     },
+     {
+      "turn": 11,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 5.337179999999989,
+      "requestMs": 11.107359999999971,
+      "firstTextMs": null,
+      "completeMs": 16.694119999999884,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 36399
        }
       ],
       "socketBytes": 3521,
       "socketFrames": 11
      },
      {
-      "turn": 15,
+      "turn": 12,
       "status": "ok",
       "problems": [],
-      "ackMs": 9.26263999999992,
-      "requestMs": 13.430029999999988,
+      "ackMs": 6.560480000000098,
+      "requestMs": 12.659130000000005,
       "firstTextMs": null,
-      "completeMs": 18.67032999999992,
+      "completeMs": 18.07639999999992,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n15: water the beans when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -5407,23 +5576,163 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 36602
+       }
+      ],
+      "socketBytes": 3507,
+      "socketFrames": 11
+     },
+     {
+      "turn": 13,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.021359999999731,
+      "requestMs": 11.561349999999948,
+      "firstTextMs": null,
+      "completeMs": 17.17513000000008,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 36805
+       }
+      ],
+      "socketBytes": 3511,
+      "socketFrames": 11
+     },
+     {
+      "turn": 14,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 5.855649999999969,
+      "requestMs": 11.150920000000042,
+      "firstTextMs": null,
+      "completeMs": 16.556699999999637,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 37010
+       }
+      ],
+      "socketBytes": 3522,
+      "socketFrames": 11
+     },
+     {
+      "turn": 15,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 6.504570000000058,
+      "requestMs": 12.657220000000052,
+      "firstTextMs": null,
+      "completeMs": 19.048919999999725,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 37213
        }
       ],
-      "socketBytes": 3520,
+      "socketBytes": 3521,
       "socketFrames": 11
      },
      {
       "turn": 16,
       "status": "ok",
       "problems": [],
-      "ackMs": 6.3478000000000065,
-      "requestMs": 11.809729999999945,
+      "ackMs": 7.111480000000029,
+      "requestMs": 13.157970000000205,
       "firstTextMs": null,
-      "completeMs": 17.60012000000006,
+      "completeMs": 21.13070000000016,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n16: water the beans when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -5451,23 +5760,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 37415
        }
       ],
-      "socketBytes": 3519,
+      "socketBytes": 3520,
       "socketFrames": 11
      },
      {
       "turn": 17,
       "status": "ok",
       "problems": [],
-      "ackMs": 7.188020000000051,
-      "requestMs": 12.899250000000393,
+      "ackMs": 5.724569999999858,
+      "requestMs": 11.083210000000236,
       "firstTextMs": null,
-      "completeMs": 18.481370000000425,
+      "completeMs": 17.603939999999966,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n17: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -5495,23 +5806,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 37619
        }
       ],
-      "socketBytes": 3523,
+      "socketBytes": 3524,
       "socketFrames": 11
      },
      {
       "turn": 18,
       "status": "ok",
       "problems": [],
-      "ackMs": 9.122719999999845,
-      "requestMs": 13.93168999999989,
+      "ackMs": 5.533619999999701,
+      "requestMs": 10.986419999999725,
       "firstTextMs": null,
-      "completeMs": 22.158730000000105,
+      "completeMs": 17.45818999999983,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n18: water the tomatoes when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -5539,111 +5852,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 37826
-       }
-      ],
-      "socketBytes": 3540,
-      "socketFrames": 11
-     },
-     {
-      "turn": 19,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 7.353939999999966,
-      "requestMs": 11.355930000000171,
-      "firstTextMs": null,
-      "completeMs": 17.05141999999978,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n19: water the squash when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 38032
-       }
-      ],
-      "socketBytes": 3537,
-      "socketFrames": 11
-     },
-     {
-      "turn": 20,
-      "status": "ok",
-      "problems": [],
-      "ackMs": 7.104060000000118,
-      "requestMs": 14.53625000000011,
-      "firstTextMs": null,
-      "completeMs": 20.23264999999992,
-      "requests": [
-       {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n20: water the tomatoes when?",
-        "toolsOffered": [
-         "schedule",
-         "search_history",
-         "remember",
-         "forget",
-         "web_fetch",
-         "web_search",
-         "update_plan",
-         "vault_list",
-         "secret_get",
-         "secret_request",
-         "vault_request_secret",
-         "vault_request_login",
-         "plug_list",
-         "plug_schema",
-         "plug_call",
-         "create_cobot",
-         "message_cobot",
-         "stop_cobot_run",
-         "list_cobots",
-         "archive_cobot",
-         "plug_directory",
-         "plug_add",
-         "plug_connect",
-         "plug_update",
-         "plug_remove"
-        ],
-        "bytes": 38236
        }
       ],
       "socketBytes": 3541,
       "socketFrames": 11
      },
      {
-      "turn": 21,
+      "turn": 19,
       "status": "ok",
       "problems": [],
-      "ackMs": 6.6261600000002545,
-      "requestMs": 12.977570000000014,
+      "ackMs": 10.205849999999828,
+      "requestMs": 13.51987999999983,
       "firstTextMs": null,
-      "completeMs": 18.921499999999924,
+      "completeMs": 19.621489999999994,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n21: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -5671,23 +5898,25 @@
          "plug_update",
          "plug_remove"
         ],
-        "bytes": 38441
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 38032
        }
       ],
-      "socketBytes": 3539,
+      "socketBytes": 3538,
       "socketFrames": 11
      },
      {
-      "turn": 22,
+      "turn": 20,
       "status": "ok",
       "problems": [],
-      "ackMs": 9.12545,
-      "requestMs": 13.833770000000186,
+      "ackMs": 9.413790000000063,
+      "requestMs": 14.998329999999896,
       "firstTextMs": null,
-      "completeMs": 19.597180000000208,
+      "completeMs": 20.639470000000074,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n22: water the berries when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -5715,23 +5944,71 @@
          "plug_update",
          "plug_remove"
         ],
-        "bytes": 38645
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 38236
+       }
+      ],
+      "socketBytes": 3542,
+      "socketFrames": 11
+     },
+     {
+      "turn": 21,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 9.090549999999894,
+      "requestMs": 12.70728999999983,
+      "firstTextMs": null,
+      "completeMs": 20.54244000000017,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 38441
        }
       ],
       "socketBytes": 3540,
       "socketFrames": 11
      },
      {
-      "turn": 23,
+      "turn": 22,
       "status": "ok",
       "problems": [],
-      "ackMs": 7.997850000000199,
-      "requestMs": 11.893750000000182,
+      "ackMs": 4.927589999999782,
+      "requestMs": 9.781109999999899,
       "firstTextMs": null,
-      "completeMs": 16.96156000000019,
+      "completeMs": 15.361679999999978,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n23: water the beans when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -5759,23 +6036,71 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
+        "bytes": 38645
+       }
+      ],
+      "socketBytes": 3541,
+      "socketFrames": 11
+     },
+     {
+      "turn": 23,
+      "status": "ok",
+      "problems": [],
+      "ackMs": 5.953610000000026,
+      "requestMs": 11.135459999999966,
+      "firstTextMs": null,
+      "completeMs": 17.70737999999983,
+      "requests": [
+       {
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
+        "toolsOffered": [
+         "schedule",
+         "search_history",
+         "remember",
+         "forget",
+         "web_fetch",
+         "web_search",
+         "update_plan",
+         "vault_list",
+         "secret_get",
+         "secret_request",
+         "vault_request_secret",
+         "vault_request_login",
+         "plug_list",
+         "plug_schema",
+         "plug_call",
+         "create_cobot",
+         "message_cobot",
+         "stop_cobot_run",
+         "list_cobots",
+         "archive_cobot",
+         "plug_directory",
+         "plug_add",
+         "plug_connect",
+         "plug_update",
+         "plug_remove"
+        ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 38848
        }
       ],
-      "socketBytes": 3523,
+      "socketBytes": 3524,
       "socketFrames": 11
      },
      {
       "turn": 24,
       "status": "ok",
       "problems": [],
-      "ackMs": 7.8004399999999805,
-      "requestMs": 12.759590000000117,
+      "ackMs": 5.228779999999915,
+      "requestMs": 10.671029999999973,
       "firstTextMs": null,
-      "completeMs": 17.94309000000021,
+      "completeMs": 15.586839999999938,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n24: water the tomatoes when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -5803,23 +6128,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 39051
        }
       ],
-      "socketBytes": 3528,
+      "socketBytes": 3529,
       "socketFrames": 11
      },
      {
       "turn": 25,
       "status": "ok",
       "problems": [],
-      "ackMs": 9.497490000000198,
-      "requestMs": 13.444430000000011,
+      "ackMs": 6.921240000000125,
+      "requestMs": 12.096390000000156,
       "firstTextMs": null,
-      "completeMs": 18.50467000000026,
+      "completeMs": 17.17329000000018,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n25: water the roses when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -5847,23 +6174,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 39254
        }
       ],
-      "socketBytes": 3539,
+      "socketBytes": 3540,
       "socketFrames": 11
      },
      {
       "turn": 26,
       "status": "ok",
       "problems": [],
-      "ackMs": 8.814969999999903,
-      "requestMs": 16.076590000000124,
+      "ackMs": 9.589950000000044,
+      "requestMs": 13.451060000000325,
       "firstTextMs": null,
-      "completeMs": 25.52014999999983,
+      "completeMs": 21.503420000000006,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n26: water the beans when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -5891,10 +6220,11 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 39457
        }
       ],
-      "socketBytes": 3536,
+      "socketBytes": 3537,
       "socketFrames": 11
      }
     ],
@@ -5903,13 +6233,14 @@
       "turn": 27,
       "status": "ok",
       "problems": [],
-      "ackMs": 6.355070000000069,
-      "requestMs": 10.102380000000267,
-      "firstTextMs": 114.27341999999999,
-      "completeMs": 217.6486500000001,
+      "ackMs": 5.720299999999952,
+      "requestMs": 10.755999999999858,
+      "firstTextMs": 115.28468999999996,
+      "completeMs": 216.50415999999996,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n27: water the peppers when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -5937,23 +6268,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 39660
        }
       ],
-      "socketBytes": 4029,
+      "socketBytes": 4030,
       "socketFrames": 12
      },
      {
       "turn": 28,
       "status": "ok",
       "problems": [],
-      "ackMs": 4.753770000000259,
-      "requestMs": 10.060570000000098,
-      "firstTextMs": 113.67408999999998,
-      "completeMs": 216.95584000000008,
+      "ackMs": 9.406970000000001,
+      "requestMs": 12.975350000000162,
+      "firstTextMs": 116.69276000000036,
+      "completeMs": 220.95627000000013,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n28: water the squash when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -5981,23 +6314,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 39863
        }
       ],
-      "socketBytes": 4026,
+      "socketBytes": 4027,
       "socketFrames": 12
      },
      {
       "turn": 29,
       "status": "ok",
       "problems": [],
-      "ackMs": 6.32474000000002,
-      "requestMs": 9.862949999999728,
-      "firstTextMs": 113.51076999999987,
-      "completeMs": 217.89892999999984,
+      "ackMs": 7.028449999999793,
+      "requestMs": 10.530449999999746,
+      "firstTextMs": 114.33799999999974,
+      "completeMs": 218.66075,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n29: water the squash when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -6025,23 +6360,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 40065
        }
       ],
-      "socketBytes": 4028,
+      "socketBytes": 4029,
       "socketFrames": 12
      },
      {
       "turn": 30,
       "status": "ok",
       "problems": [],
-      "ackMs": 7.908940000000257,
-      "requestMs": 11.745960000000196,
-      "firstTextMs": 115.4326900000001,
-      "completeMs": 219.5857900000001,
+      "ackMs": 6.877019999999902,
+      "requestMs": 10.382090000000062,
+      "firstTextMs": 114.19245999999976,
+      "completeMs": 216.13193,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n30: water the squash when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -6069,23 +6406,25 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 40269
        }
       ],
-      "socketBytes": 4016,
+      "socketBytes": 4017,
       "socketFrames": 12
      },
      {
       "turn": 31,
       "status": "ok",
       "problems": [],
-      "ackMs": 4.916789999999764,
-      "requestMs": 11.54437999999982,
-      "firstTextMs": 115.20169999999962,
-      "completeMs": 219.55267000000003,
+      "ackMs": 6.692090000000007,
+      "requestMs": 12.39505999999983,
+      "firstTextMs": 116.35361000000012,
+      "completeMs": 220.5616399999999,
       "requests": [
        {
-        "question": "[bench · Wed, Dec 30, 2026, 17:07 CST]\n31: water the lettuce when?",
+        "model": "deepseek-v4.1-flash",
+        "problem": null,
         "toolsOffered": [
          "schedule",
          "search_history",
@@ -6113,34 +6452,35 @@
          "plug_update",
          "plug_remove"
         ],
+        "toolsHash": "5fd73363d9d132219e1723dc0899c11d69a43d07209145b196b906e733c4712e",
         "bytes": 40475
        }
       ],
-      "socketBytes": 4017,
+      "socketBytes": 4018,
       "socketFrames": 12
      }
     ],
     "sessionCheckMs": [
-     10.039049999999861,
-     8.311439999999948,
-     5.46207000000004,
-     5.828649999999925,
-     5.256900000000314,
-     7.195860000000266,
-     9.428699999999935,
-     5.510199999999713,
-     5.385339999999815,
-     4.684270000000197,
-     3.702339999999822,
-     3.880869999999959,
-     3.070810000000165,
-     3.2234300000000076,
-     3.4905400000002373,
-     3.605070000000069,
-     3.2176799999997456,
-     3.351150000000416,
-     5.234859999999571,
-     3.5956700000001547
+     6.051530000000184,
+     16.416589999999815,
+     9.91141000000016,
+     5.101320000000214,
+     5.071809999999914,
+     4.629770000000008,
+     6.2385699999999815,
+     4.944829999999911,
+     4.74635999999964,
+     3.96244999999999,
+     3.634070000000065,
+     3.8816400000000613,
+     3.441620000000057,
+     3.0689399999996567,
+     3.8979800000001887,
+     3.1777799999999843,
+     2.910200000000259,
+     2.809639999999945,
+     3.96282999999994,
+     2.78153999999995
     ]
    }
   }
