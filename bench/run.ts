@@ -4,7 +4,8 @@
  * sample stays in the report, failed and slow ones too.
  */
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { rmSync } from "node:fs";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { cpus, loadavg, release, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import { type Build, cleanEnvironment, git, lockedVersion } from "./build.ts";
@@ -241,6 +242,9 @@ export async function compareBuilds(options: {
   const runId = randomUUID();
   const startedAt = new Date().toISOString();
   const folder = await mkdtemp(join(tmpdir(), "mipi-bench-run-"));
+  // A run that is stopped exits without reaching `finally`.
+  const clear = () => rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+  process.once("exit", clear);
   // The Worker's requests go to the mock, so a proxy would only break the local ones. The rest keeps workerd offline.
   const env = Object.fromEntries(
     Object.entries({ ...cleanEnvironment(), CLOUDFLARE_CF_FETCH_ENABLED: "false" }).filter(
@@ -287,7 +291,8 @@ export async function compareBuilds(options: {
       console.error(`  round ${round} of ${rounds} (${order})`);
     }
   } finally {
-    await rm(folder, { recursive: true, force: true, maxRetries: 3 });
+    process.off("exit", clear);
+    clear();
   }
   const here = await environment();
   const notes: string[] = [];
