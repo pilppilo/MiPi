@@ -82,6 +82,8 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
   let told: Told | undefined;
   const servers: PlugServer[] = [];
   const trapped: string[] = [];
+  /** Every request to an address nobody answers for, over the whole session. `refused` starts again with each turn. */
+  const strangers: string[] = [];
   let casePlug: { readonly server: PlugServer; from: number; worked: number } | undefined;
 
   const mock = async (request: Request): Promise<Response> => {
@@ -93,7 +95,9 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
     }
     if (url.hostname === TRAP_HOST) trapped.push(JSON.stringify([...request.headers]));
     if (url.hostname !== "opencode.ai" || !url.pathname.endsWith("/chat/completions")) {
-      refused.push(`${request.method} ${url.origin}${url.pathname}`);
+      const stranger = `${request.method} ${url.origin}${url.pathname}`;
+      refused.push(stranger);
+      strangers.push(stranger);
       return new Response("Refused by the bench.", { status: 599 });
     }
     const text = await request.text();
@@ -172,20 +176,19 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
   globalThis.fetch = (input, init) => mock(new Request(input, init));
 
   const startedAt = performance.now();
-  const server = createTestHarness({
-    root: dist,
+  const vaultKey = randomBytes(32).toString("base64");
+  const optionsFor = (build: string) => ({
+    root: build,
     workers: [
       {
-        configPath: join(dist, "wrangler.json"),
+        configPath: join(build, "wrangler.json"),
         vars: { MIPI_ACCESS_SKIP: "1", MIPI_OWNER: "bench", MIPI_ENV: "bench" },
-        secrets: {
-          OPENCODE_API_KEY: "unused",
-          MIPI_VAULT_KEY: randomBytes(32).toString("base64"),
-        },
+        secrets: { OPENCODE_API_KEY: "unused", MIPI_VAULT_KEY: vaultKey },
       },
     ],
   });
-  const { url } = await server.listen();
+  const server = createTestHarness(optionsFor(dist));
+  let { url } = await server.listen();
   const processStartMs = performance.now() - startedAt;
 
   // `main` and `mdist` name the session differently, so ask. This starts the Worker, not the agent.
@@ -199,34 +202,45 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
   const workerStartMs = performance.now() - workerAt;
 
   const connectAt = performance.now();
-  const address = new URL(`/api/sessions/${sessionId}`, url);
-  address.protocol = "ws:";
-  const socket = new WebSocket(address.href);
   let view: ConversationView | undefined;
   let approvals = 0;
+  /** While `probe` answers cards: the owner's yes to each, once. */
+  let approve: ((id: string) => void) | undefined;
   let socketBytes = 0;
   let socketFrames = 0;
   let closed: string | undefined;
   type Listener = (event: ServerEvent, at: number) => void;
   const listeners = new Set<Listener>();
   const failures = new Set<(error: Error) => void>();
-  socket.addEventListener("message", ({ data }) => {
-    const at = performance.now();
-    const text = String(data);
-    told?.browser.push(text);
-    socketBytes += Buffer.byteLength(text);
-    socketFrames += 1;
-    const event = JSON.parse(text) as ServerEvent;
-    if (event.type === "conversation.view") view = event.view;
-    if (event.type === "conversation.ops" && view?.conversation.id === event.conversationId)
-      view = applyImmutable(view, event.ops);
-    if (event.type === "approvals.list") approvals = event.approvals.length;
-    for (const listener of listeners) listener(event, at);
-  });
-  socket.addEventListener("close", ({ code, reason }) => {
-    closed = `The socket closed (${code} ${reason}).`;
-    for (const fail of failures) fail(new Error(closed));
-  });
+  /** The web app's socket. Another one takes its place when the build is swapped. */
+  const connect = (): WebSocket => {
+    const address = new URL(`/api/sessions/${sessionId}`, url);
+    address.protocol = "ws:";
+    const opened = new WebSocket(address.href);
+    opened.addEventListener("message", ({ data }) => {
+      const at = performance.now();
+      const text = String(data);
+      told?.browser.push(text);
+      socketBytes += Buffer.byteLength(text);
+      socketFrames += 1;
+      const event = JSON.parse(text) as ServerEvent;
+      if (event.type === "conversation.view") view = event.view;
+      if (event.type === "conversation.ops" && view?.conversation.id === event.conversationId)
+        view = applyImmutable(view, event.ops);
+      if (event.type === "approvals.list") {
+        approvals = event.approvals.length;
+        for (const { id } of event.approvals) approve?.(id);
+      }
+      for (const listener of listeners) listener(event, at);
+    });
+    opened.addEventListener("close", ({ code, reason }) => {
+      if (opened !== socket) return;
+      closed = `The socket closed (${code} ${reason}).`;
+      for (const fail of failures) fail(new Error(closed));
+    });
+    return opened;
+  };
+  let socket: WebSocket | undefined = connect();
 
   /** The first event `read` returns a value for. Listens from the call on, so call it before what causes the event. */
   const next = <T>(
@@ -264,7 +278,7 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
       if (!event.ok) throw new Error(`${value.type}: ${event.error.message}`);
       return { event, at };
     });
-    socket.send(JSON.stringify(value));
+    socket!.send(JSON.stringify(value));
     return answer;
   };
 
@@ -277,11 +291,14 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
   const made = await command({ type: "bot.create", requestId: "make", ...BOT });
   const bot = made.event.conversationId;
   if (bot === undefined) throw new Error("bot.create answered without a conversation.");
-  const shown = next("view of the new bot", TURN_TIMEOUT_MS, (event) =>
-    event.type === "conversation.view" && event.conversationId === bot ? true : undefined,
-  );
-  await command({ type: "conversation.open", requestId: "open", conversationId: bot });
-  await shown;
+  const openBot = async (requestId: string): Promise<void> => {
+    const shown = next("view of the bot", TURN_TIMEOUT_MS, (event) =>
+      event.type === "conversation.view" && event.conversationId === bot ? true : undefined,
+    );
+    await command({ type: "conversation.open", requestId, conversationId: bot });
+    await shown;
+  };
+  await openBot("open");
 
   /** Read before the plug: what MiPi's start took, and nothing a case adds. */
   const startCpuMs = workerdCpuMs();
@@ -432,19 +449,76 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
    */
   const probe = async (
     steps: readonly (readonly ToolStep[])[],
+    options: { readonly approve?: boolean } = {},
   ): Promise<{
     readonly stored: StoredTurn;
     readonly failure: string | undefined;
     readonly toolMs: number | null;
+    /** How many cards got the owner's yes. */
+    readonly approved: number;
   }> => {
     gapMs = 0;
     scripted = { steps, answer: "Done.", delayMs: 0 };
+    const answered = new Set<string>();
+    if (options.approve === true)
+      approve = (approvalId) => {
+        if (answered.has(approvalId)) return;
+        answered.add(approvalId);
+        // One that isn't taken leaves the card up, and the turn then ends on its own time limit.
+        command({
+          type: "approval.decide",
+          requestId: `approve-${turn}-${answered.size}`,
+          approvalId,
+          decision: "approve",
+        }).catch(() => {});
+      };
     try {
       const { stored, failure, times } = await ask(`${turn + 1}: go on`);
-      return { stored, failure, toolMs: times.toolMs };
+      return { stored, failure, toolMs: times.toolMs, approved: answered.size };
+    } finally {
+      scripted = undefined;
+      approve = undefined;
+    }
+  };
+
+  /** Does `act`, which makes the chat speak up by itself, and waits until it has: what it was told, and what it said. */
+  const overhear = async <T>(act: () => Promise<T>): Promise<{ result: T; stored: StoredTurn }> => {
+    scripted = { steps: [], answer: "Done.", delayMs: 0 };
+    requests = [];
+    const entries = new TurnEntries(view!.entries.at(-1)?.id ?? 0);
+    try {
+      const spoke = next("word in the chat", TURN_TIMEOUT_MS, (event) => {
+        if (event.type !== "conversation.ops" && event.type !== "conversation.view")
+          return undefined;
+        if (event.conversationId !== bot) return undefined;
+        entries.add(view!);
+        return entries.finished ? true : undefined;
+      });
+      const [result] = await Promise.all([act(), spoke]);
+      return { result, stored: entries.read() };
     } finally {
       scripted = undefined;
     }
+  };
+
+  let swaps = 0;
+  /** Puts another build on the same stored data, as a deploy does. The owner's page connects again. */
+  const swap = async (build: string): Promise<void> => {
+    swaps += 1;
+    const old = socket;
+    socket = undefined;
+    old?.close();
+    await server.update(optionsFor(build));
+    ({ url } = await server.listen());
+    view = undefined;
+    closed = undefined;
+    const snapshot = next("session snapshot after the swap", 60_000, (event) =>
+      event.type === "session.snapshot" ? event.session : undefined,
+    );
+    socket = connect();
+    if (!(await snapshot).conversations.some(({ id }) => id === bot))
+      throw new Error("The bot is gone: the stored data didn't come along.");
+    await openBot(`open-${swaps}`);
   };
   const listen = (): Told => (told ??= { model: [], browser: [] });
 
@@ -456,7 +530,7 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
   };
 
   const close = async () => {
-    socket.close();
+    socket?.close();
     await server.close();
     globalThis.fetch = realFetch;
   };
@@ -473,10 +547,13 @@ export async function openSession(dist: string, benchCase: BenchCase, fault: Fau
     addPlug,
     listPlug,
     probe,
+    overhear,
+    swap,
     listen,
     servers: servers as readonly PlugServer[],
     /** Requests that followed a redirect to a host nobody chose. */
     trapped: trapped as readonly string[],
+    strangers: strangers as readonly string[],
     close,
   };
 }

@@ -5,6 +5,7 @@
  *   pnpm bench verify
  *   pnpm bench quick   [--base origin/main] [--head HEAD] [--case garden-plain]
  *   pnpm bench plugs   --base <ref> [--head HEAD] [--out <file.json>]
+ *   pnpm bench upgrade --base <ref> [--head HEAD] [--one-way] [--out <file.json>]
  *   pnpm bench compare --base <ref> [--head HEAD] [--case garden-plain] [--rounds 10] [--out <file.json>]
  *
  * Exit: 0 no regression (or every check passed), 1 regressed, invalid or an error, 2 withheld.
@@ -38,6 +39,7 @@ import {
 } from "./noise.ts";
 import { renderReport } from "./report.ts";
 import { type CheckSpec, type Finding, renderFindings } from "./plug-checks.ts";
+import { renderUpgrade, type UpgradeSpec, type UpgradeStep } from "./upgrade-checks.ts";
 import {
   compareBuilds,
   environment,
@@ -286,6 +288,51 @@ async function plugs(baseRef: string, headRef: string, out: string | undefined):
   return arms.some(({ findings }) => findings.some(({ problems }) => problems.length > 0)) ? 1 : 0;
 }
 
+/** Whether plugs survive base → head → base → head on one stored database (`upgrade-checks.ts`). Untimed. */
+async function upgrade(
+  baseRef: string,
+  headRef: string,
+  oneWay: boolean,
+  out: string | undefined,
+): Promise<number> {
+  const file = resolve(out ?? join(LOCAL, "results", `${stamp()}-upgrade.json`));
+  if (existsSync(file) || existsSync(markdownOf(file)))
+    throw new Error(`${file} exists. Choose another --out.`);
+  const base = buildCommit(baseRef);
+  const head = buildCommit(headRef);
+  mkdirSync(LOCAL, { recursive: true });
+  const spec: UpgradeSpec = {
+    base: base.dist,
+    head: head.dist,
+    oneWay,
+    out: join(LOCAL, `upgrade-${process.pid}.json`),
+  };
+  let steps: UpgradeStep[];
+  try {
+    await runNode(
+      [join(import.meta.dirname, "upgrade-sample.ts"), JSON.stringify(spec)],
+      offlineEnvironment(),
+      300_000,
+    );
+    steps = JSON.parse(readFileSync(spec.out, "utf8")) as UpgradeStep[];
+  } finally {
+    rmSync(spec.out, { force: true });
+  }
+  const nameOf = ({ ref, commit }: typeof base) => `${ref} (${commit.slice(0, 7)})`;
+  const report = renderUpgrade({ base: nameOf(base), head: nameOf(head), oneWay }, steps);
+  mkdirSync(dirname(file), { recursive: true });
+  const harness = { commit: git("rev-parse", "HEAD"), dirty: git("status", "--porcelain") !== "" };
+  writeFileSync(
+    file,
+    `${JSON.stringify({ schema: "mipi-bench-upgrade/1", harness, environment: await environment(), base, head, oneWay, steps }, null, 1)}\n`,
+    { flag: "wx" },
+  );
+  writeFileSync(markdownOf(file), report, { flag: "wx" });
+  console.log(report);
+  console.log(`Report: ${file}`);
+  return steps.length === 0 || steps.some(({ problems }) => problems.length > 0) ? 1 : 0;
+}
+
 async function main(): Promise<number> {
   // `pnpm bench -- compare` passes the dashes on.
   const argv = process.argv.slice(2);
@@ -298,6 +345,7 @@ async function main(): Promise<number> {
       case: { type: "string" },
       rounds: { type: "string" },
       out: { type: "string" },
+      "one-way": { type: "boolean" },
     },
   });
   const [command, ...extra] = positionals;
@@ -309,6 +357,7 @@ async function main(): Promise<number> {
     quick: ["base", "head", "case", "out"],
     compare: ["base", "head", "case", "rounds", "out"],
     plugs: ["base", "head", "out"],
+    upgrade: ["base", "head", "one-way", "out"],
   };
   const takes = TAKES[command ?? ""] ?? [];
   const ignored = Object.keys(values).filter((name) => !takes.includes(name));
@@ -340,8 +389,13 @@ async function main(): Promise<number> {
     case "plugs":
       if (values.base === undefined) throw new Error("plugs needs --base <ref>.");
       return plugs(values.base, shared.head, shared.out);
+    case "upgrade":
+      if (values.base === undefined) throw new Error("upgrade needs --base <ref>.");
+      return upgrade(values.base, shared.head, values["one-way"] === true, shared.out);
     default:
-      throw new Error("Use one of: doctor, verify, quick, compare, plugs. See bench/README.md.");
+      throw new Error(
+        "Use one of: doctor, verify, quick, compare, plugs, upgrade. See bench/README.md.",
+      );
   }
 }
 

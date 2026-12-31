@@ -13,6 +13,7 @@ import { type PlugRequest, PlugServer, READ_TOOL, wireProblems } from "../plug-s
 import type { Measured } from "../protocol.ts";
 import { judge, type Sample, sideOf } from "../run.ts";
 import type { TurnSample } from "../session.ts";
+import { leaksOf, renderUpgrade } from "../upgrade-checks.ts";
 import { worseButShown } from "../verdict.ts";
 import {
   type ChatMessage,
@@ -352,6 +353,40 @@ const both = (rounds: number, head: number, change: Partial<TurnSample> = {}) =>
     sample("base", i + 1, 20),
     sample("head", i + 1, head, i === 0 ? change : {}),
   ]).flat();
+
+describe("an upgrade", () => {
+  const step = { phase: "2. head", step: "oauth: call", problems: [], note: "tools/call 200" };
+  const names = { base: "main", head: "branch", oneWay: false };
+
+  test("one failed step fails the report, and says why", () => {
+    assert.match(renderUpgrade(names, [step]), /^\*\*passed\*\*: 1 of 1 steps/);
+    const report = renderUpgrade(names, [step, { ...step, problems: ["no | answer\nat all"] }]);
+    assert.match(report, /^\*\*FAILED\*\*: 1 of 2 steps/);
+    assert.match(renderUpgrade({ ...names, oneWay: true }, [step]), /going back wasn't checked/);
+    assert.ok(report.includes("**no \\| answer at all**"));
+  });
+  test("a secret is found in any place, and never repeated", () => {
+    const places = { "the model": ["fine"], "the browser": ["fine", "a key-1 b"] };
+    assert.deepEqual(leaksOf(["key-1", "key-2"], places), ["the browser got a key or a token"]);
+    assert.deepEqual(leaksOf(["key-2"], places), []);
+  });
+  test("the service renews only for a proper request with the newest refresh token", async () => {
+    const server = new PlugServer({ host: "shed.example", auth: { kind: "oauth" } });
+    const ask = async (form: Record<string, string>) =>
+      (await server.handle(
+        new Request("https://auth.shed.example/token", {
+          method: "POST",
+          body: new URLSearchParams(form),
+        }),
+      ))!.status;
+    const code = { grant_type: "authorization_code", code: "bench-code", code_verifier: "v" };
+    assert.equal(await ask(code), 200);
+    const refresh = server.tokens[1]!;
+    assert.equal(await ask({ grant_type: "refresh", refresh_token: refresh }), 400);
+    assert.equal(await ask({ grant_type: "refresh_token", refresh_token: refresh }), 200);
+    assert.equal(await ask({ grant_type: "refresh_token", refresh_token: refresh }), 400);
+  });
+});
 
 describe("a report", () => {
   test("judges valid rounds", () => {

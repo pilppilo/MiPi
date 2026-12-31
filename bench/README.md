@@ -15,17 +15,18 @@ pnpm bench verify
 pnpm bench compare --base origin/main --head my-branch
 ```
 
-| Command                | What it does                                                                                                                                          | Exit                                                |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| `doctor`               | Checks Node, pnpm, git, tar, workerd, uncommitted changes and load                                                                                    | 0, or 1 for a problem                               |
-| `verify`               | Runs every control, with nothing to choose, and measures this machine's noise floor. Do it once per machine, and after a Node, Wrangler or Pi upgrade | 0 when every control behaved, else 1                |
-| `quick`                | 6 rounds against `origin/main`. Diagnostic: numbers, never a verdict                                                                                  | 0, or 1 when invalid                                |
-| `plugs --base <ref>`   | What both builds do with a plug when things go wrong: what they send, and whether a key leaks or a change goes out twice. Untimed. `--head`, `--out`  | 0, or 1 when a build breaks a rule                  |
-| `compare --base <ref>` | 10 rounds and a verdict. `--head` (default `HEAD`), `--case`, `--rounds` (even, from 6), `--out`                                                      | 0 no regression, 1 regressed or invalid, 2 withheld |
+| Command                | What it does                                                                                                                                                | Exit                                                |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `doctor`               | Checks Node, pnpm, git, tar, workerd, uncommitted changes and load                                                                                          | 0, or 1 for a problem                               |
+| `verify`               | Runs every control, with nothing to choose, and measures this machine's noise floor. Do it once per machine, and after a Node, Wrangler or Pi upgrade       | 0 when every control behaved, else 1                |
+| `quick`                | 6 rounds against `origin/main`. Diagnostic: numbers, never a verdict                                                                                        | 0, or 1 when invalid                                |
+| `plugs --base <ref>`   | What both builds do with a plug when things go wrong: what they send, and whether a key leaks or a change goes out twice. Untimed. `--head`, `--out`        | 0, or 1 when a build breaks a rule                  |
+| `upgrade --base <ref>` | Whether plugs survive an upgrade and a rollback, on one stored database. Untimed and unattended. `--head`, `--out`, and `--one-way` to leave out going back | 0, or 1 when a step fails                           |
+| `compare --base <ref>` | 10 rounds and a verdict. `--head` (default `HEAD`), `--case`, `--rounds` (even, from 6), `--out`                                                            | 0 no regression, 1 regressed or invalid, 2 withheld |
 
 Only commits are measured, never uncommitted changes. Run one bench at a time. Builds stay in `mipi-bench` in the system's temporary folder, from 50 MB to 0.6 GB a commit; delete it when you like.
 
-Reports go to `.bench/results/` as JSON with every raw sample, and as Markdown to paste into a pull request or a Plane comment. A run that is stopped leaves its finished samples in a `.partial.jsonl` file. Nothing in CI runs or enforces the bench.
+Reports go to `.bench/results/` as JSON with every raw sample, and as Markdown to paste into a pull request or a Plane comment. A run that is stopped leaves its finished samples in a `.partial.jsonl` file. CI runs only `upgrade`, never a timing.
 
 ## What it says
 
@@ -59,6 +60,20 @@ The plug's server is `plug-server.ts`, in the bench's own process: no network, s
 - The model's next request must hold what the plug answered in that turn.
 
 `pnpm bench plugs` runs the cases where something goes wrong, on both builds: older and newest-protocol servers, long tool lists, forgotten sessions, calls at once, broken, missing and oversized answers, redirects, an echoed key and OAuth.
+
+### Upgrade and rollback
+
+`pnpm bench upgrade --base origin/main --head my-branch` puts base, head, base and head again on one stored database (MIPI-279). It takes about 20 seconds once both are built, and needs no key, network or person.
+
+- After each swap, every plug is called before anything is refreshed or signed in to again. Either would hide a sign-in that didn't come along.
+- It has public, Vault-key and OAuth plugs. On head it also signs in again, cancels a sign-in, and has the bot remove a plug and add it back in chat.
+- Tokens are renewed in both ways: before a call when the time the service gave has run out, and after a 401 when the service ended one early. The first uses a 62-second token, so nobody waits an hour.
+- A plug that speaks only MCP 2026-07-28 stops working on a base that can't speak it. That is reported, never failed; it must work again on head.
+- Every key and token is searched for in what the model and the browser got, and in the report.
+
+CI runs it on `main`, and on a pull request that changes the Worker or the bench (`plug-upgrade` in `check.yml`). A change whose changeset warns that it is one-way can't go back, so CI then passes `--one-way`.
+
+It says nothing about real services, their sign-in pages, Cloudflare's network or Access.
 
 On Linux, reports show workerd's CPU time too. It includes V8's own work on this machine, so it isn't Cloudflare's CPU time.
 
