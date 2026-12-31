@@ -28,4 +28,8 @@ export type Measured = {
   readonly warm: readonly TurnSample[];
   readonly streamed: readonly TurnSample[];
   readonly sessionCheckMs: readonly number[];
+  /** The plug's first handshake and tool list, asked for from Settings. Only for a case with a plug. */
+  readonly plugConnect?: { readonly ms: number; readonly wire: readonly string[] };
+  /** workerd's CPU time, all threads: until the first snapshot, and per warm turn. Linux only. */
+  readonly cpu?: { readonly startMs: number; readonly warmTurnMs: number };
 };

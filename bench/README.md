@@ -20,6 +20,7 @@ pnpm bench compare --base origin/main --head my-branch
 | `doctor`               | Checks Node, pnpm, git, tar, workerd, uncommitted changes and load                                                                                    | 0, or 1 for a problem                               |
 | `verify`               | Runs every control, with nothing to choose, and measures this machine's noise floor. Do it once per machine, and after a Node, Wrangler or Pi upgrade | 0 when every control behaved, else 1                |
 | `quick`                | 6 rounds against `origin/main`. Diagnostic: numbers, never a verdict                                                                                  | 0, or 1 when invalid                                |
+| `plugs --base <ref>`   | What both builds do with a plug when things go wrong: what they send, and whether a key leaks or a change goes out twice. Untimed. `--head`, `--out`  | 0, or 1 when a build breaks a rule                  |
 | `compare --base <ref>` | 10 rounds and a verdict. `--head` (default `HEAD`), `--case`, `--rounds` (even, from 6), `--out`                                                      | 0 no regression, 1 regressed or invalid, 2 withheld |
 
 Only commits are measured, never uncommitted changes. Run one bench at a time. Builds stay in `mipi-bench` in the system's temporary folder, from 50 MB to 0.6 GB a commit; delete it when you like.
@@ -44,9 +45,22 @@ Three times decide, all of warm turns: the median from question to stored answer
 5. Every turn, warmup included, must have exactly its case's answer, number of model requests and tool calls, with no refused tool, approval card or other outbound request. Every model request must hold the system prompt and the whole chat so far. Both arms must ask the same model and offer the same tools in the same order. A tool described differently is noted.
 6. Per round, the head's median less the base's gives one difference. The verdict reads an interval off those differences that covers their true median at least 95% of the time. It assumes only that the rounds are independent.
 
-The cases are in `cases.ts`: `garden-plain` (one model request) and `garden-tool` (one read-only tool, two model requests). Words come from a fixed seed. To add one, add its steps there; what a turn must look like follows from them.
+The cases are in `cases.ts`: `garden-plain` (one model request) and `garden-tool` (one read-only tool, two model requests). Four more have the bot read from a plug (MIPI-270): `plug-warm` (a kept session), `plug-key` (signed in with a Vault key), `plug-stale` (the server forgot the session, so every turn shakes hands again) and `plug-large` (about 1 MB of data beside the answer). Words come from a fixed seed. To add one, add its steps there; what a turn must look like follows from them.
 
 **A change that adds, removes or renames a tool, or makes another model request, is invalid on purpose.** The two builds don't do the same work, so a faster or slower turn isn't a speed change. Worker size and request bytes are still in the report.
+
+## Plugs
+
+The plug's server is `plug-server.ts`, in the bench's own process: no network, so a time holds MiPi's work and not a round trip. Count the requests for that; each is one round trip to a real service.
+
+- Every turn must send exactly its case's tool calls. A call that is extra, missing, repeated or in another turn makes the run invalid, and so does a request that isn't part of a handshake.
+- Two clients may shake hands differently. That isn't an error: the report shows how many requests each arm sent. Within one arm every turn must send the same.
+- The server objects to a missing key, session or protocol version, and to a listening stream (`GET`).
+- The model's next request must hold what the plug answered in that turn.
+
+`pnpm bench plugs` runs the cases where something goes wrong, on both builds: older and newest-protocol servers, long tool lists, forgotten sessions, calls at once, broken, missing and oversized answers, redirects, an echoed key and OAuth.
+
+On Linux, reports show workerd's CPU time too. It includes V8's own work on this machine, so it isn't Cloudflare's CPU time.
 
 ## Noise
 
@@ -58,7 +72,7 @@ A warm turn may differ by 5 ms without counting. That is provisional. `verify` c
 
 ## Not covered
 
-- CPU time, memory, storage rows, P99, reconnects and idle periods. Reports list them, never as zero.
+- Cloudflare's CPU time, memory, storage rows, P99, reconnects and idle periods. Reports list them, never as zero.
 - A raw TCP socket opened by the Worker: the mock sees only `fetch`.
 - Deployed Cloudflare, real networks and live providers. Those need the owner's approval first.
 - macOS has not been run.
