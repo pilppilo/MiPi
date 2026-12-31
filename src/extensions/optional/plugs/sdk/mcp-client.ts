@@ -33,7 +33,6 @@ import {
   REDIRECTED,
   statusFailure,
 } from "../mcp.ts";
-import { readResponse } from "./safe-fetch.ts";
 
 /** The most `tools/list` pages read in one refresh. */
 const MAX_LIST_PAGES = 10;
@@ -107,6 +106,22 @@ function parsedResponse(
     headers: { ...headers, "content-type": "application/json" },
   });
   return Object.assign(response, { json: async () => message });
+}
+
+/** Statuses a `Response` can't have a body with. */
+const EMPTY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
+
+/** An answer already read, as the `Response` the client reads. Its encoding and length described the original bytes. */
+function readResponse(
+  body: string,
+  status: number,
+  from: Iterable<readonly [string, string]>,
+): Response {
+  const headers = new Headers();
+  for (const [name, value] of from) {
+    if (!/^content-(?:encoding|length)$/i.test(name)) headers.append(name, value);
+  }
+  return new Response(EMPTY_STATUSES.has(status) ? null : body, { status, headers });
 }
 
 /** One client's `fetch`: every `POST` goes through the caller's `McpPost`, and the last answer is on record. */
