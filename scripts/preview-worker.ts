@@ -12,8 +12,10 @@
  *
  * Before it deploys or deletes, it checks who it is dealing with and asks:
  * - the account is the one named, the login reaches it, and MiPi's staging Worker lives there;
- * - a Worker that already has this name is the one these keys belong to, by a tag each deploy carries;
- * - then the Worker's name has to be typed.
+ * - if a Worker has this name already, every version of it that is deployed now carries the tag these keys belong to;
+ * - then the Worker's name has to be typed, and what is deployed must still be the same.
+ *
+ * A build that binds another Worker's Durable Objects, or takes them over, is refused.
  *
  * The keys are made on the first deploy and kept in `.dev.vars.preview-296.json` (ignored by git), so that a second deploy
  * can open what the first one stored. They are deleted only once Cloudflare says that the Worker is gone: Wrangler ends
@@ -82,39 +84,65 @@ const readKept = (file: string): Kept | undefined =>
 
 type Found =
   | { readonly kind: "gone" }
-  | { readonly kind: "there"; readonly tags: readonly string[]; readonly newest: string }
+  /** What answers its address now: every version of the current deployment, with its tag if it has one. */
+  | { readonly kind: "there"; readonly live: readonly Live[]; readonly since: string }
   /** No clear answer: never taken for gone. */
   | { readonly kind: "unknown"; readonly why: string };
+type Live = { readonly version: string; readonly tag: string | undefined };
 
-type Version = {
-  readonly metadata?: { readonly created_on?: string };
-  readonly annotations?: Readonly<Record<string, string>>;
-};
-
-export function find(world: World, account: string, name: string): Found {
-  const { status, out, err } = world.read(["versions", "list", "--name", name, "--json"], account);
-  // 10007 and 10090 are Cloudflare's codes for a Worker that doesn't exist.
+/** Wrangler's answer as JSON, or why there is none. */
+function json(world: World, args: readonly string[], account: string) {
+  const { status, out, err } = world.read([...args, "--json"], account);
   if (status !== 0)
-    return /\[code: (?:10007|10090)\]/.test(err + out)
-      ? { kind: "gone" }
-      : { kind: "unknown", why: (err || out).trim().slice(-600) };
-  let versions: readonly Version[];
+    // 10007 and 10090 are Cloudflare's codes for a Worker that doesn't exist.
+    return {
+      missing: /\[code: (?:10007|10090)\]/.test(err + out),
+      why: (err || out).trim().slice(-600),
+    };
   try {
-    versions = JSON.parse(out) as readonly Version[];
+    return { value: JSON.parse(out) as unknown };
   } catch {
-    return { kind: "unknown", why: "Wrangler's answer isn't JSON." };
+    return { missing: false, why: "Wrangler's answer isn't JSON." };
   }
-  if (!Array.isArray(versions) || versions.length === 0)
-    return { kind: "unknown", why: "Wrangler listed no versions." };
-  return {
-    kind: "there",
-    tags: versions.flatMap(({ annotations }) => annotations?.["workers/tag"] ?? []),
-    newest: versions
-      .map(({ metadata }) => metadata?.created_on ?? "")
-      .toSorted()
-      .at(-1)!,
-  };
 }
+
+/**
+ * The Worker as it is deployed now. Its older versions say nothing: somebody may have deployed something else over this
+ * script's, and that is what a deploy would replace and a deletion would remove.
+ */
+export function find(world: World, account: string, name: string): Found {
+  const deployed = json(world, ["deployments", "status", "--name", name], account);
+  if (deployed.value === undefined)
+    return deployed.missing === true
+      ? { kind: "gone" }
+      : { kind: "unknown", why: deployed.why ?? "Wrangler said nothing." };
+  const { created_on: since, versions } = deployed.value as {
+    readonly created_on?: string;
+    readonly versions?: readonly { readonly version_id?: string }[];
+  };
+  if (!Array.isArray(versions) || versions.length === 0)
+    return { kind: "unknown", why: "Wrangler named no deployed version." };
+  const live: Live[] = [];
+  // More than one during a gradual rollout: each of them serves.
+  for (const { version_id: version } of versions) {
+    if (version === undefined) return { kind: "unknown", why: "A deployed version has no ID." };
+    const seen = json(world, ["versions", "view", version, "--name", name], account);
+    const { id, annotations } = (seen.value ?? {}) as {
+      readonly id?: string;
+      readonly annotations?: Readonly<Record<string, string>>;
+    };
+    if (id !== version)
+      return {
+        kind: "unknown",
+        why: seen.why ?? `Wrangler showed another version than ${version}.`,
+      };
+    live.push({ version, tag: annotations?.["workers/tag"] });
+  }
+  return { kind: "there", live, since: since ?? "at an unknown time" };
+}
+
+const isOwn = (found: Found, kept: Kept | undefined): boolean =>
+  found.kind === "there" && kept !== undefined && found.live.every(({ tag }) => tag === kept.tag);
 
 /** The account and the Worker, both checked, or an error that says what doesn't fit. */
 function identify(world: World, account: string | undefined) {
@@ -146,16 +174,26 @@ function identify(world: World, account: string | undefined) {
     );
   const found = find(world, account, NAME);
   if (found.kind === "unknown") throw new Error(`Can't tell whether ${NAME} exists:\n${found.why}`);
-  if (found.kind === "there" && (kept === undefined || !found.tags.includes(kept.tag)))
+  if (found.kind === "there" && !isOwn(found, kept))
     throw new Error(
-      `${mine.name} already has a Worker named ${NAME}, and ${kept === undefined ? "there are no keys for it here" : "it isn't the one these keys belong to"}. Nothing was changed.`,
+      `${mine.name} already has a Worker named ${NAME}, and ${kept === undefined ? "there are no keys for it here" : "what is deployed there now isn't what this script deployed with these keys"}. Nothing was changed.`,
     );
   world.say(`Signed in as  ${email ?? "an API token"}`);
   world.say(`Account       ${mine.name} (${account})`);
   world.say(
-    `Worker        ${NAME}, ${found.kind === "gone" ? "which doesn't exist yet" : `made by this script (tag ${kept!.tag}), last deployed ${found.newest}`}`,
+    `Worker        ${NAME}, ${found.kind === "gone" ? "which doesn't exist yet" : `deployed by this script ${found.since} (version ${found.live.map(({ version }) => version).join(", ")}, tag ${kept!.tag})`}`,
   );
   return { account, kept, found };
+}
+
+/** Whether the same versions are still deployed. A question can wait for a long time, and others can deploy meanwhile. */
+function unchanged(world: World, account: string, before: Found): boolean {
+  const now = find(world, account, NAME);
+  const versions = (found: Found) =>
+    found.kind === "there" ? found.live.map(({ version }) => version).join() : found.kind;
+  if (now.kind !== "unknown" && versions(now) === versions(before)) return true;
+  world.say(`${NAME} isn't what it was when you were asked. Nothing was changed. Run this again.`);
+  return false;
 }
 
 async function confirmed(world: World, what: string): Promise<boolean> {
@@ -188,6 +226,42 @@ const isFilled = (value: unknown): boolean =>
   value !== null &&
   (typeof value !== "object" || JSON.stringify(value).replace(/[[\]{}]|"\w+":|,/g, "") !== "");
 
+const only = (value: object, ...names: string[]): boolean =>
+  Object.keys(value).every((name) => names.includes(name));
+
+/**
+ * Durable Objects that aren't the copy's own. A binding with `script_name` reaches another Worker's objects and their
+ * data: with `mipi`, production's. An export can also take over another Worker's objects (`transfer_from`). So only the
+ * plainest form of each passes, and anything this script doesn't know is refused.
+ */
+export function foreignObjects(built: Readonly<Record<string, unknown>>): string[] {
+  const { bindings = [] } = (built["durable_objects"] ?? {}) as {
+    readonly bindings?: readonly Readonly<Record<string, unknown>>[];
+  };
+  const exports = (built["exports"] ?? {}) as Readonly<
+    Record<string, Readonly<Record<string, unknown>>>
+  >;
+  const plain = (name: string): boolean => {
+    const entry = Object.hasOwn(exports, name) ? exports[name] : undefined;
+    return (
+      entry !== undefined &&
+      only(entry, "type", "storage") &&
+      entry["type"] === "durable-object" &&
+      entry["storage"] === "sqlite"
+    );
+  };
+  return [
+    ...bindings.flatMap((binding) =>
+      only(binding, "name", "class_name") && plain(String(binding["class_name"]))
+        ? []
+        : [`binding ${JSON.stringify(binding)}`],
+    ),
+    ...Object.keys(exports).flatMap((name) =>
+      plain(name) ? [] : [`export ${name} ${JSON.stringify(exports[name])}`],
+    ),
+  ];
+}
+
 /** Writes the copy of the built config that Wrangler gets, and says where. */
 export function previewConfig(checkout: string, account?: string): string {
   const dist = join(resolve(checkout), "dist");
@@ -204,6 +278,11 @@ export function previewConfig(checkout: string, account?: string): string {
   const shared = SHARED.filter((name) => isFilled(built[name]));
   if (shared.length > 0)
     throw new Error(`The build uses ${shared.join(", ")}, which this copy must not share.`);
+  const foreign = foreignObjects(built);
+  if (foreign.length > 0)
+    throw new Error(
+      `The copy may only use Durable Objects of its own, with storage of its own:\n${foreign.map((one) => `- ${one}`).join("\n")}`,
+    );
   const config = join(folder, "wrangler.preview-296.json");
   const copy = {
     ...Object.fromEntries(TAKEN.flatMap((name) => (name in built ? [[name, built[name]]] : []))),
@@ -227,6 +306,7 @@ async function up(world: World, checkout: string, account: string | undefined, d
   const config = previewConfig(checkout, known.account);
   world.say(`Build         ${resolve(checkout)}`);
   if (!(await confirmed(world, "This deploys that build there."))) return 1;
+  if (!unchanged(world, known.account, known.found)) return 1;
   const kept = known.kept ?? newKeys(world, known.account);
   const folder = mkdtempSync(join(tmpdir(), "mipi-preview-secrets-"));
   try {
@@ -259,6 +339,10 @@ async function down(world: World, account: string | undefined) {
   if (found.kind === "there") {
     if (!(await confirmed(world, "This deletes that Worker and everything stored in it."))) {
       world.say(`Nothing was deleted. The keys stay in ${world.keysFile}.`);
+      return 1;
+    }
+    if (!unchanged(world, known, found)) {
+      world.say(`The keys stay in ${world.keysFile}.`);
       return 1;
     }
     // Wrangler asks once more. Declined there, it exits with 0 as well, so its exit code says nothing here.
