@@ -1,15 +1,20 @@
 import { lifecycle } from "./lifecycle.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import { DurableObject } from "cloudflare:workers";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { MipiAgent } from "../../src/agent/agent-do.ts";
 import { agentObjectId } from "../../src/lib/identity.ts";
-import { origin } from "./auth.mjs";
+import { origin as usual } from "./auth.mjs";
 import { chatCloser, SIGNED_OUT } from "./chats.mjs";
-import { MODEL_TABLES, ownerAuth } from "./owner.mjs";
+import { notifier } from "./notices.mjs";
+import { MODEL_TABLES, ownerAuth, PREFIX } from "./owner.mjs";
+import { SETTING } from "./reset.mjs";
 
+/** The address this installation answers on. Only the passkey flow can be given another. */
+const addressOf = (env) => env.ADDRESS ?? usual;
 const agentOf = (env) => env.AGENT.getByName(agentObjectId(env));
 
 /**
@@ -34,11 +39,19 @@ function open(ctx, env, { setup = false, chats = false } = {}) {
   }
   // Each request's own lab headers, so requests at the same time can't change each other's.
   const lab = new AsyncLocalStorage();
+  const notices = setup
+    ? notifier({
+        query,
+        channels: ["telegram", "push"],
+        send: (channel, notice) => agentOf(env).notify(channel, notice),
+      })
+    : undefined;
   const closer = chats
     ? chatCloser({
         storage: ctx.storage,
         query,
         close: (sessions) => agentOf(env).endSessions(sessions),
+        notices,
       })
     : undefined;
   let waiting;
@@ -85,12 +98,15 @@ function open(ctx, env, { setup = false, chats = false } = {}) {
       ...config,
       ctx,
       arm: closer.arm,
-      ticketHash: env.TICKET_HASH,
-      expires: env.EXPIRES,
+      notices,
+      origin: addressOf(env),
+      reset: env[SETTING],
+      worker: "mipi",
       clock: () => Date.now() + Number(lab.getStore()?.get("x-lab-later") ?? 0),
     });
     return {
       closer,
+      isOwner: (headers) => serve(headers, async () => (await flow.session(headers)) !== undefined),
       session: (headers) => serve(headers, () => flow.session(headers)),
       handle: (request) => serve(request.headers, () => flow.fetch(request)),
     };
@@ -153,6 +169,10 @@ const sessionTag = (session) => `session:${session}`;
 export class Agent extends MipiAgent {
   static #opening = new AsyncLocalStorage();
   #deaf = 0;
+  /** Channels that fail, and how often still. */
+  #muted = new Map();
+  /** The stand-in Vault's key, for each session that unlocked it. */
+  #unlocked = new Map();
   constructor(ctx, env) {
     // Tags are set only when a socket is accepted, inside MipiAgent. The real sign-in passes them there itself.
     const accept = ctx.acceptWebSocket.bind(ctx);
@@ -173,9 +193,76 @@ export class Agent extends MipiAgent {
       this.#deaf -= 1;
       throw new Error("Deaf for the lab");
     }
-    for (const session of sessions)
+    for (const session of sessions) {
+      this.#unlocked.delete(session);
       for (const socket of this.ctx.getWebSockets(sessionTag(session)))
         socket.close(SIGNED_OUT, "Signed out");
+    }
+  }
+  /** Rows of a lab table that no backup carries. */
+  #lab(table, sql, ...values) {
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS ${PREFIX}lab_${table} (a TEXT, b TEXT)`);
+    return this.ctx.storage.sql
+      .exec(sql.replace("@", `${PREFIX}lab_${table}`), ...values)
+      .toArray();
+  }
+  /** Telegram and push, as far as the lab has them. */
+  notify(channel, notice) {
+    const left = this.#muted.get(channel) ?? 0;
+    this.#muted.set(channel, left - 1);
+    if (left > 0) throw new Error(`${channel} fails for the lab`);
+    this.#lab("told", "INSERT INTO @ VALUES (?, ?)", channel, JSON.stringify(notice));
+  }
+  told() {
+    return this.#lab("told", "SELECT * FROM @").map((row) => [row.a, JSON.parse(row.b)]);
+  }
+  /** The channel fails the next `times` times. */
+  mute(channel, times) {
+    this.#muted.set(channel, times);
+  }
+  /**
+   * A stand-in for the Vault of MDIST-29: one value under a master password, unlocked for one session at a time. The
+   * session is the Worker's word, never the client's.
+   */
+  vaultStore(session, password, value) {
+    const salt = randomBytes(16);
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", scryptSync(password, salt, 32), iv);
+    const sealed = Buffer.concat([
+      cipher.update(value, "utf8"),
+      cipher.final(),
+      cipher.getAuthTag(),
+    ]);
+    this.#lab(
+      "vault",
+      "INSERT INTO @ VALUES (?, ?)",
+      salt.toString("hex"),
+      Buffer.concat([iv, sealed]).toString("hex"),
+    );
+  }
+  #vaultOpen(key) {
+    const bytes = Buffer.from(this.#lab("vault", "SELECT b FROM @")[0].b, "hex");
+    const opener = createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12));
+    opener.setAuthTag(bytes.subarray(-16));
+    return opener.update(bytes.subarray(12, -16), undefined, "utf8") + opener.final("utf8");
+  }
+  vaultUnlock(session, password) {
+    const key = scryptSync(
+      password,
+      Buffer.from(this.#lab("vault", "SELECT a FROM @")[0].a, "hex"),
+      32,
+    );
+    try {
+      this.#vaultOpen(key);
+    } catch {
+      return false;
+    }
+    this.#unlocked.set(session, key);
+    return true;
+  }
+  vaultRead(session) {
+    const key = this.#unlocked.get(session);
+    return key === undefined ? "locked" : this.#vaultOpen(key);
   }
   /**
    * `close` only asks the client to go. One that doesn't answer keeps its side open, and what it sends still arrives
@@ -217,6 +304,11 @@ const ADMIN = new Set([
   "note",
   "deafen",
   "outdate",
+  "told",
+  "mute",
+  "vaultStore",
+  "vaultUnlock",
+  "vaultRead",
   "adminStatus",
   "exportBegin",
   "exportPage",
@@ -233,6 +325,7 @@ const ADMIN = new Set([
 async function chat(request, env, auth) {
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
     return new Response(null, { status: 426 });
+  const origin = addressOf(env);
   if (request.headers.get("origin") !== origin) return new Response(null, { status: 403 });
   const session = await auth.session([...request.headers]);
   if (session === undefined) return new Response(null, { status: 401 });
@@ -249,7 +342,7 @@ async function chat(request, env, auth) {
   return new Response(null, { status: 401 });
 }
 
-/** `/<separate|lifecycle>/chat` opens a chat. `/<separate|shared>/api/auth/*` is sign-in, `/<separate|shared>/admin/<method>` the agent's own, for the owner only. */
+/** `/<separate|lifecycle>/chat` opens a chat. `/<separate|shared>/api/auth/*` is sign-in, `/<layout>/admin/<method>` the agent's own, for the owner only. */
 export default {
   async fetch(request, env) {
     const [, layout, ...rest] = new URL(request.url).pathname.split("/");
@@ -259,17 +352,19 @@ export default {
         env,
         (layout === "lifecycle" ? env.FLOW : env.AUTH).getByName("owner"),
       );
+    // Past sign-in, so that a test can look without waking it.
+    if (rest[0] === "told") return Response.json(await agentOf(env).told());
     if (rest[0] === "alarm") return Response.json(await env.AUTH.getByName("owner").nextAlarm());
-    if (layout === "lifecycle")
+    if (layout === "lifecycle" && rest[0] !== "admin")
       return await env.FLOW.getByName("owner")
-        .fetch(new Request(origin + "/" + rest.join("/"), request))
+        .fetch(new Request(addressOf(env) + "/" + rest.join("/"), request))
         .catch(() => new Response(null, { status: 500 }));
     const shared = layout === "shared";
     const agent = shared ? env.SHARED.getByName(agentObjectId(env)) : agentOf(env);
-    const auth = shared ? agent : env.AUTH.getByName("owner");
+    const auth = shared ? agent : (layout === "lifecycle" ? env.FLOW : env.AUTH).getByName("owner");
     try {
       if (rest[0] === "api") {
-        const url = `${origin}/${rest.join("/")}`;
+        const url = `${usual}/${rest.join("/")}`;
         if (!shared) return await auth.fetch(new Request(url, request));
         const { method, headers } = request;
         const body = method === "GET" ? undefined : await request.arrayBuffer();
@@ -277,7 +372,9 @@ export default {
       }
       if (rest[0] !== "admin" || !ADMIN.has(rest[1])) return new Response(null, { status: 404 });
       if (!(await auth.isOwner([...request.headers]))) return new Response(null, { status: 401 });
-      const result = await agent[rest[1]](...(await request.json()));
+      const args = await request.json();
+      if (rest[1].startsWith("vault")) args.unshift(await auth.session([...request.headers]));
+      const result = await agent[rest[1]](...args);
       return Response.json({ result: result ?? null });
     } catch (error) {
       return Response.json({ error: String(error?.message ?? error) }, { status: 500 });
