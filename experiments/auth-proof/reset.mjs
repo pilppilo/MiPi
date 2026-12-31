@@ -92,7 +92,7 @@ export function ownership({ query, atomic, value, address, worker, clock }) {
   };
 
   const keep = (expires, proof) =>
-    `${COOKIE}=${expires}.${proof}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${Math.floor((expires - clock()) / 1000)}`;
+    `${COOKIE}=${expires}.${proof}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${Math.ceil((expires - clock()) / 1000)}`;
   const answer = (body, cookie) =>
     Response.json(body, {
       headers: { "cache-control": "no-store", ...(cookie ? { "set-cookie": cookie } : {}) },
@@ -126,7 +126,8 @@ export function ownership({ query, atomic, value, address, worker, clock }) {
       if (mine === undefined) return answer({ state: "none" });
       const row = stateOf(mine.value);
       if (row?.state === "used") return answer({ state: "done" });
-      if (!(mine.expires > clock())) return answer({ state: "expired" });
+      // The row's own time where there is one: that in the cookie is only what the browser says.
+      if (!((row?.expires ?? mine.expires) > clock())) return answer({ state: "expired" });
       if (row === undefined)
         return answer(
           mine.kind === "browser"

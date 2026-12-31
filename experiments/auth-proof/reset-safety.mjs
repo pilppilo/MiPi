@@ -264,6 +264,17 @@ test("rule 4: what the old owner has under way when the reset is confirmed doesn
       go: ({ flow }, meet) => flow.passwordLogin(PASSWORD, meet),
       refused: 401,
     },
+    "a password sign-in whose session isn't listed yet": {
+      at: "password checked",
+      go: ({ flow }, meet) => flow.passwordLogin(PASSWORD, meet),
+      refused: 401,
+    },
+    "reading the notices": {
+      at: "session",
+      go: ({ flow, cookies }, meet) =>
+        flow.send("/notices", { headers: { origin, cookie: cookies[0], ...meet } }),
+      refused: 403,
+    },
     "adding a passkey": {
       at: "credential",
       go: async ({ flow, cookies, planted }, meet) =>
@@ -785,6 +796,37 @@ test("the page keeps its value over a reload, stops after an hour and offers a f
   await lab.stop();
 });
 
+test("the page says so when the browser keeps no cookie, and when MiPi can't be reached", async () => {
+  const lab = await installation();
+  const flow = passkeyFlow(lab);
+  const forgetful = browserOn(lab, flow, { during: (self) => (self.cookie = "") });
+  await forgetful.page.load();
+  await forgetful.page.start();
+  assert.equal(forgetful.last().view, "forgotten");
+  assert.match(forgetful.last().text, /cookies/);
+  assert.equal(forgetful.waits.length, 1, "it doesn't wait out the hour");
+
+  const link = setupLink(origin, Date.now() + HOUR_MS, "t".repeat(32));
+  for (const [href, go] of [
+    [`${origin}/setup`, (page) => page.start()],
+    [link, (page) => page.code("ABCDEFGH")],
+  ])
+    for (const fault of [
+      () => Promise.reject(new Error("offline")),
+      () => new Response("busy", { status: 503 }),
+      () => new Response("<html>"),
+    ]) {
+      const browser = browserOn(lab, flow, { href });
+      await browser.page.load();
+      const { view } = browser.last();
+      browser.fault = fault;
+      await go(browser.page);
+      assert.equal(browser.last().view, view, "the same step, to try again");
+      assert.match(browser.last().error, /didn't answer/);
+    }
+  await lab.stop();
+});
+
 // ---- The command line ----
 const folder = mkdtempSync(join(tmpdir(), "mdist-wrangler-"));
 after(() => rmSync(folder, { recursive: true, force: true }));
@@ -796,7 +838,7 @@ writeFileSync(
 const args = process.argv.slice(2);
 const input = readFileSync(0, "utf8");
 appendFileSync(${JSON.stringify(join(folder, "calls.jsonl"))}, JSON.stringify({ args, input }) + "\\n");
-if (args.at(-1) !== "mipi") { console.error("This Worker does not exist on your account."); process.exit(1); }
+if (args.at(-1) !== "mipi") { console.log("Asked your account."); console.error("This Worker does not exist on your account."); process.exit(1); }
 `,
 );
 
@@ -922,6 +964,13 @@ test("a link that was opened survives a restart, runs out after its hour, and wo
   await lab.restart();
   assert.equal((await flow.status(browser.proof())).state, "ready");
   assert.equal((await offer(flow, { ...browser.proof(), ...later(HOUR_MS) })).status, 403);
+  // A later time written into the cookie doesn't make the value last longer.
+  const [name, secret] = browser.cookie.split(".");
+  const [cookieName, time] = name.split("=");
+  const stretched = `${cookieName}=${Number(time) + HOUR_MS}.${secret}`;
+  const late = { cookie: stretched, "x-enroll": "reset", ...later(HOUR_MS) };
+  assert.equal((await flow.status(late)).state, "expired");
+  assert.equal((await offer(flow, late)).status, 403);
   const phone = phoneOf();
   assert.equal((await (await flow.enrollment(phone, browser.proof()))()).status, 204);
   assert.equal((await flow.status(browser.proof())).state, "done");
@@ -939,6 +988,7 @@ test("the command line stops before it saves anything where it shouldn't", async
   // Wrangler would make this Worker if it were told to save a secret in it.
   const typo = await terminal(lab, flow, { worker: "mipi-typo" });
   assert.match(typo.error, /does not exist/);
+  assert.match(typo.error, /Asked your account/, "Wrangler says some things on stdout");
   assert.deepEqual(
     typo.calls.map(({ args }) => args[1]),
     ["list"],
@@ -958,8 +1008,30 @@ test("the command line stops before it saves anything where it shouldn't", async
   assert.match(elsewhere.error, /doesn't see the new setting/);
   assert.equal(elsewhere.file, undefined);
   const ignored = await terminal(lab, flow);
-  assert.match(ignored.error, /wasn't opened in time/);
+  assert.match(ignored.error, /code wasn't entered/);
   assert.equal(existsSync(ignored.file), false);
+  await lab.stop();
+});
+
+test("the command line takes an address with a slash or a path, and nothing that isn't one", async () => {
+  const lab = await installation();
+  const flow = passkeyFlow(lab);
+  const asked = [];
+  const run = (address) =>
+    terminal(lab, flow, {
+      address,
+      fetch: (url, init) => {
+        asked.push(url);
+        return flow.send(url.slice(lab.address.length), init);
+      },
+      confirm: async () => false,
+    });
+  for (const address of [`${origin}/`, `${origin}/setup?a=b#c`, `${origin}/</script>`])
+    assert.equal((await run(address)).result, false, address);
+  assert.deepEqual(asked, Array(3).fill(`${origin}/reset`));
+  for (const address of ["owner.test", "", "file:///etc", "javascript:alert(1)"])
+    assert.match((await run(address)).error, /full address/, address);
+  assert.equal(asked.length, 3);
   await lab.stop();
 });
 

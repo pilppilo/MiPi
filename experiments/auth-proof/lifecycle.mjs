@@ -211,9 +211,12 @@ export function lifecycle({
       const response = await auth.handler(resend(request, url, body));
       if (!response.ok) return response;
       const { token } = await response.clone().json();
-      const [{ id }] = query(`SELECT id FROM ${sessions} WHERE token = ?`, token);
+      await fail("password checked");
+      const session = query(`SELECT id FROM ${sessions} WHERE token = ?`, token)[0];
+      // A reset may have ended it already.
+      if (session === undefined) return refuse(401);
       await fail("signed in");
-      return keep(id, way) ? response : refuse(401);
+      return keep(session.id, way) ? response : refuse(401);
     });
   }
 
@@ -376,6 +379,8 @@ export function lifecycle({
     const session = await sessionOf(request.headers);
     if (session === undefined) return refuse();
     await fail("session");
+    // It may have ended since it was looked up. What changes something asks once more, in the step that writes.
+    if (signedInWith(session.id) === undefined) return refuse();
     if (route === "GET /devices") return listDevices(session.id);
     if (route === "GET /notices") return Response.json(notices.list(), { headers: noStore });
     if (!session.fresh) return refuse();

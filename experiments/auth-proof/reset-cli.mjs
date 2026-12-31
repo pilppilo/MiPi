@@ -10,15 +10,17 @@ import { HOUR_MS, random, resetValue, SETTING } from "./reset.mjs";
 /** Runs Wrangler's own script with Node, which works the same on Windows. `input` goes to stdin, never into arguments. */
 export const wranglerAt = (script) => (args, input) =>
   new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [script, ...args], { stdio: ["pipe", "ignore", "pipe"] });
-    let errors = "";
-    child.stderr.on("data", (chunk) => (errors += chunk));
+    const child = spawn(process.execPath, [script, ...args], { stdio: ["pipe", "pipe", "pipe"] });
+    // Both, since Wrangler says some of what went wrong on stdout. Shown only when it fails.
+    let output = "";
+    for (const stream of [child.stdout, child.stderr])
+      stream.on("data", (chunk) => (output += chunk));
     child.on("error", reject);
     child.on("close", (code) =>
       code === 0
         ? resolve()
         : reject(
-            new Error(`Wrangler couldn't run "${args.slice(0, 2).join(" ")}": ${errors.trim()}`),
+            new Error(`Wrangler couldn't run "${args.slice(0, 2).join(" ")}": ${output.trim()}`),
           ),
     );
     // Wrangler may stop without reading it. Its exit code says so.
@@ -31,7 +33,7 @@ export const wranglerAt = (script) => (args, input) =>
  * computer to read. `say` writes to the terminal, which gets the code and never the link.
  */
 export async function resetFromTerminal({
-  address,
+  address: given,
   worker,
   interactive,
   fetch,
@@ -45,6 +47,11 @@ export async function resetFromTerminal({
     throw new Error(
       "Run this in a terminal of your own. It shows a code that must not end up in a log.",
     );
+  // The origin alone, however it was typed. It also goes into the page that opens the link.
+  const url = URL.canParse(given) ? new URL(given) : undefined;
+  if (url?.protocol !== "https:")
+    throw new Error("Give the full address of your MiPi, with https://.");
+  const address = url.origin;
   const ask = (path, init) =>
     fetch(address + path, {
       ...init,
@@ -97,7 +104,9 @@ export async function resetFromTerminal({
     await open(file);
     const end = await until(["opened", "done", "replaced", "expired"], 40);
     if (end !== "opened" && end !== "done")
-      throw new Error("The page wasn't opened in time. Run this again for a new link.");
+      throw new Error(
+        "The code wasn't entered yet, so this stops waiting. If the page is still open, it takes the code until the hour is over. Otherwise run this again.",
+      );
   } finally {
     await rm(folder, { recursive: true, force: true });
   }

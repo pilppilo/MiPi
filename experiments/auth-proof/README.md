@@ -136,7 +136,8 @@ One ownership check (`reset.mjs`) serves the first setup, a lost sign-in, a chan
 **What remains:**
 
 - **Nothing ran on Cloudflare or in a real browser.** The rollout, two versions side by side, Wrangler and the opening of the file are simulated. So are the passkeys.
-- **Telegram and push are stand-ins.** MDIST-8 connects the real ones, and has to drop a notice for a channel that isn't set up, or it is retried forever.
+- **Telegram and push are stand-ins.** MDIST-8 connects the real ones, and has to drop a notice for a channel that isn't set up or is gone for good (a push subscription that ended, a blocked bot), or it is retried forever.
+- **On Windows, a file's mode does nothing.** That the link's file is private there relies on the user's own temporary folder.
 - **On the web, only someone who signs in sees the notice.** If someone else did the reset, the owner's open chats close and ask for a sign-in that no longer works. Telegram and push are what tells them.
 - **The desktop app and headless provisioning** aren't built. For the second, the tooling must read the installation's name from `GET /reset` after the first deploy, since the value contains it.
 - **The address must come from the installation's settings,** not from the request, or a Worker that answers on several addresses would take values for each.
