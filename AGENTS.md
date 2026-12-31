@@ -70,18 +70,18 @@ Agents work in their own Linux VMs with GitHub and Plane connected; the owner ma
 
 ## Commands
 
-| Command                     | What it does                                                                                                     |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `pnpm check`                | Format, lint, version stamp, ledger, types (app, client, scripts), build, dry-run deploy. See Git for PR rules.  |
-| `pnpm test`                 | `pnpm test:node`, then Vitest in workerd: Pi Durable runs for real on DO SQLite; the model is faked.             |
-| `pnpm test:node`            | Only the tests workerd can't run (`test/*.node.ts`), in Node.                                                    |
-| `pnpm format`               | Fix formatting (oxfmt).                                                                                          |
-| `pnpm dev`                  | Local dev server (needs `.dev.vars`).                                                                            |
-| `pnpm changeset`            | Every PR. Use `--empty` when nothing that runs changes.                                                          |
-| `pnpm bench <command>`      | Compares the speed of two commits (`bench/README.md`). Not part of `pnpm check` or CI.                           |
-| `pnpm ledger`               | Open Pi Durable ledger entries and where they live in the code.                                                  |
-| `pnpm upgrade:pi <version>` | The only way to move Pi Durable to another version.                                                              |
-| `pnpm fixture:capture`      | After `pnpm bump` for a release that changes stored data: writes its fixture database (`test/fixtures/db/`).     |
+| Command                     | What it does                                                                                                    |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `pnpm check`                | Format, lint, version stamp, ledger, types (app, client, scripts), build, dry-run deploy. See Git for PR rules. |
+| `pnpm test`                 | `pnpm test:node`, then Vitest in workerd: Pi Durable runs for real on DO SQLite; the model is faked.            |
+| `pnpm test:node`            | Only the tests workerd can't run (`test/*.node.ts`), in Node.                                                   |
+| `pnpm format`               | Fix formatting (oxfmt).                                                                                         |
+| `pnpm dev`                  | Local dev server (needs `.dev.vars`).                                                                           |
+| `pnpm changeset`            | Every PR. Use `--empty` when nothing that runs changes.                                                         |
+| `pnpm bench <command>`      | Compares the speed of two commits (`bench/README.md`). Not part of `pnpm check` or CI.                          |
+| `pnpm ledger`               | Open Pi Durable ledger entries and where they live in the code.                                                 |
+| `pnpm upgrade:pi <version>` | The only way to move Pi Durable to another version.                                                             |
+| `pnpm fixture:capture`      | After `pnpm bump` for a release that changes stored data: writes its fixture database (`test/fixtures/db/`).    |
 
 ## Layout
 
