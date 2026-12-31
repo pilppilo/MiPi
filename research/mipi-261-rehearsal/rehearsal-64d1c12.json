@@ -1,0 +1,356 @@
+[
+ {
+  "phase": "1 main",
+  "step": "sign in: oauth-old",
+  "ok": true,
+  "note": "/?settings=plugs&plug=plg_c2553cf541b9e4bf&oauth=ok; replay /?settings=plugs&oauth=error&reason=expired"
+ },
+ {
+  "phase": "1 main",
+  "step": "refresh tools: key-old",
+  "ok": true,
+  "note": ""
+ },
+ {
+  "phase": "1 main",
+  "step": "refresh tools: public-old",
+  "ok": true,
+  "note": ""
+ },
+ {
+  "phase": "1 main",
+  "step": "refresh tools: both-old",
+  "ok": true,
+  "note": ""
+ },
+ {
+  "phase": "1 main",
+  "step": "call: oauth-old",
+  "ok": true,
+  "note": "tools/call 200"
+ },
+ {
+  "phase": "1 main",
+  "step": "call: key-old",
+  "ok": true,
+  "note": "tools/call 200"
+ },
+ {
+  "phase": "1 main",
+  "step": "call: public-old",
+  "ok": true,
+  "note": "tools/call 200"
+ },
+ {
+  "phase": "1 main",
+  "step": "call: both-old",
+  "ok": true,
+  "note": "tools/call 200"
+ },
+ {
+  "phase": "1 main",
+  "step": "Settings lists every plug connected with its tools",
+  "ok": true,
+  "note": "oauth-old:connected:2 key-old:-:2 public-old:-:2 both-old:-:2"
+ },
+ {
+  "phase": "2 #296",
+  "step": "Settings lists every plug connected with its tools",
+  "ok": true,
+  "note": "oauth-old:connected:2 key-old:-:2 public-old:-:2 both-old:-:2"
+ },
+ {
+  "phase": "2 #296",
+  "step": "call, no new sign-in: oauth-old",
+  "ok": true,
+  "note": "server/discover 400, initialize 200, notifications/initialized 202, tools/call 200"
+ },
+ {
+  "phase": "2 #296",
+  "step": "call, no new sign-in: key-old",
+  "ok": true,
+  "note": "server/discover 400, initialize 200, notifications/initialized 202, tools/call 200"
+ },
+ {
+  "phase": "2 #296",
+  "step": "call, no new sign-in: public-old",
+  "ok": true,
+  "note": "server/discover 400, initialize 200, notifications/initialized 202, tools/call 200"
+ },
+ {
+  "phase": "2 #296",
+  "step": "call, no new sign-in: both-old",
+  "ok": true,
+  "note": "server/discover 200, tools/call 200"
+ },
+ {
+  "phase": "2 #296",
+  "step": "renew, then call: oauth-old",
+  "ok": true,
+  "note": "tools/call 401, POST auth/token 200, tools/call 200"
+ },
+ {
+  "phase": "2 #296",
+  "step": "refresh tools: oauth-old",
+  "ok": true,
+  "note": ""
+ },
+ {
+  "phase": "2 #296",
+  "step": "refresh tools: key-old",
+  "ok": true,
+  "note": ""
+ },
+ {
+  "phase": "2 #296",
+  "step": "refresh tools: public-old",
+  "ok": true,
+  "note": ""
+ },
+ {
+  "phase": "2 #296",
+  "step": "refresh tools: both-old",
+  "ok": true,
+  "note": ""
+ },
+ {
+  "phase": "2 #296",
+  "step": "sign in: oauth-new",
+  "ok": true,
+  "note": "/?settings=plugs&plug=plg_6d237b31d18141a7&oauth=ok; replay /?settings=plugs&oauth=error&reason=expired"
+ },
+ {
+  "phase": "2 #296",
+  "step": "sign in: oauth-old",
+  "ok": true,
+  "note": "/?settings=plugs&plug=plg_c2553cf541b9e4bf&oauth=ok; replay /?settings=plugs&oauth=error&reason=expired"
+ },
+ {
+  "phase": "2 #296",
+  "step": "refresh tools: key-new",
+  "ok": true,
+  "note": ""
+ },
+ {
+  "phase": "2 #296",
+  "step": "refresh tools: newest-only",
+  "ok": true,
+  "note": ""
+ },
+ {
+  "phase": "2 #296",
+  "step": "call after: oauth-old",
+  "ok": true,
+  "note": "server/discover 400, initialize 200, notifications/initialized 202, tools/call 200"
+ },
+ {
+  "phase": "2 #296",
+  "step": "call after: key-old",
+  "ok": true,
+  "note": "tools/call 200"
+ },
+ {
+  "phase": "2 #296",
+  "step": "call after: public-old",
+  "ok": true,
+  "note": "tools/call 200"
+ },
+ {
+  "phase": "2 #296",
+  "step": "call after: both-old",
+  "ok": true,
+  "note": "tools/call 200"
+ },
+ {
+  "phase": "2 #296",
+  "step": "call after: oauth-new",
+  "ok": true,
+  "note": "tools/call 200"
+ },
+ {
+  "phase": "2 #296",
+  "step": "call after: key-new",
+  "ok": true,
+  "note": "tools/call 200"
+ },
+ {
+  "phase": "2 #296",
+  "step": "call after: newest-only",
+  "ok": true,
+  "note": "tools/call 200"
+ },
+ {
+  "phase": "2 #296",
+  "step": "Settings lists every plug connected with its tools",
+  "ok": true,
+  "note": "oauth-old:connected:2 key-old:-:2 public-old:-:2 both-old:-:2 oauth-new:connected:2 key-new:-:2 newest-only:-:2"
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "Settings lists every plug connected with its tools",
+  "ok": true,
+  "note": "oauth-old:connected:2 key-old:-:2 public-old:-:2 both-old:-:2 oauth-new:connected:2 key-new:-:2 newest-only:-:2"
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "call, no new sign-in: oauth-old",
+  "ok": true,
+  "note": "initialize 200, notifications/initialized 202, tools/call 200"
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "call, no new sign-in: key-old",
+  "ok": true,
+  "note": "initialize 200, notifications/initialized 202, tools/call 200"
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "call, no new sign-in: public-old",
+  "ok": true,
+  "note": "initialize 200, notifications/initialized 202, tools/call 200"
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "call, no new sign-in: both-old",
+  "ok": true,
+  "note": "initialize 200, notifications/initialized 202, tools/call 200"
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "call, no new sign-in: oauth-new",
+  "ok": true,
+  "note": "initialize 200, notifications/initialized 202, tools/call 200"
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "call, no new sign-in: key-new",
+  "ok": true,
+  "note": "initialize 200, notifications/initialized 202, tools/call 200"
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "call, no new sign-in: newest-only",
+  "ok": true,
+  "note": "initialize 400 -> Plug call failed: the server answered 400"
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "renew, then call: oauth-old",
+  "ok": true,
+  "note": "tools/call 401, POST auth/token 200, tools/call 200"
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "renew, then call: oauth-new",
+  "ok": true,
+  "note": "tools/call 401, POST auth/token 200, tools/call 200"
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "refresh tools: oauth-old",
+  "ok": true,
+  "note": ""
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "refresh tools: key-old",
+  "ok": true,
+  "note": ""
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "refresh tools: public-old",
+  "ok": true,
+  "note": ""
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "refresh tools: both-old",
+  "ok": true,
+  "note": ""
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "refresh tools: oauth-new",
+  "ok": true,
+  "note": ""
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "refresh tools: key-new",
+  "ok": true,
+  "note": ""
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "refresh tools: newest-only",
+  "ok": true,
+  "note": "{\"error\":\"Refreshing newest-only failed: the server answered 400\"}"
+ },
+ {
+  "phase": "3 rolled back to main",
+  "step": "sign in: oauth-new",
+  "ok": true,
+  "note": "/?settings=plugs&plug=plg_6d237b31d18141a7&oauth=ok; replay /?settings=plugs&oauth=error&reason=expired"
+ },
+ {
+  "phase": "4 #296 again",
+  "step": "Settings lists every plug connected with its tools",
+  "ok": true,
+  "note": "oauth-old:connected:2 key-old:-:2 public-old:-:2 both-old:-:2 oauth-new:connected:2 key-new:-:2 newest-only:-:2"
+ },
+ {
+  "phase": "4 #296 again",
+  "step": "call, no new sign-in: oauth-old",
+  "ok": true,
+  "note": "server/discover 400, initialize 200, notifications/initialized 202, tools/call 200"
+ },
+ {
+  "phase": "4 #296 again",
+  "step": "call, no new sign-in: key-old",
+  "ok": true,
+  "note": "server/discover 400, initialize 200, notifications/initialized 202, tools/call 200"
+ },
+ {
+  "phase": "4 #296 again",
+  "step": "call, no new sign-in: public-old",
+  "ok": true,
+  "note": "server/discover 400, initialize 200, notifications/initialized 202, tools/call 200"
+ },
+ {
+  "phase": "4 #296 again",
+  "step": "call, no new sign-in: both-old",
+  "ok": true,
+  "note": "server/discover 200, tools/call 200"
+ },
+ {
+  "phase": "4 #296 again",
+  "step": "call, no new sign-in: oauth-new",
+  "ok": true,
+  "note": "server/discover 400, initialize 200, notifications/initialized 202, tools/call 200"
+ },
+ {
+  "phase": "4 #296 again",
+  "step": "call, no new sign-in: key-new",
+  "ok": true,
+  "note": "server/discover 400, initialize 200, notifications/initialized 202, tools/call 200"
+ },
+ {
+  "phase": "4 #296 again",
+  "step": "call, no new sign-in: newest-only",
+  "ok": true,
+  "note": "server/discover 200, tools/call 200"
+ },
+ {
+  "phase": "all",
+  "step": "no key or token reached the model or the browser",
+  "ok": true,
+  "note": "15 secrets, 925 messages"
+ },
+ {
+  "phase": "all",
+  "step": "no server objected to a request",
+  "ok": true,
+  "note": ""
+ }
+]
