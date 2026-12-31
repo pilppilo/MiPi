@@ -59,6 +59,7 @@ export function lifecycle({
   clock,
   fail,
   limits,
+  arm,
 }) {
   const table = (name) => PREFIX + name;
   const state = table("lifecycle");
@@ -83,7 +84,13 @@ export function lifecycle({
     `CREATE TABLE IF NOT EXISTS ${signIns} (session TEXT PRIMARY KEY, credential TEXT NOT NULL)`,
   );
   const take = limiter(query, limits.networks, clock);
-  const atomic = (fn) => ctx.storage.transactionSync(fn);
+  // The alarm is part of the transaction: a crash can't leave an ended session's chats open with nothing to close them.
+  const atomic = (fn) =>
+    ctx.storage.transactionSync(() => {
+      const result = fn();
+      arm();
+      return result;
+    });
   const owned = () => query(`SELECT 1 FROM ${devices} LIMIT 1`).length > 0;
   const counts = (credential) =>
     query(`SELECT 1 FROM ${devices} WHERE credential = ?`, credential).length > 0;
@@ -110,7 +117,7 @@ export function lifecycle({
     secret,
     database,
     ...models,
-    session: { ...models.session, cookieCache: { enabled: false } },
+    session: { ...models.session, expiresIn: limits.session, cookieCache: { enabled: false } },
     plugins: [
       passkey({
         rpID: "owner.test",
@@ -351,7 +358,11 @@ export function lifecycle({
       ? removeDevice(session.id, url.pathname.slice("/devices/".length))
       : issueCodes(session.id);
   }
-  return { fetch: handle };
+  return {
+    fetch: handle,
+    /** The session that may open a chat with these headers, or undefined. */
+    session: async (headers) => (await sessionOf(headers))?.id,
+  };
 }
 
 /** The body as an object, or the refusal. */

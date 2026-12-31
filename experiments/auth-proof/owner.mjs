@@ -95,9 +95,18 @@ export function limiter(query, networks, clock = Date.now) {
 
 /**
  * `query(sql, ...values)` is synchronous and returns rows: with no await between a check and its write, nothing else
- * in the object can come between them. `fail(point)` is the lab's way to stop at a point in the claim.
+ * in the object can come between them. `fail(point)` is the lab's way to stop at a point in the claim. `during(work)`
+ * runs work in which Better Auth ends a session (`chats.mjs`).
  */
-export function ownerAuth({ database, query, secret, installer, limits, fail = async () => {} }) {
+export function ownerAuth({
+  database,
+  query,
+  secret,
+  installer,
+  limits,
+  fail = async () => {},
+  during = (work) => work(),
+}) {
   query(
     `CREATE TABLE IF NOT EXISTS ${OWNER} (id INTEGER PRIMARY KEY CHECK (id = 1), user TEXT NOT NULL)`,
   );
@@ -120,7 +129,7 @@ export function ownerAuth({ database, query, secret, installer, limits, fail = a
       ...models,
       plugins: [passkeys()],
       emailAndPassword: { enabled: true, disableSignUp, minPasswordLength: 12 },
-      session: { ...models.session, cookieCache: { enabled: false } },
+      session: { ...models.session, expiresIn: limits.session, cookieCache: { enabled: false } },
       // Cloudflare sets this header itself. A local runtime must not trust it: anyone can send it there.
       advanced: { ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] } },
       rateLimit: {
@@ -155,6 +164,14 @@ export function ownerAuth({ database, query, secret, installer, limits, fail = a
     return response;
   }
 
+  /** The id of the owner's live session these headers carry, or undefined. */
+  async function session(headers) {
+    const id = owner();
+    if (id === undefined) return undefined;
+    const found = await signedIn.api.getSession({ headers });
+    return found?.user.id === id ? found.session.id : undefined;
+  }
+
   // In memory on purpose: a restart ends the work, and so must end the hold.
   let hashing = false;
   return {
@@ -179,6 +196,13 @@ export function ownerAuth({ database, query, secret, installer, limits, fail = a
         if (body === undefined) return no(413, "TOO_LARGE");
         ready = new Request(request.url, { method: "POST", headers: request.headers, body });
       }
+      // Without a live session there is none to end, and a stranger must not be able to set the alarm.
+      if (path === "/sign-out" && (await session(ready.headers)) !== undefined)
+        return during(async () => {
+          const response = await signedIn.handler(ready);
+          await fail("signed out");
+          return response;
+        });
       if (!HASHES.has(path)) return signedIn.handler(ready);
       if (hashing) return no(429, "BUSY", 1);
       hashing = true;
@@ -190,9 +214,8 @@ export function ownerAuth({ database, query, secret, installer, limits, fail = a
     },
     /** Whether the request carries a live session of the owner. */
     async isOwner(headers) {
-      const id = owner();
-      if (id === undefined) return false;
-      return (await signedIn.api.getSession({ headers }))?.user.id === id;
+      return (await session(headers)) !== undefined;
     },
+    session,
   };
 }
