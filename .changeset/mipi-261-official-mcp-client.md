@@ -6,7 +6,7 @@ MIPI-261: Plugs run on the official MCP client (`@modelcontextprotocol/client` 2
 
 **Added**
 
-- **MCP 2026-07-28.** Plugs speak the newest protocol with a server that has it. A first contact sends one more request, to ask which protocol the server speaks.
+- **MCP 2026-07-28.** Plugs speak the newest protocol with a server that has it. A first contact and each **Refresh tools** send one more request, to ask which protocol the server speaks.
 - **Scopes at registration.** MiPi registers with a service for the same permissions its sign-in asks for, since some services hold a client to what it registered. A service that refuses gets one more try without them.
 - **Consent for a lasting sign-in.** A sign-in that asks for `offline_access` also asks the service to show its consent page (`prompt=consent`), as some require before they give a refresh token.
 

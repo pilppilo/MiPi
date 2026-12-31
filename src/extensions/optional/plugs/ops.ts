@@ -596,13 +596,13 @@ export async function updatePlugIn(
   if (next.url !== current.url || JSON.stringify(next.auth) !== JSON.stringify(current.auth)) {
     forgetSession(sessionKey(current));
     forgetReviews(id);
-  }
-  // Another server: its tools are not this one's.
-  if (next.url !== current.url) {
     const tools = await tx.doc(PlugTools, id, null);
-    tools.tools = [];
-    delete tools.fetchedAt;
     delete tools.protocolVersion;
+    // Another server: its tools are not this one's.
+    if (next.url !== current.url) {
+      tools.tools = [];
+      delete tools.fetchedAt;
+    }
   }
   return {
     kind: "saved",

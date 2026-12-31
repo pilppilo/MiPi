@@ -161,19 +161,35 @@ describe("Settings → Plugs refresh review", () => {
       { name: "write", description: "Writes", inputSchema: { type: "object" } },
       { name: "old", description: "Old", inputSchema: { type: "object" } },
     ];
+    let newest = false;
+    const asked: string[] = [];
     vi.stubGlobal("fetch", async (input: RequestInfo, init?: RequestInit) => {
       const rpc = JSON.parse(await new Request(input, init).text()) as {
         id?: number;
         method: string;
       };
+      asked.push(rpc.method);
       if (rpc.id === undefined) return new Response(null, { status: 202 });
+      const more = { resultType: "complete", ttlMs: 0, cacheScope: "private" };
+      if (newest && rpc.method !== "initialize") {
+        const result =
+          rpc.method === "server/discover"
+            ? { ...more, supportedVersions: ["2026-07-28"], capabilities: { tools: {} } }
+            : { ...more, tools };
+        return Response.json({ jsonrpc: "2.0", id: rpc.id, result });
+      }
       const result = rpc.method === "initialize" ? { protocolVersion: "2025-06-18" } : { tools };
       return Response.json(
         { jsonrpc: "2.0", id: rpc.id, result },
         { headers: { "Mcp-Session-Id": "s" } },
       );
     });
-    return { set: (next: typeof tools) => (tools = next) };
+    return {
+      set: (next: typeof tools) => (tools = next),
+      /** From now on it speaks MCP 2026-07-28 too, beside the older protocol. */
+      upgrade: () => (newest = true),
+      asked,
+    };
   }
 
   const withAgent = (
@@ -228,9 +244,15 @@ describe("Settings → Plugs refresh review", () => {
         JSON.stringify({
           tools: doc.tools.map(({ name, description }) => `${name}:${description}`),
           fetchedAt: doc.fetchedAt,
+          protocolVersion: doc.protocolVersion,
           toolPermissions: plug?.toolPermissions,
         }),
-      ) as { tools: string[]; fetchedAt?: number; toolPermissions?: PlugConfig["toolPermissions"] };
+      ) as {
+        tools: string[];
+        fetchedAt?: number;
+        protocolVersion?: string;
+        toolPermissions?: PlugConfig["toolPermissions"];
+      };
     }, ctx);
 
   /** A plug with its first list kept, `read` allowed and `old` blocked; then the service changes its tools. */
@@ -425,5 +447,40 @@ describe("Settings → Plugs refresh review", () => {
           )
         ).status,
       ).toBe(400);
+    }));
+
+  it("finds a newer protocol on Refresh tools and keeps it while the tools wait for review (MIPI-274)", () =>
+    withAgent("protocol", async ({ dispatch, harness, tools }) => {
+      const created = await dispatch(request("/api/plugs", "POST", { name: "Svc", url: URL_ }));
+      const id = created.json!["id"] as string;
+      const refresh = async () =>
+        (await dispatch(request(`/api/plugs/${id}/refresh`, "POST", {}))).json;
+      expect(await refresh()).toMatchObject({ kind: "saved", protocolVersion: "2025-06-18" });
+
+      // Its handshake is still kept: a refresh asks from the start all the same.
+      tools.upgrade();
+      tools.set([{ name: "new", description: "New", inputSchema: { type: "object" } }]);
+      tools.asked.length = 0;
+      const before = await kept(harness, id);
+      expect(await refresh()).toMatchObject({ kind: "review", protocolVersion: "2026-07-28" });
+      expect(tools.asked).toEqual(["server/discover", "tools/list"]);
+      // The tools and when they were kept wait for the owner; the protocol doesn't.
+      expect(await kept(harness, id)).toEqual({ ...before, protocolVersion: "2026-07-28" });
+
+      // The same sign-in saved again keeps it; another sign-in or address forgets it.
+      const save = (change: Record<string, unknown>) =>
+        dispatch(request(`/api/plugs/${id}`, "PATCH", change));
+      await save({ auth: { kind: "none" }, name: "Renamed" });
+      expect((await kept(harness, id)).protocolVersion).toBe("2026-07-28");
+      await save({ auth: { kind: "oauth" } });
+      const signedOut = await kept(harness, id);
+      expect(signedOut.protocolVersion).toBeUndefined();
+      expect(signedOut.tools).toEqual(before.tools);
+      await save({ auth: { kind: "none" } });
+      await refresh();
+      expect((await kept(harness, id)).protocolVersion).toBe("2026-07-28");
+      await save({ url: "https://mcp.review.example/other" });
+      expect(await kept(harness, id)).toMatchObject({ tools: [] });
+      expect((await kept(harness, id)).protocolVersion).toBeUndefined();
     }));
 });

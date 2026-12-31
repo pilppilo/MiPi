@@ -1413,6 +1413,7 @@ describe("Settings → Plugs over OAuth", () => {
         const tools = await tx.doc(PlugTools, id, null);
         tools.tools = [{ name: "zones", description: "Zones", inputSchema: '{"type":"object"}' }];
         tools.fetchedAt = 1;
+        tools.protocolVersion = "2025-06-18";
       }, ctx);
       await run();
       expect(results[0]).toContain("isn't signed in");
@@ -1421,12 +1422,26 @@ describe("Settings → Plugs over OAuth", () => {
       await dispatch(
         request(`/api/plugs/oauth/callback?code=the-code&state=${encodeURIComponent(state)}`),
       );
+      const version = (set?: string) =>
+        harness.commit(async (tx) => {
+          const tools = await tx.doc(PlugTools, id, null);
+          if (set !== undefined) tools.protocolVersion = set;
+          return tools.protocolVersion;
+        }, ctx);
+      // The new sign-in may reach another server: what the old one spoke is forgotten (MIPI-274).
+      expect(await version()).toBeUndefined();
+      await version("2025-06-18");
       forgetSession(`${id} ${MCP}`);
       const before = server.seen.length;
       await run();
       expect(results[1]).toContain("ok");
       const calls = server.seen.slice(before).filter(({ url }) => url === MCP);
-      expect(calls.length).toBeGreaterThan(0);
+      // As after an eviction: what the last refresh stored says that it is an older server.
+      expect(calls.map(({ body }) => (JSON.parse(body) as Rpc).method)).toEqual([
+        "initialize",
+        "notifications/initialized",
+        "tools/call",
+      ]);
       expect(
         calls.every(({ headers }) => headers.get("Authorization") === `Bearer ${ACCESS}`),
       ).toBe(true);

@@ -96,6 +96,7 @@ export const PlugsDoc = defineDoc<PlugsState>({
 type PlugToolsState = {
   /** When the owner last refreshed it; absent until the first refresh. */
   fetchedAt?: number;
+  /** What its server spoke at the last refresh: a hint for the next handshake. A new address or sign-in forgets it. */
   protocolVersion?: string;
   tools: CachedTool[];
 };

@@ -274,12 +274,16 @@ function changeMark(decision: PlugDecision): string {
   }
 }
 
+/** What MiPi keeps of a plug's last tool list: its tools, and the protocol version it spoke. */
+const listedOf = (api: ToolExecutionApi, context: Context, plug: PlugConfig) =>
+  api.commit(async (tx) => plain(await tx.doc(PlugTools, plug.id, null)), context);
+
 async function toolsOf(
   api: ToolExecutionApi,
   context: Context,
   plug: PlugConfig,
 ): Promise<readonly CachedTool[]> {
-  return api.commit(async (tx) => plain((await tx.doc(PlugTools, plug.id, null)).tools), context);
+  return (await listedOf(api, context, plug)).tools;
 }
 
 export const plugListTool: ToolRegistration = {
@@ -678,7 +682,8 @@ async function callPlug(
     }
   }
 
-  const tool = (await toolsOf(api, context, plug)).find(({ name }) => name === call.tool);
+  const listed = await listedOf(api, context, plug);
+  const tool = listed.tools.find(({ name }) => name === call.tool);
   if (tool === undefined) {
     return toolText(
       `${plug.name} has no tool "${clip(call.tool, 80)}": see plug_list. If the service added it, the owner refreshes the plug in Settings → Plugs.`,
@@ -809,6 +814,7 @@ async function callPlug(
     staticHeadersOf(plug),
     MAX_EXTENDED_RAW_BYTES,
     note,
+    listed.protocolVersion,
   );
   const ending = endingOf(outcome);
   await note?.ended(ending);

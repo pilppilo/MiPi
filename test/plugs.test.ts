@@ -274,7 +274,7 @@ describe("the MCP client", () => {
       "initialize",
       "notifications/initialized",
       "tools/call",
-      "server/discover",
+      // It just spoke an older protocol: not asked for the newest again (MIPI-274).
       "initialize",
       "notifications/initialized",
       "tools/call",
@@ -291,7 +291,7 @@ describe("the MCP client", () => {
     // A session kept: the next request goes straight to the call.
     await mcpRequest(key, URL_, direct(server.handle), "tools/call", { name: "ping" });
     expect(server.seen.at(-1)!.method).toBe("tools/call");
-    expect(server.seen).toHaveLength(9);
+    expect(server.seen).toHaveLength(8);
   });
 
   it("refuses an unknown protocol version, the older transport, and a refused sign-in, plainly", async () => {
