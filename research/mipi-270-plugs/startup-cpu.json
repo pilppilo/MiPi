@@ -1,0 +1,153 @@
+{
+ "tool": "wrangler check startup 4.171.0",
+ "base": "629c849",
+ "head": "38640cd",
+ "baseMedianMs": 48.400999999999996,
+ "headMedianMs": 76.263,
+ "change": {
+  "pairs": 10,
+  "median": 27.446000000000005,
+  "low": 11.695999999999998,
+  "high": 30.300999999999995,
+  "confidence": 0.978515625
+ },
+ "changeWithoutProgram": {
+  "pairs": 10,
+  "median": 24.734999999999996,
+  "low": 16.559000000000005,
+  "high": 28.917000000000005,
+  "confidence": 0.978515625
+ },
+ "rows": [
+  {
+   "round": 1,
+   "base": {
+    "activeMs": 63.008,
+    "gcMs": 0,
+    "programMs": 11.989
+   },
+   "head": {
+    "activeMs": 73.563,
+    "gcMs": 2.913,
+    "programMs": 0
+   }
+  },
+  {
+   "round": 2,
+   "head": {
+    "activeMs": 85.729,
+    "gcMs": 2.58,
+    "programMs": 19.151
+   },
+   "base": {
+    "activeMs": 49.56,
+    "gcMs": 0,
+    "programMs": 10.374
+   }
+  },
+  {
+   "round": 3,
+   "base": {
+    "activeMs": 65.929,
+    "gcMs": 0,
+    "programMs": 1.1
+   },
+   "head": {
+    "activeMs": 77.625,
+    "gcMs": 2.728,
+    "programMs": 0
+   }
+  },
+  {
+   "round": 4,
+   "head": {
+    "activeMs": 75.495,
+    "gcMs": 2.369,
+    "programMs": 10.467
+   },
+   "base": {
+    "activeMs": 47.904,
+    "gcMs": 0,
+    "programMs": 0
+   }
+  },
+  {
+   "round": 5,
+   "base": {
+    "activeMs": 49.224,
+    "gcMs": 0,
+    "programMs": 10.394
+   },
+   "head": {
+    "activeMs": 76.525,
+    "gcMs": 3.814,
+    "programMs": 11.48
+   }
+  },
+  {
+   "round": 6,
+   "head": {
+    "activeMs": 77.098,
+    "gcMs": 5.585,
+    "programMs": 10.374
+   },
+   "base": {
+    "activeMs": 48.205,
+    "gcMs": 0,
+    "programMs": 10.398
+   }
+  },
+  {
+   "round": 7,
+   "base": {
+    "activeMs": 46.674,
+    "gcMs": 0,
+    "programMs": 11.5
+   },
+   "head": {
+    "activeMs": 76.975,
+    "gcMs": 3.808,
+    "programMs": 10.505
+   }
+  },
+  {
+   "round": 8,
+   "head": {
+    "activeMs": 76.001,
+    "gcMs": 2.941,
+    "programMs": 11.614
+   },
+   "base": {
+    "activeMs": 48.043,
+    "gcMs": 0,
+    "programMs": 10.329
+   }
+  },
+  {
+   "round": 9,
+   "base": {
+    "activeMs": 47.258,
+    "gcMs": 0,
+    "programMs": 0
+   },
+   "head": {
+    "activeMs": 72.692,
+    "gcMs": 3.205,
+    "programMs": 2.179
+   }
+  },
+  {
+   "round": 10,
+   "head": {
+    "activeMs": 75.589,
+    "gcMs": 3.295,
+    "programMs": 10.433
+   },
+   "base": {
+    "activeMs": 48.597,
+    "gcMs": 1.13,
+    "programMs": 0
+   }
+  }
+ ]
+}

@@ -1,0 +1,356 @@
+{
+ "schema": "mipi-bench-plugs/1",
+ "harness": {
+  "commit": "0871494a1122a2fda7f0b3a94e4a25ef26559020",
+  "dirty": false
+ },
+ "environment": {
+  "node": "22.24.0",
+  "platform": "linux",
+  "arch": "x64",
+  "release": "6.18.44-fc-v5796",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "cores": 2,
+  "memoryBytes": 8413339648,
+  "wrangler": "4.171.0",
+  "workerd": "1.20261201.1",
+  "network": "none: outbound requests are answered or refused in this process"
+ },
+ "base": {
+  "name": "629c849 (629c849)",
+  "build": {
+   "ref": "629c849",
+   "commit": "629c849270e67a4da5b181830c92ca61257dc87d",
+   "dist": "/tmp/mipi-bench/629c849270e67a4da5b181830c92ca61257dc87d-a/dist/mipi",
+   "sha256": "a15f09f36bde57d0698832f618aeb332295f30b76a8f08f55faa36f28b21881a",
+   "rawBytes": 7032774,
+   "gzipBytes": 1613718,
+   "versions": {
+    "wrangler": "4.171.0",
+    "workerd": "1.20261201.1",
+    "piDurable": "1.12.0"
+   }
+  },
+  "findings": [
+   {
+    "check": "connect, sessions, 2025-11-25",
+    "problems": [],
+    "facts": {
+     "connect": "initialize 200, notifications/initialized 202, tools/list 200",
+     "two calls": "tools/call 200 ×2",
+     "protocol": "2025-11-25"
+    }
+   },
+   {
+    "check": "connect, no sessions, 2025-11-25",
+    "problems": [],
+    "facts": {
+     "connect": "initialize 200, notifications/initialized 202, tools/list 200",
+     "two calls": "tools/call 200 ×2",
+     "protocol": "2025-11-25"
+    }
+   },
+   {
+    "check": "connect, 2026-07-28 only",
+    "problems": [],
+    "facts": {
+     "connect": "initialize 400",
+     "answer": "Refreshing Check 3 failed: the server answered 400"
+    }
+   },
+   {
+    "check": "connect, both protocols",
+    "problems": [],
+    "facts": {
+     "connect": "initialize 200, notifications/initialized 202, tools/list 200",
+     "two calls": "tools/call 200 ×2",
+     "protocol": "2025-11-25"
+    }
+   },
+   {
+    "check": "tool list of 3 pages",
+    "problems": [],
+    "facts": {
+     "list requests": 3,
+     "tools": 4
+    }
+   },
+   {
+    "check": "tool list of 12 pages, 10 read",
+    "problems": [],
+    "facts": {
+     "list requests": 10,
+     "tools": 11
+    }
+   },
+   {
+    "check": "session forgotten before a change",
+    "problems": [],
+    "facts": {
+     "sent": "tools/call 404, initialize 200, notifications/initialized 202, tools/call 200"
+    }
+   },
+   {
+    "check": "three calls at once, session forgotten",
+    "problems": [],
+    "facts": {
+     "handshakes": 1,
+     "requests": 8
+    }
+   },
+   {
+    "check": "change made, then 502",
+    "problems": [],
+    "facts": {
+     "sent": "tools/call 502",
+     "the bot reads": "Plug call failed: the server answered 502",
+     "waited, s": 0
+    }
+   },
+   {
+    "check": "change made, then the connection breaks",
+    "problems": [],
+    "facts": {
+     "sent": "tools/call 200",
+     "the bot reads": "Plug call failed: the server sent no answer MiPi could read",
+     "waited, s": 0.1
+    }
+   },
+   {
+    "check": "change made, then no answer",
+    "problems": [],
+    "facts": {
+     "sent": "tools/call unanswered",
+     "the bot reads": "Plug call failed: no answer within 10 seconds",
+     "waited, s": 10
+    }
+   },
+   {
+    "check": "handshake never answered",
+    "problems": [],
+    "facts": {
+     "gave up after, s": 10,
+     "answer": "Refreshing Check 12 failed: no answer within 10 seconds"
+    }
+   },
+   {
+    "check": "answer in a stream that stays open",
+    "problems": [],
+    "facts": {
+     "waited, s": 10,
+     "the bot reads": "Plug call failed: no answer within 10 seconds"
+    }
+   },
+   {
+    "check": "answer of about 3 MB",
+    "problems": [],
+    "facts": {}
+   },
+   {
+    "check": "answer of about 6 MB, over the 4 MiB cap",
+    "problems": [],
+    "facts": {
+     "the bot reads": "Plug call failed: the server's answer was too large"
+    }
+   },
+   {
+    "check": "Vault key: sent every time, scrubbed when echoed",
+    "problems": [],
+    "facts": {
+     "sent": "tools/call 200"
+    }
+   },
+   {
+    "check": "redirect to another host",
+    "problems": [],
+    "facts": {
+     "the bot reads": "Plug call refused: the server answered with a redirect, which MiPi doesn't follow"
+    }
+   },
+   {
+    "check": "OAuth: sign in, call, renew",
+    "problems": [],
+    "facts": {
+     "find and register": "initialize 401, GET /.well-known/oauth-protected-resource/mcp 200, GET auth/.well-known/oauth-authorization-server 200, POST auth/register 201",
+     "come back": "POST auth/token 200, initialize 200, notifications/initialized 202, tools/list 200",
+     "renew": "tools/call 401, POST auth/token 200, tools/call 200",
+     "two at once": "tools/call 401 ×2, POST auth/token 200, tools/call 200 ×2"
+    }
+   },
+   {
+    "check": "after every call: no listening stream, nothing sent for 5 s",
+    "problems": [],
+    "facts": {}
+   }
+  ]
+ },
+ "head": {
+  "name": "origin/mipi-261-official-mcp-client (38640cd)",
+  "build": {
+   "ref": "origin/mipi-261-official-mcp-client",
+   "commit": "38640cd11628bb39d46d8db878f92f4dbf7e5c64",
+   "dist": "/tmp/mipi-bench/38640cd11628bb39d46d8db878f92f4dbf7e5c64-a/dist/mipi",
+   "sha256": "b4c38be416b11ec2e2cd510bac3966801403015898f791374663d4869a56470f",
+   "rawBytes": 7892539,
+   "gzipBytes": 1822332,
+   "versions": {
+    "wrangler": "4.171.0",
+    "workerd": "1.20261201.1",
+    "piDurable": "1.12.0"
+   }
+  },
+  "findings": [
+   {
+    "check": "connect, sessions, 2025-11-25",
+    "problems": [],
+    "facts": {
+     "connect": "server/discover 400, initialize 200, notifications/initialized 202, tools/list 200",
+     "two calls": "tools/call 200 ×2",
+     "protocol": "2025-11-25"
+    }
+   },
+   {
+    "check": "connect, no sessions, 2025-11-25",
+    "problems": [],
+    "facts": {
+     "connect": "server/discover 400, initialize 200, notifications/initialized 202, tools/list 200",
+     "two calls": "tools/call 200 ×2",
+     "protocol": "2025-11-25"
+    }
+   },
+   {
+    "check": "connect, 2026-07-28 only",
+    "problems": [],
+    "facts": {
+     "connect": "server/discover 200, tools/list 200",
+     "two calls": "tools/call 200 ×2",
+     "protocol": "2026-07-28"
+    }
+   },
+   {
+    "check": "connect, both protocols",
+    "problems": [],
+    "facts": {
+     "connect": "server/discover 200, tools/list 200",
+     "two calls": "tools/call 200 ×2",
+     "protocol": "2026-07-28"
+    }
+   },
+   {
+    "check": "tool list of 3 pages",
+    "problems": [],
+    "facts": {
+     "list requests": 3,
+     "tools": 4
+    }
+   },
+   {
+    "check": "tool list of 12 pages, 10 read",
+    "problems": [],
+    "facts": {
+     "list requests": 10,
+     "tools": 11
+    }
+   },
+   {
+    "check": "session forgotten before a change",
+    "problems": [],
+    "facts": {
+     "sent": "tools/call 404, server/discover 400, initialize 200, notifications/initialized 202, tools/call 200"
+    }
+   },
+   {
+    "check": "three calls at once, session forgotten",
+    "problems": [],
+    "facts": {
+     "handshakes": 1,
+     "requests": 9
+    }
+   },
+   {
+    "check": "change made, then 502",
+    "problems": [],
+    "facts": {
+     "sent": "tools/call 502",
+     "the bot reads": "Plug call failed: the server answered 502",
+     "waited, s": 0
+    }
+   },
+   {
+    "check": "change made, then the connection breaks",
+    "problems": [],
+    "facts": {
+     "sent": "tools/call 200",
+     "the bot reads": "Plug call failed: the server sent no answer MiPi could read",
+     "waited, s": 0.1
+    }
+   },
+   {
+    "check": "change made, then no answer",
+    "problems": [],
+    "facts": {
+     "sent": "tools/call unanswered",
+     "the bot reads": "Plug call failed: no answer within 10 seconds",
+     "waited, s": 10
+    }
+   },
+   {
+    "check": "handshake never answered",
+    "problems": [],
+    "facts": {
+     "gave up after, s": 10,
+     "answer": "Refreshing Check 12 failed: no answer within 10 seconds"
+    }
+   },
+   {
+    "check": "answer in a stream that stays open",
+    "problems": [],
+    "facts": {
+     "waited, s": 10,
+     "the bot reads": "Plug call failed: no answer within 10 seconds"
+    }
+   },
+   {
+    "check": "answer of about 3 MB",
+    "problems": [],
+    "facts": {}
+   },
+   {
+    "check": "answer of about 6 MB, over the 4 MiB cap",
+    "problems": [],
+    "facts": {
+     "the bot reads": "Plug call failed: the server's answer was too large"
+    }
+   },
+   {
+    "check": "Vault key: sent every time, scrubbed when echoed",
+    "problems": [],
+    "facts": {
+     "sent": "tools/call 200"
+    }
+   },
+   {
+    "check": "redirect to another host",
+    "problems": [],
+    "facts": {
+     "the bot reads": "Plug call refused: the server answered with a redirect, which MiPi doesn't follow"
+    }
+   },
+   {
+    "check": "OAuth: sign in, call, renew",
+    "problems": [],
+    "facts": {
+     "find and register": "initialize 401, GET /.well-known/oauth-protected-resource/mcp 200, GET auth/.well-known/oauth-authorization-server 200, POST auth/register 201",
+     "come back": "POST auth/token 200, server/discover 400, initialize 200, notifications/initialized 202, tools/list 200",
+     "renew": "tools/call 401, POST auth/token 200, tools/call 200",
+     "two at once": "tools/call 401 ×2, POST auth/token 200, tools/call 200 ×2"
+    }
+   },
+   {
+    "check": "after every call: no listening stream, nothing sent for 5 s",
+    "problems": [],
+    "facts": {}
+   }
+  ]
+ }
+}
