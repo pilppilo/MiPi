@@ -95,6 +95,20 @@ function greeted(message: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
+/**
+ * An answer the wire has already parsed, handed over as it is. The client reads it with `json()`; writing it out for the
+ * client to parse again costs several milliseconds for an answer of 1 MB. The client still checks its shape.
+ */
+function parsedResponse(
+  message: Record<string, unknown>,
+  headers: Readonly<Record<string, string>>,
+): Response {
+  const response = new Response(null, {
+    headers: { ...headers, "content-type": "application/json" },
+  });
+  return Object.assign(response, { json: async () => message });
+}
+
 /** One client's `fetch`: every `POST` goes through the caller's `McpPost`, and the last answer is on record. */
 class Wire {
   readonly #post: McpPost;
@@ -175,9 +189,9 @@ class Wire {
       throw new WireStopped();
     }
     const sessionId = reply.headers.find(([name]) => name.toLowerCase() === "mcp-session-id")?.[1];
-    return Response.json(
+    return parsedResponse(
       method === "initialize" ? greeted(found.message) : found.message,
-      sessionId === undefined ? {} : { headers: { "mcp-session-id": sessionId } },
+      sessionId === undefined ? {} : { "mcp-session-id": sessionId },
     );
   };
 
