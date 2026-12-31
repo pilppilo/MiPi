@@ -78,6 +78,7 @@ Agents work in their own Linux VMs with GitHub and Plane connected; the owner ma
 | `pnpm format`               | Fix formatting (oxfmt).                                                                                          |
 | `pnpm dev`                  | Local dev server (needs `.dev.vars`).                                                                            |
 | `pnpm changeset`            | Every PR. Use `--empty` when nothing that runs changes.                                                          |
+| `pnpm bench <command>`      | Compares the speed of two commits (`bench/README.md`). Not part of `pnpm check` or CI.                           |
 | `pnpm ledger`               | Open Pi Durable ledger entries and where they live in the code.                                                  |
 | `pnpm upgrade:pi <version>` | The only way to move Pi Durable to another version.                                                              |
 | `pnpm fixture:capture`      | After `pnpm bump` for a release that changes stored data: writes its fixture database (`test/fixtures/db/`).     |
@@ -93,6 +94,7 @@ Agents work in their own Linux VMs with GitHub and Plane connected; the owner ma
 - `src/protocol.ts`: WebSocket command/event protocol and wire validation.
 - `src/client/`: the web door.
 - `scripts/`: deploy, release notes, upgrade, ledger.
+- `bench/`: MiPi Bench, development tooling only. Nothing in `src/` imports it.
 - `docs/pi-durable-ledger.md`: every Pi Durable workaround, use of its internals, deliberate difference, and upstream item MiPi waits on.
 
 ## Code style
