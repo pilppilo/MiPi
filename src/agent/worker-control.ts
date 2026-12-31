@@ -327,13 +327,19 @@ export async function openAssignments(
   return [...(await openWork(tx, worker, parent)).assignments.values()];
 }
 
-/** The assignments `parent` has with `worker`: running, queued, or finished with an answer it hasn't begun to read. */
+/**
+ * The assignments `parent` has with `worker`: running, queued, or finished with an answer it hasn't begun to read. Of an
+ * archived worker only the finished ones, whose answers still come: from the archive on the rest is over, though its run
+ * may still be ending and a Redirect's replacement may wait to be turned away.
+ */
 export async function openOrUnread(
   tx: Tx,
   worker: ConversationId,
   parent: number,
 ): Promise<readonly string[]> {
-  return [...(await parentWork(tx, worker, parent)).assignments.keys()];
+  const assignments = [...(await parentWork(tx, worker, parent)).assignments.values()];
+  const over = await isArchived(tx, worker);
+  return assignments.filter(({ state }) => !over || state === "finished").map(({ id }) => id);
 }
 
 /**

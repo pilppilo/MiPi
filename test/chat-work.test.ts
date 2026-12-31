@@ -4,8 +4,15 @@
  */
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { describe, expect, it } from "vitest";
-import { HandedWork, runWork } from "../src/agent/chat-work.ts";
+import { abortArchived, archiveBot, restoreBot } from "../src/agent/archive.ts";
+import { BOT_REPLY_KIND } from "../src/agent/bot-hops.ts";
+import { handingOut, HandedWork, runWork } from "../src/agent/chat-work.ts";
 import { RunControl } from "../src/agent/run-control.ts";
+import {
+  beginWorkerControl,
+  replacementOf,
+  WorkerControlDoc,
+} from "../src/agent/worker-control.ts";
 import { readWork, type WorkState, WorkerWatch } from "../src/agent/worker-status.ts";
 import { PlanDoc } from "../src/extensions/builtin/plans/plan.ts";
 import { KeyedSerialQueue } from "../src/lib/serial.ts";
@@ -238,6 +245,73 @@ describe("the work a chat is on", () => {
       expect(seen["Take the cheap one."]).toEqual(["in_progress"]);
       expect(await shown(agent)).toBeUndefined();
     }));
+
+  it("is over at once when the bot is archived, also with a Redirect's new work still to start there", () =>
+    twoBots({ ...WAITS }, async (agent) => {
+      const expectedAssignmentId = await waiting(agent);
+      const { harness, mipi, cloudy } = agent;
+      // A Redirect that MiPi's pause, say, cut short: the new work waits in its record.
+      await harness.commit(async (tx) => {
+        const note = await handingOut(tx, mipi, expectedAssignmentId);
+        const began = await beginWorkerControl(
+          tx,
+          {
+            requestId: `bot:${mipi}:redirect`,
+            kind: "redirect",
+            parent: mipi,
+            worker: cloudy,
+            expectedAssignmentId,
+            replacement: replacementOf("next", {
+              sender: "MiPi",
+              text: "Only the cheap ones",
+              hop: 1,
+              destination: { kind: BOT_REPLY_KIND, conversationId: mipi, name: "cloudy", hop: 1 },
+            }),
+          },
+          Date.now(),
+        );
+        expect(began.kind).toBe("begun");
+        await note("next", cloudy);
+      }, ctx);
+      expect(await shown(agent)).toEqual(OPEN);
+      const archived = await harness.commit((tx) => archiveBot(tx, cloudy, Date.now()), ctx);
+      expect(await shown(agent)).toBeUndefined();
+      await abortArchived(harness, archived, ctx);
+      await new RunControl({
+        harness,
+        queue: new KeyedSerialQueue<number>(),
+        origins: agent.composition.connectors.origins,
+        arm: async () => {},
+      }).resume();
+      // The new work was turned away, so restoring the bot doesn't bring it back.
+      await harness.commit((tx) => restoreBot(tx, cloudy, agent.composition.profiles), ctx);
+      const { records } = (await harness.snapshot(WorkerControlDoc, ctx))!;
+      expect(records.at(-1)).toMatchObject({ phase: "done", skipped: "archived" });
+      expect(await shown(agent)).toBeUndefined();
+    }));
+
+  it("still goes on while the answer of a bot archived since is on its way", () =>
+    twoBots(
+      {
+        "Compare them": [[plan(...OPEN), hand("Read the prices")], "I asked cloudy."],
+        "Read the prices": ["Prices: 1 and 2."],
+        "Prices: 1 and 2.": ["Take the first."],
+      },
+      async (agent) => {
+        const seen = lookAtAnswers(agent);
+        agent.stopSettling();
+        const mipi = await agent.chat(agent.mipi);
+        await mipi.submit({ type: "input", requestId: "web:a", content: "Compare them" }, ctx);
+        await expect.poll(() => Object.keys(seen)).toContain("Prices: 1 and 2.");
+        await agent.harness.waitForIdle(ctx);
+        await agent.harness.commit((tx) => archiveBot(tx, agent.cloudy, Date.now()), ctx);
+        expect(await shown(agent)).toEqual(OPEN);
+        await agent.restart();
+        await agent.settle();
+        expect(seen["Take the first."]).toEqual(OPEN);
+        expect(await shown(agent)).toBeUndefined();
+      },
+    ));
 
   it("lets a bot read its plan back in the run that reads what it had handed on", () =>
     twoBots(
