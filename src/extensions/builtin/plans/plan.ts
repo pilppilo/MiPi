@@ -3,25 +3,18 @@
  * in the chat's own document, so it outlasts a compaction and a restart. The model sends only what each step says and
  * its status; the ids come from here, so a step stays the same step on the owner's screen from one list to the next.
  *
- * When a plan is no longer shown:
- *
- * - One made for another bot's work is shown only while the chat works on that assignment. The next assignment starts
- *   with none, and never brings the old one back.
- * - One made in the chat itself goes once every step is done or dropped and the owner has written again, or the chat was
- *   reset. With steps left it stays, with the time it was last changed. It is not shown while the chat does another
- *   bot's work.
+ * A plan belongs to the work it was written for (MIPI-282, core's `chat-work.ts`), and the owner sees it only while that
+ * work goes on: in the run that wrote it, in the bots that run handed something to, and in the run that reads their
+ * answers. That holds the same for work the owner asked for, a reminder's and another bot's, and whether or not every
+ * step was marked done. Other work starts with no plan, and never brings an old one back; writing the list again makes
+ * it the plan of the work that is on now.
  */
 import {
   type ConversationSummarySource,
   type SummaryContext,
 } from "../../../agent/conversation-summaries.ts";
 import { defineDoc } from "../../../agent/pi/durable.ts";
-import {
-  isPlanStepOpen,
-  planProgress,
-  type PlanStep,
-  type PlanStepStatus,
-} from "../../../protocol.ts";
+import { planProgress, type PlanStep, type PlanStepStatus } from "../../../protocol.ts";
 
 /** With `MAX_STEP_CHARACTERS`, what bounds the document and the frame it is sent in. */
 export const MAX_PLAN_STEPS = 40;
@@ -36,6 +29,8 @@ export type PlanState = {
   entry: number;
   /** The assignments the chat was on then, whoever sent them. Absent: it was on none. */
   assignmentIds?: string[];
+  /** The work the chat was on then (`runWork`). Absent in one an older build wrote: that work is taken to be over. */
+  work?: number[];
 };
 
 export const PlanDoc = defineDoc<PlanState>({
@@ -76,20 +71,26 @@ export function withIds(
   return { entries, nextId };
 }
 
-/** Whether the plan is for the work the chat is on now, or for the chat itself while it is on no one's. */
-export function isForCurrentWork(
-  { assignmentIds = [] }: Pick<PlanState, "assignmentIds">,
+/**
+ * Whether the model may read the plan back in a turn on `work` that answers the assignments `active`: always in the work
+ * it was written for, as the owner sees it there. One made for the chat itself also later, while the chat is on no other
+ * bot's work, so "go on" can pick up the steps that are left; one made for another bot's work never.
+ */
+export function isReadable(
+  plan: Pick<PlanState, "assignmentIds" | "work">,
+  work: readonly number[],
   active: readonly string[],
 ): boolean {
-  return assignmentIds.length === 0
-    ? active.length === 0
-    : assignmentIds.some((id) => active.includes(id));
+  if ((plan.work ?? []).some((id) => work.includes(id))) return true;
+  return (plan.assignmentIds ?? []).length === 0 && active.length === 0;
 }
 
 async function isShown(plan: Readonly<PlanState>, context: SummaryContext): Promise<boolean> {
-  if (plan.entries.length === 0 || !isForCurrentWork(plan, context.activeAssignments)) return false;
-  if ((plan.assignmentIds ?? []).length > 0) return true;
-  return plan.entries.some(isPlanStepOpen) || !(await context.ownerMovedOnSince(plan.entry));
+  return (
+    plan.entries.length > 0 &&
+    (await context.goesOn(plan.work ?? [])) &&
+    !(await context.resetSince(plan.entry))
+  );
 }
 
 const copy = ({ id, content, status }: PlanStep): PlanStep => ({ id, content, status });

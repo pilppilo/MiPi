@@ -25,6 +25,7 @@ import { withSpikeToken } from "./spike.ts";
 import { Bots, clearBotFields, ConversationMeta } from "../src/agent/conversations.ts";
 import { createBot, createCobot } from "../src/agent/bots.ts";
 import { PROFILES } from "./mipi.ts";
+import { HandedWork } from "../src/agent/chat-work.ts";
 import { PlanDoc } from "../src/extensions/builtin/plans/plan.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
 import { HEARTBEAT_MS } from "../src/agent/alarm.ts";
@@ -389,14 +390,43 @@ describe("chat application", () => {
     aliceSocket.close(1000, "test complete");
     bobSocket.close(1000, "test complete");
   });
-  it("sends an open chat's plan beside the bots' work, and puts it away when the owner writes (MIPI-174)", async () => {
+  it("sends an open chat's plan beside the bots' work, and puts it away when its work is over (MIPI-174, MIPI-282)", async () => {
     const sessionId = "chat-plan";
     const main = await configureOfflineModel(sessionId);
     await seedSession(sessionId, createHarnessOptions(), (harness) =>
       harness.commit(async (tx) => {
+        const id = await createBot(
+          tx,
+          {
+            kind: "bot",
+            name: "Scout",
+            purpose: "Study",
+            profile: "default",
+            createdBy: "owner",
+          },
+          PROFILES,
+        );
         const plan = await tx.doc(PlanDoc, main as ConversationId);
         plan.entries = [{ id: "s1", content: "Water the ferns", status: "completed" }];
         plan.updatedAt = 5;
+        plan.work = [1];
+        // Its work goes on: Scout has answered, and a run cap of 0 holds the answer back.
+        (await tx.doc(HandedWork, main as ConversationId)).handed = {
+          A: { worker: id, work: [1] },
+        };
+        (await tx.doc(Proactive)).limitOverride = 0;
+        (await tx.doc(BotReplies)).pending = [
+          {
+            id: "held",
+            target: main,
+            name: "Scout",
+            text: "Watered.",
+            hop: 1,
+            from: id,
+            assignmentId: "A",
+            assignmentEpoch: 0,
+          },
+        ];
       }, BACKGROUND_CONTEXT),
     );
     const response = await openSession(sessionSocketUrl(sessionId, "Alice", "plan-client"));
@@ -454,23 +484,33 @@ describe("chat application", () => {
       return frame.requestId === "woken";
     });
     expect(lists.map(({ plans }) => plans)).toEqual([shown.plans]);
+    // With room for bot work again, the chat reads Scout's answer, and its work is over.
     other.send(
       JSON.stringify({
-        type: "prompt.submit",
+        type: "usage.caps.update",
         requestId: "next",
-        conversationId: main,
-        content: "Thanks",
+        dailyRunCap: { kind: "value", value: 50 },
       }),
     );
     const gone = await otherMessages.nextMatching<Frame>((frame) => frame.type === "workers.list");
     expect(gone).toEqual({ type: "workers.list", workers: [] });
-
-    // A tab that stayed connected while the agent was evicted is told again, also that there is nothing any more.
-    await evictDurableObject(env.AGENT.getByName(sessionId));
-    other.send(JSON.stringify({ type: "presence.visible", visible: true }));
-    const woken = await otherMessages.nextMatching<Frame>((frame) => frame.type === "workers.list");
-    expect(woken).toEqual({ type: "workers.list", workers: [] });
     other.close(1000, "test complete");
+  });
+  it("tells a tab that stayed connected through a restart again, also that nothing is at work", async () => {
+    const sessionId = "chat-no-work";
+    await configureOfflineModel(sessionId);
+    const response = await openSession(sessionSocketUrl(sessionId, "Alice", "no-work-client"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    await evictDurableObject(env.AGENT.getByName(sessionId));
+    socket.send(JSON.stringify({ type: "presence.visible", visible: true }));
+    const woken = await messages.nextMatching<{ type: string }>(
+      (frame) => frame.type === "workers.list",
+    );
+    expect(woken).toEqual({ type: "workers.list", workers: [] });
+    socket.close(1000, "test complete");
   });
   it("replaces the heartbeat with the memory pass's wake once a submitted turn settles", async () => {
     const sessionId = "heartbeat-cleared";

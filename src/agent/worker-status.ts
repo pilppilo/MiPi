@@ -11,7 +11,7 @@
  */
 import { waitsForApproval } from "./approvals.ts";
 import { isArchived } from "./archive.ts";
-import { activeAssignmentsFrom, workParent } from "./bot-messages.ts";
+import { activeAssignmentsFrom, BotReplies, workParent } from "./bot-messages.ts";
 import { ConversationSummaries } from "./conversation-summaries.ts";
 import { Bots } from "./conversations.ts";
 import {
@@ -20,7 +20,6 @@ import {
   InboxDoc,
   LiveDoc,
   type Tx,
-  UserEntry,
 } from "./pi/durable.ts";
 import { ResetEntry } from "./pi/shared.ts";
 import { Proactive } from "./proactive.ts";
@@ -178,7 +177,10 @@ const runKey = (live: Live | undefined): string => JSON.stringify(live?.run?.inp
 
 const LIST_KINDS: ReadonlySet<string> = new Set(
   // `Bots` for an archive: the bot leaves the list in that commit, not once its run has ended.
-  [Proactive, WorkerControlDoc, WorkerEpochs, Bots].map(({ definition }) => definition.kind),
+  // `BotReplies` for an open chat's plan: its work goes on while an answer waits there.
+  [Proactive, WorkerControlDoc, WorkerEpochs, Bots, BotReplies].map(
+    ({ definition }) => definition.kind,
+  ),
 );
 
 export interface WorkerWatchOptions {
@@ -246,10 +248,10 @@ export class WorkerWatch {
   }
 
   #matters(change: CommitPublication["changes"][number], open: ReadonlySet<number>): boolean {
-    // The owner's next message, or a reset, may put an open chat's finished plan away.
+    // A reset puts away what an open chat kept from before it.
     if (change.type === "entry") {
       const entry = change.value;
-      return open.has(entry.conversationId) && (UserEntry.is(entry) || ResetEntry.is(entry));
+      return open.has(entry.conversationId) && ResetEntry.is(entry);
     }
     if (change.type !== "document") return false;
     if (change.record !== undefined && LIST_KINDS.has(change.record.kind)) return true;

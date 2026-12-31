@@ -4,8 +4,8 @@
  *
  * - **No plan yet**, where it shows by now that there is more to the job: after `ROUNDS` rounds of tool calls, or one
  *   round of `MANY` calls. Once a run.
- * - **Steps left open**, once there was a round to finish one in: otherwise a job can end with a plan that stays on the
- *   owner's screen as unfinished. Once for each time the plan is written.
+ * - **Steps left open**, once there was a round to finish one in: otherwise the owner sees no progress, and a job can end
+ *   with a plan that never says it is done. Once for each time the plan is written.
  *
  * A round in which a call failed or was refused gets none, since what to do about that comes first: the next round
  * without one does. Each goes on one request, never in the chat, so a question answered sooner never sees one. They are

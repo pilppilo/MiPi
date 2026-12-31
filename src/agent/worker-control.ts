@@ -328,6 +328,21 @@ export async function openAssignments(
 }
 
 /**
+ * The assignments `parent` has with `worker`: running, queued, or finished with an answer it hasn't begun to read. Of an
+ * archived worker only the finished ones, whose answers still come: from the archive on the rest is over, though its run
+ * may still be ending and a Redirect's replacement may wait to be turned away.
+ */
+export async function openOrUnread(
+  tx: Tx,
+  worker: ConversationId,
+  parent: number,
+): Promise<readonly string[]> {
+  const assignments = [...(await parentWork(tx, worker, parent)).assignments.values()];
+  const over = await isArchived(tx, worker);
+  return assignments.filter(({ state }) => !over || state === "finished").map(({ id }) => id);
+}
+
+/**
  * What an unfinished control is still to do on `worker`, whichever parent began it (MIPI-183), or undefined: abort its
  * run, or hand it a Redirect's replacement, which waits only here (MiPi may be paused) and an archive would drop.
  */

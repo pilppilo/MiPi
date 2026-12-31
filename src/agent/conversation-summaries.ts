@@ -8,8 +8,8 @@
  *
  * Core code: it names no extension.
  */
-import { parseStamp, type PlanSummary, userInputText } from "../protocol.ts";
-import { activeAssignmentIds } from "./bot-messages.ts";
+import type { PlanSummary } from "../protocol.ts";
+import { workGoesOn } from "./chat-work.ts";
 import { RAW_ENTRY_BATCH } from "./entry-pages.ts";
 import {
   type ConversationId,
@@ -17,16 +17,15 @@ import {
   type EntryId,
   type EntryRecord,
   type Tx,
-  UserEntry,
 } from "./pi/durable.ts";
 import { ResetEntry } from "./pi/shared.ts";
 
 /** What core knows of the conversation, for a source to tell whether what it keeps still holds. */
 export interface SummaryContext {
-  /** The assignments the running turn answers, whoever sent them (`activeAssignmentIds`). */
-  readonly activeAssignments: readonly string[];
-  /** Whether the owner wrote in the conversation, or it was reset, after this entry. */
-  readonly ownerMovedOnSince: (entry: number) => Promise<boolean>;
+  /** Whether any of these pieces of work of the conversation goes on (`workGoesOn`). What was kept for others is over. */
+  readonly goesOn: (work: readonly number[]) => Promise<boolean>;
+  /** Whether the conversation was plainly reset after this entry (`plainResetSince`). */
+  readonly resetSince: (entry: number) => Promise<boolean>;
 }
 
 export interface ConversationSummaryState {
@@ -65,15 +64,6 @@ async function anyEntrySince(
   return false;
 }
 
-/** The owner's own message, by its stamp: never a reminder's, the relay's or another bot's. */
-function isOwnersMessage(entry: EntryRecord, owner: string): boolean {
-  if (!UserEntry.is(entry)) return false;
-  const message = entry.model?.[0];
-  return (
-    message?.role === "user" && parseStamp(userInputText(message.content)).stamp?.speaker === owner
-  );
-}
-
 /**
  * Whether the conversation was plainly reset after this entry. A plain reset starts a fresh context and clears what the
  * chat is held to have read (`untrusted.ts`, `egress-lock.ts`), so nothing from before it may go back to the model.
@@ -94,17 +84,14 @@ export const plainResetSince = (
 export class ConversationSummaries {
   readonly docKinds: ReadonlySet<string>;
   readonly #sources: readonly ConversationSummarySource[];
-  /** The owner's name as their messages are stamped (`ownerName`). */
-  readonly #owner: string;
 
-  constructor(sources: readonly ConversationSummarySource[] = [], owner = "") {
+  constructor(sources: readonly ConversationSummarySource[] = []) {
     const names = new Set<string>();
     for (const { name } of sources) {
       if (names.has(name)) throw new Error(`Conversation summary "${name}" is registered twice`);
       names.add(name);
     }
     this.#sources = sources;
-    this.#owner = owner;
     this.docKinds = new Set(sources.flatMap(({ docKinds }) => docKinds));
   }
 
@@ -119,14 +106,8 @@ export class ConversationSummaries {
   ): Promise<ConversationSummaryState | undefined> {
     if (this.empty) return undefined;
     const context: SummaryContext = {
-      activeAssignments: await activeAssignmentIds(tx, conversationId),
-      ownerMovedOnSince: (after) =>
-        anyEntrySince(
-          tx,
-          conversationId,
-          after,
-          (entry) => ResetEntry.is(entry) || isOwnersMessage(entry, this.#owner),
-        ),
+      goesOn: (work) => workGoesOn(tx, conversationId, work),
+      resetSince: (after) => plainResetSince(tx, conversationId, after),
     };
     for (const source of this.#sources) {
       const summary = await source.read(tx, conversationId, context);

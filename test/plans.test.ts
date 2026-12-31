@@ -161,6 +161,26 @@ async function open(storage = new MemoryStorage(), config: Partial<AgentConfig> 
       await submission.wait(ctx);
       return results.at(-1)!;
     },
+    /** The same, in a turn that goes on until `check` is done: only then is the plan shown. */
+    planning: async (entries: unknown, check: () => Promise<void>) => {
+      const written = (await harness.snapshot(PlanDoc, mainId, ctx))?.entry;
+      const text = `plan ${JSON.stringify({ entries })} hang`;
+      await main.submit(
+        {
+          type: "input",
+          requestId: `web:${sent++}`,
+          content: stampInput("owner", text, undefined),
+        },
+        ctx,
+      );
+      await eventually(
+        async () => (await harness.snapshot(PlanDoc, mainId, ctx))?.entry !== written,
+        "the plan",
+      );
+      await check();
+      await main.abort(ctx);
+      await harness.waitForIdle(ctx);
+    },
     stored: (id: ConversationId = mainId) => harness.snapshot(PlanDoc, id, ctx),
     shown: (id: ConversationId = mainId) =>
       harness.commit(async (tx) => (await summaries.read(tx, id))?.plan, ctx),
@@ -340,19 +360,20 @@ describe("update_plan", () => {
     }
   });
 
-  it("outlasts a compaction, for the bot and for the owner", async () => {
+  it("outlasts a compaction", async () => {
     const agent = await open();
     try {
       await agent.say("hello");
       await agent.plan([step("One", "completed"), step("Two", "in_progress")]);
-      const plan = await agent.shown();
+      const plan = await agent.stored();
+      expect(plan?.entries).toHaveLength(2);
       await agent.main.configure({ compaction: { keepRecentTokens: 1 } }, ctx);
       await agent.main.compact(undefined, ctx);
       await eventually(async () => {
         const entries = await agent.main.entries({ order: "descending" }, 20, undefined, ctx);
         return entries.items.some((entry) => CompactionEntry.is(entry));
       }, "the compaction");
-      expect(await agent.shown()).toEqual(plan);
+      expect(await agent.stored()).toEqual(plan);
       expect((await agent.plan(undefined)).text).toContain("[~] Two");
     } finally {
       await agent.harness.close(ctx);
@@ -363,13 +384,13 @@ describe("update_plan", () => {
     const storage = new ReopenableMemoryStorage();
     const first = await open(storage);
     await first.plan([step("One"), step("Two")]);
-    const plan = await first.shown();
+    const plan = await first.stored();
     const newest = (await first.main.entries({ order: "descending" }, 1, undefined, ctx)).items[0]!;
     await first.harness.close(ctx);
     const again = await open(storage);
     try {
       expect(plan?.entries).toHaveLength(2);
-      expect(await again.shown()).toEqual(plan);
+      expect(await again.stored()).toEqual(plan);
       const fork = await again.harness.commit(
         async (tx) =>
           (
@@ -692,33 +713,55 @@ describe("the reminders to plan", () => {
 });
 
 describe("when a plan is shown", () => {
-  it("puts a finished one away once the owner writes, not for a reminder, and keeps one with steps left", async () => {
+  it("shows it while the run that wrote it goes on, and in no other turn, finished or not", async () => {
     const agent = await open();
-    try {
-      await agent.plan([step("One", "completed"), step("Two", "cancelled")]);
-      expect((await agent.shown())?.entries).toHaveLength(2);
-      const reminder = await agent.main.submit(
-        {
-          type: "input",
-          requestId: "sched:1",
-          content: formatScheduledInstruction({ instruction: "Drink water" } as never, "9:00"),
-        },
-        ctx,
+    const entries = (...steps: unknown[]) => `plan ${JSON.stringify({ entries: steps })} hang`;
+    const control = new RunControl({
+      harness: agent.harness,
+      queue: new KeyedSerialQueue<number>(),
+      origins: new Origins(webDoor.origins ?? []),
+      arm: async () => {},
+    });
+    let turns = 0;
+    /** Starts a turn that goes on until it is stopped, and says what is shown in it and after it. */
+    const during = async (content: string, requestId = `web:turn-${turns}`) => {
+      const written = (await agent.stored())?.entry;
+      const before = agent.prompts.length;
+      await agent.main.submit({ type: "input", requestId, content }, ctx);
+      await eventually(
+        async () =>
+          agent.prompts.length > before &&
+          (!content.includes("plan {") || (await agent.stored())?.entry !== written),
+        "the turn",
       );
-      await reminder.wait(ctx);
-      expect((await agent.shown())?.entries).toHaveLength(2);
-      await agent.say("thanks");
-      expect(await agent.shown()).toBeUndefined();
-
-      await agent.plan([step("One", "completed"), step("Two")]);
-      await agent.say("and something else");
-      await agent.main.reset(undefined, ctx);
-      expect((await agent.shown())?.entries).toHaveLength(2);
-
-      await agent.plan([step("One", "completed")]);
-      expect(await agent.shown()).toBeDefined();
-      await agent.main.reset(undefined, ctx);
-      expect(await agent.shown()).toBeUndefined();
+      const shown = await agent.shown();
+      await control.stop(agent.main, `stop-turn-${turns++}`);
+      await agent.harness.waitForIdle(ctx);
+      return { shown: shown?.entries.length, after: await agent.shown() };
+    };
+    const owner = (text: string) => stampInput("owner", text, undefined);
+    const reminder = formatScheduledInstruction({ instruction: "hang" } as never, "9:00");
+    try {
+      for (const steps of [
+        [step("One", "completed"), step("Two")],
+        [step("One", "completed"), step("Two", "cancelled")],
+      ]) {
+        expect(await during(owner(entries(...steps)))).toEqual({ shown: 2, after: undefined });
+        expect(await during(owner("something else, hang"))).toEqual({
+          shown: undefined,
+          after: undefined,
+        });
+        expect(await during(reminder, `sched:${turns}`)).toEqual({
+          shown: undefined,
+          after: undefined,
+        });
+      }
+      // Taken up again: the plan is the new turn's.
+      expect(await during(owner(entries(step("One", "completed"), step("Two"))))).toMatchObject({
+        shown: 2,
+      });
+      // The model still finds what was left, to go on with.
+      expect((await agent.plan(undefined)).text).toContain("[ ] Two");
     } finally {
       await agent.harness.close(ctx);
     }
@@ -825,25 +868,24 @@ describe("how a plan reaches the owner's tabs", () => {
     const { watch, frames, reads } = watching(agent, chats);
     const plans = () => frames.at(-1)?.plans;
     try {
-      await agent.plan([step("One", "in_progress")]);
-      await eventually(() => plans()?.[0]?.entries[0]?.status === "in_progress", "the plan");
-      await agent.plan([step("One", "completed")]);
-      await eventually(() => plans()?.[0]?.entries[0]?.status === "completed", "the change");
-      await agent.say("thanks");
-      await eventually(() => plans()?.length === 0, "the finished plan to go");
+      await agent.planning([step("One", "in_progress")], () =>
+        eventually(() => plans()?.[0]?.entries[0]?.status === "in_progress", "the plan"),
+      );
+      await eventually(() => plans()?.length === 0, "the plan to go with its turn");
 
-      await agent.plan([step("Two")]);
-      await eventually(() => plans()?.length === 1, "the next plan");
-      chats.clear();
-      await watch.opened();
-      expect(plans()).toEqual([]);
+      await agent.planning([step("Two")], async () => {
+        await eventually(() => plans()?.length === 1, "the next plan");
+        chats.clear();
+        await watch.opened();
+        expect(plans()).toEqual([]);
+      });
       const before = reads();
-      await agent.plan([step("Three")]);
-      await agent.harness.waitForIdle(ctx);
-      expect(reads()).toBe(before);
-      chats.add(agent.main.id);
-      await watch.opened();
-      expect(plans()).toMatchObject([{ entries: [{ content: "Three" }] }]);
+      await agent.planning([step("Three")], async () => {
+        expect(reads()).toBe(before);
+        chats.add(agent.main.id);
+        await watch.opened();
+        expect(plans()).toMatchObject([{ entries: [{ content: "Three" }] }]);
+      });
     } finally {
       await agent.harness.close(ctx);
     }
@@ -859,10 +901,13 @@ describe("how a plan reaches the owner's tabs", () => {
       let commits = 0;
       agent.harness.observeCommits({ advance: () => void commits++, end: () => {} });
       await look();
-      await agent.plan([step("One")]);
-      const before = commits;
-      expect((await look()).plans).toHaveLength(1);
-      expect(commits).toBe(before);
+      await agent.planning([step("One")], async () => {
+        await eventually(async () => {
+          const before = commits;
+          expect((await look()).plans).toHaveLength(1);
+          return commits === before;
+        }, "a look that writes nothing");
+      });
     } finally {
       await agent.harness.close(ctx);
     }

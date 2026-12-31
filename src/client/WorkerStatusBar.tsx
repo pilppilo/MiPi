@@ -6,8 +6,9 @@
  *   row's first line is the bot and what it is doing now, its second the task; then Open and Stop. With a plan it names
  *   the step it is on, counts the steps, and opens to the whole list. The chat's own plan is a row above the bots'.
  *
- * The rows come from the agent (`workers.list`), so they go when the work does. The Workbench shows the same rows on its
- * page, at their full height and with every list open.
+ * The rows and the plan come from the agent (`workers.list`), which says when each is over (MIPI-282): what it sends is
+ * shown, and nothing here decides that again. The Workbench shows the same rows on its page, at their full height and
+ * with every list open.
  */
 import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
 import {
@@ -331,54 +332,6 @@ function workerNow(
   );
 }
 
-/**
- * The chat's own plan, unless it is left over (MIPI-245): one with steps open while neither the chat nor a bot working
- * for it is at work. A bot that forgot its last step, or was stopped, would leave it above the message box for good. The
- * Workbench still shows it, and it is back once work goes on.
- */
-export const planInChat = (
-  own: OwnPlan | undefined,
-  workers: readonly WorkerSummary[],
-): OwnPlan | undefined =>
-  own === undefined ||
-  own.working ||
-  own.approval ||
-  workers.length > 0 ||
-  !own.plan.entries.some(isPlanStepOpen)
-    ? own
-    : undefined;
-
-/** How long the chat may take to begin reading an answer: until then nothing is at work. */
-export const ANSWER_WAIT_MS = 5_000;
-
-/**
- * Whether a bot's answer is on its way to the chat: the last bot at work has just ended by itself. One that was stopped,
- * or whose work never began, sends none, so a Stop puts a leftover plan away at once.
- */
-function useAnswerDue(
-  workers: readonly WorkerSummary[],
-  stopping: ReadonlySet<number>,
-  reading: boolean,
-): boolean {
-  const answers = workers.some((worker) => {
-    const { kind } = nowOf(worker, stopping);
-    return kind !== "queued" && kind !== "stopping";
-  });
-  const [answering, setAnswering] = useState(answers);
-  const [wasDue, setDue] = useState(false);
-  // Worked out in this very render: a moment later the box would already have closed.
-  const due =
-    !reading && workers.length === 0 && (answers === answering ? wasDue : answering && !answers);
-  if (answers !== answering) setAnswering(answers);
-  if (due !== wasDue) setDue(due);
-  useEffect(() => {
-    if (!due) return;
-    const timer = window.setTimeout(() => setDue(false), ANSWER_WAIT_MS);
-    return () => window.clearTimeout(timer);
-  }, [due]);
-  return due;
-}
-
 /** Whose work the slim row names: undefined for the chat's own plan. What waits for the owner comes first. */
 function leadOf(
   workers: readonly WorkerSummary[],
@@ -397,14 +350,8 @@ function leadOf(
 }
 
 /** The box above the message box: one slim row for everything at work, which opens to the rows and closes them again. */
-export function WorkerBox({
-  own: plan,
-  ...props
-}: Omit<WorkerStatusBarProps, "onPage" | "startOpen">) {
-  const { workers, stopping, label, options } = props;
-  const answerDue = useAnswerDue(workers, stopping, plan?.working === true);
-  // An open plan, and the box the owner opened, don't blink between a bot's end and the chat reading its answer.
-  const own = answerDue ? plan : planInChat(plan, workers);
+export function WorkerBox(props: Omit<WorkerStatusBarProps, "onPage" | "startOpen">) {
+  const { own, workers, stopping, label, options } = props;
   const [open, setOpen] = useState(false);
   const rows = useId();
   const count = workers.length + (own === undefined ? 0 : 1);
@@ -460,7 +407,7 @@ export function WorkerBox({
             <OwnList plan={own.plan} />
           ) : (
             // With one row there is nothing else to choose from: its list opens with it.
-            <WorkerStatusBar {...props} own={own} startOpen={count === 1} />
+            <WorkerStatusBar {...props} startOpen={count === 1} />
           )}
         </div>
       ) : null}

@@ -313,7 +313,6 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
       extensions.active.flatMap(({ conversationSummary }) =>
         conversationSummary === undefined ? [] : [conversationSummary],
       ),
-      addressSources.owner,
     ),
   );
   bindConnectors(core[0]!, connectors);
