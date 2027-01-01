@@ -111,7 +111,7 @@ A separate object does not keep sign-in bursts away from the agent: two objects 
 
 ## Cloudflare Access alongside sign-in
 
-`access-gate.mjs` puts Access in front of everything, and it only ever takes away. It checks logins with the application's own code (`src/worker/auth.ts` and `access.ts`). `access-safety.mjs` signs the logins itself, so **no real Access team, application or login was involved.**
+`access-gate.mjs` puts Access in front of everything, and it only ever takes away. It verifies each login once, with the application's own code (`src/worker/access.ts`). `access-safety.mjs` signs the logins itself, so **no real Access team, application or login was involved.**
 
 - **The owner needs both** an Access login of the owner's address and a MiPi session. A session without Access gets nowhere, not even to sign-in.
 - **An Access login alone opens nothing,** also on a fresh installation. Setup still takes the ownership check below.
@@ -123,9 +123,12 @@ A separate object does not keep sign-in bursts away from the agent: two objects 
 
 **What remains:**
 
-- **The command line reset can't pass Access.** It asks the installation for its name without a login, stops there and saves nothing. The dashboard way works. MDIST-8 has to decide: let the helper sign in through `cloudflared`, or point to the dashboard.
+- **The command line reset can't pass Access.** It asks the installation for its name without a login, stops there and saves nothing. Real Access answers with a redirect to its sign-in page, not the 401 of the test, so the helper would stop with a bare network error. It needs a clear message. The dashboard way works. MDIST-8 has to decide: let the helper sign in through `cloudflared`, or point to the dashboard.
 - **Ending an Access login doesn't close open chats.** Access is checked when a chat opens, as in the application today. Removing someone in Access closes nothing; signing the device out in MiPi does.
 - **An installation that has only Access today** has no MiPi owner, so this locks it until sign-in is set up with a reset.
+- **The application's service token reaches more than here:** all of `/api/admin/*`, so also pairing computers (`gateways`), `events` and `restore-bookmark`. Scripts use each of them today (`scripts/computers.ts`, the heartbeat, the restore workflow). MDIST-8 has to decide route by route, and pairing is meant to be the owner's own.
+- **The owner's admin reads are GETs in the application,** and browsers leave `Origin` out of a same-origin GET. Check `Sec-Fetch-Site` there, and refuse a wrong `Origin`. The lab's calls are all POST.
+- **`MIPI_ACCESS_SKIP` isn't part of this.** The application refuses it outside local development, and MDIST-8 has to keep that check also when Access is off.
 - **Access as the only sign-in** is a separate decision (MDIST-8). Nothing here allows it.
 - **Not covered:** a real Access login and redirect, the bypass paths (health, Telegram, relay, computers, plugs), and Cloudflare itself.
 

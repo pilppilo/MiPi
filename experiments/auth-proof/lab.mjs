@@ -155,10 +155,11 @@ export async function installation(limits = LOOSE, given = {}) {
           headers: { origin, "content-type": "application/json", ...headers },
           body: body === undefined ? undefined : JSON.stringify(body),
         });
+      /** `cookie`: undefined for a script, which sends neither a cookie nor an `Origin`. */
       const admin = async (cookie, method, ...args) => {
         const response = await send(`/admin/${method}`, {
           method: "POST",
-          headers: { origin: lab.address, cookie },
+          headers: cookie === undefined ? {} : { origin: lab.address, cookie },
           body: JSON.stringify(args),
         });
         const text = await response.text();

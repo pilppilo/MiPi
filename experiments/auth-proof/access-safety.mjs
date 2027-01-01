@@ -35,6 +35,8 @@ const jwt = (token) => ({ "cf-access-jwt-assertion": token });
 const ownerLogin = async () => jwt(await team.sign(userClaims()));
 const serviceLogin = async (claims) => jwt(await team.sign(serviceClaims(claims)));
 const behindAccess = () => installation(LOOSE, { access: SETTINGS, keys: [team.jwk] });
+/** A script sends no cookie and no `Origin`. */
+const SCRIPT = undefined;
 const phoneOf = () => device("owner.test");
 
 /**
@@ -171,11 +173,45 @@ test("half-set Access refuses everything, and without Access the session is stil
       assert.deepEqual(answers, all(500, answers), missing);
     }
   }
+  // The service token's id alone is half-set too.
+  await lab.restart({ access: { ACCESS_SERVICE_CLIENT_ID: SERVICE_ID } });
+  for (const headers of [await serviceLogin(), {}]) {
+    const answers = await doors(lab, headers, cookie);
+    assert.deepEqual(answers, all(500, answers), "only the service token's id");
+  }
   await lab.restart({ access: undefined });
   const signedOutside = await doors(lab, {}, "");
   assert.equal(signedOutside.chat, 401);
   assert.equal(signedOutside.status, 401);
   assert.equal((await doors(lab, {}, cookie)).chat, 101);
+  await lab.stop();
+});
+
+test("without a service token set up, the owner still works and every service token is refused", async () => {
+  const lab = await behindAccess();
+  const login = await ownerLogin();
+  const cookie = await passkeyFlow(lab, login).claimed(phoneOf());
+  await lab.restart({ access: { ...SETTINGS, ACCESS_SERVICE_CLIENT_ID: "" } });
+  const owner = await doors(lab, login, cookie);
+  assert.deepEqual(owner, { ...all(200, owner), chat: 101 });
+  const service = await serviceLogin();
+  const answers = await doors(lab, service, cookie);
+  assert.deepEqual(answers, all(403, answers));
+  const { error } = await lab.at("lifecycle", service).admin(SCRIPT, "adminStatus");
+  assert.equal(error, "ACCESS_SERVICE_CLIENT_ID is not set");
+  await lab.stop();
+});
+
+test("a refused service token is told why", async () => {
+  const lab = await behindAccess();
+  const reason = async (claims, method) =>
+    (await lab.at("lifecycle", await serviceLogin(claims)).admin(SCRIPT, method)).error;
+  assert.equal(
+    await reason({ common_name: "other-client.access" }, "exportBegin"),
+    "Unknown service token",
+  );
+  assert.equal(await reason({ exp: now() - 3600 }, "exportBegin"), "Expired");
+  assert.equal(await reason({}, "note"), "A service token can only back up and restore");
   await lab.stop();
 });
 
@@ -205,27 +241,27 @@ test("the service token backs up and restores, and opens nothing else", async ()
     assert.equal((await at.admin(cookie, method)).status, 403, method);
 
   // A backup holds the chats, so whoever has this token can read them that way.
-  const saved = await backup(at, "");
+  const saved = await backup(at, SCRIPT);
   const restore = async () => {
     for (const step of [
       ["restoreBegin", saved.header, saved.confirm],
       ["restoreRows", saved.rows],
       ["restoreEnd", saved.counts],
     ]) {
-      const answer = await at.admin("", ...step);
+      const answer = await at.admin(SCRIPT, ...step);
       assert.equal(answer.status, 200, `${step[0]}: ${answer.error}`);
     }
   };
   // Stopped part way, the agent is in maintenance. The owner and the script both still reach it.
-  assert.equal((await at.admin("", "restoreBegin", saved.header, saved.confirm)).status, 200);
+  assert.equal((await at.admin(SCRIPT, "restoreBegin", saved.header, saved.confirm)).status, 200);
   await lab.restart();
-  assert.equal((await at.admin("", "adminStatus")).result.state.kind, "maintenance");
+  assert.equal((await at.admin(SCRIPT, "adminStatus")).result.state.kind, "maintenance");
   assert.equal(
     (await lab.at("lifecycle", login).admin(cookie, "adminStatus")).result.state.kind,
     "maintenance",
   );
   await restore();
-  assert.equal((await at.admin("", "adminStatus")).result.state.kind, "open");
+  assert.equal((await at.admin(SCRIPT, "adminStatus")).result.state.kind, "open");
 
   await lab.restart();
   assert.equal((await flow.listed(cookie)).status, 200, "the owner outlived the restore");
@@ -244,7 +280,7 @@ test("with Access on, an agent that refuses to start is restored by the owner an
     await owner().admin(session, "outdate");
     await lab.restart();
     const at = who === "owner" ? owner() : lab.at("separate", await serviceLogin());
-    const held = who === "owner" ? session : "";
+    const held = who === "owner" ? session : SCRIPT;
     assert.equal((await at.admin(held, "adminStatus")).result.state.kind, "refused", who);
     assert.equal((await owner().chat(session)).status, 503);
     for (const step of [
@@ -282,7 +318,7 @@ test("sign-in is reset with Access on, and only by someone past Access who also 
   const chat = await lab.at("lifecycle", login).chat(cookie);
   assert.equal(chat.status, 101);
   // The value alone, or the proof alone, is nothing without a login.
-  assert.equal((await passkeyFlow(lab).status(proof)).state, undefined);
+  assert.equal((await passkeyFlow(lab).post("/reset/status", proof)).status, 401);
   const next = phoneOf();
   assert.equal((await (await flow.enrollment(next, proof))()).status, 204);
   await signedOut(chat);

@@ -357,7 +357,7 @@ export default {
     const [, layout, ...rest] = new URL(request.url).pathname.split("/");
     // The lab's own looks, which no installation has.
     const peek = rest[0] === "told" || rest[0] === "alarm";
-    const unattended = rest[0] === "admin" && UNATTENDED.has(rest[1]);
+    const unattended = rest[0] === "admin" && rest.length === 2 && UNATTENDED.has(rest[1]);
     const access = peek ? { kind: "off" } : await outer(request, env, unattended);
     if (access.kind === "refused")
       return Response.json({ error: access.reason }, { status: access.status });
@@ -385,7 +385,8 @@ export default {
         const body = method === "GET" ? undefined : await request.arrayBuffer();
         return await agent.signIn(url, { method, headers: [...headers], body });
       }
-      if (rest[0] !== "admin" || !ADMIN.has(rest[1])) return new Response(null, { status: 404 });
+      if (rest[0] !== "admin" || rest.length !== 2 || !ADMIN.has(rest[1]))
+        return new Response(null, { status: 404 });
       if (access.kind !== "service") {
         // A cookie goes along by itself, so what it allows must come from this installation's own page.
         if (request.headers.get("origin") !== addressOf(env))
