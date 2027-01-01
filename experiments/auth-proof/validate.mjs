@@ -21,6 +21,7 @@ import { device } from "./device.mjs";
 import { cookies, openMain, until } from "./latency-lab.mjs";
 import { models, passkeys } from "./owner.mjs";
 import { SETTING } from "./reset.mjs";
+import { chatSpeed, gate, p95, underHash } from "./validate-verdict.mjs";
 
 /** `--device` sign-ins only go into the default profile: `LAB_PROFILE=default` uses that one. */
 const PROFILE = process.env.LAB_PROFILE ?? "mdist-34";
@@ -41,6 +42,7 @@ const LABELS = {
   split: "own object, hash apart",
 };
 const BURST = 10;
+const EACH_MESSAGE = ", checked each message";
 
 const at = process.argv.indexOf("--deploy");
 const account = at === -1 ? undefined : process.argv[at + 1];
@@ -52,7 +54,7 @@ const deployed = account !== undefined;
 // A deployed run takes more samples, since Cloudflare's log keeps only some of them.
 const ROUNDS = deployed ? 3 : 1;
 const TURNS = deployed ? 20 : 3;
-const CHECKS = deployed ? 100 : 5;
+const CHECKS = deployed ? 100 : 20;
 const IDLE_MS = deployed ? 90_000 : 500;
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -395,15 +397,8 @@ const wrongPassword = async (target, layout, step) => {
   const answer = await password(target, layout, step, "not-the-password");
   return { sent, at: performance.now(), status: answer.status };
 };
-/**
- * Whether a hash was still being made when the chat had sent its turn, as far as the client can tell: a hashed attempt
- * (401) that was sent before the turn ended and answered more than a round trip after it began.
- */
-const overlapped = (answers, from, to, roundTrip) =>
-  answers.some(({ sent, at, status }) => status === 401 && sent < to && at > from + roundTrip);
-
 /** Chat turns while others try passwords, and proof from the answers that hashing went on meanwhile. */
-async function underLoad(target, layout, chat, suffix, roundTrip) {
+async function underLoad(target, layout, chat, suffix, timing) {
   const shares = [];
   const turn = async (step, answersSoFar) => {
     const from = performance.now();
@@ -411,7 +406,7 @@ async function underLoad(target, layout, chat, suffix, roundTrip) {
     return { step, ms, from, to: performance.now(), answersSoFar };
   };
   const tally = (step, turns, answers) => {
-    const during = turns.filter((one) => overlapped(answers, one.from, one.to, roundTrip));
+    const during = turns.filter((one) => underHash(one, answers, timing));
     for (const one of turns) record(step + suffix, layout, one.ms);
     for (const one of during) record(`${step}, a hash running${suffix}`, layout, one.ms);
     const count = (name, value) => record(`${step}: ${name}${suffix}`, layout, value, "count");
@@ -425,45 +420,72 @@ async function underLoad(target, layout, chat, suffix, roundTrip) {
       during: during.length,
       turns: turns.length,
       other: other.length,
-      refused: answers.filter(({ status }) => status === 429).length,
     });
   };
 
   const volleys = [];
   const volleyAnswers = [];
+  const volley = () => Array.from({ length: BURST }, () => wrongPassword(target, layout, "volley"));
+  // With the gate holding, one hash is all a volley gives, so the turn must be there soon after it began. This one isn't
+  // measured: it opens the connections, which takes a few round trips.
+  await Promise.all(volley());
   for (let n = 0; n < TURNS; n++) {
-    const volley = Array.from({ length: BURST }, () => wrongPassword(target, layout, "volley"));
-    // So the attempts are there before the turn is: new connections take a few round trips.
-    await pause(Math.max(5, 3 * roundTrip));
+    const sent = volley();
+    await pause(timing.hashMs / 4);
     volleys.push(await turn("chat turn, during a volley"));
-    volleyAnswers.push(...(await Promise.all(volley)));
+    volleyAnswers.push(await Promise.all(sent));
   }
-  tally("chat turn, during a volley", volleys, volleyAnswers);
+  tally("chat turn, during a volley", volleys, volleyAnswers.flat());
 
   let flooding = true;
   const floodAnswers = [];
   const floods = Array.from({ length: 2 }, async () => {
     while (flooding) floodAnswers.push(await wrongPassword(target, layout, "steady flood"));
   });
-  await pause(Math.max(5, 3 * roundTrip));
+  await pause(Math.max(5, 3 * timing.roundTrip));
   const flooded = [];
   for (let n = 0; n < TURNS; n++) flooded.push(await turn("chat turn, during a steady flood"));
   flooding = false;
   await Promise.all(floods);
   tally("chat turn, during a steady flood", flooded, floodAnswers);
 
-  for (const { step, during, turns, other, refused } of shares) {
+  for (const { step, during, turns, other } of shares) {
     const name = `${LABELS[layout]}: ${step}${suffix}`;
     if (other > 0) finding("MDIST-39", name, false, `${other} attempts got neither 401 nor 429`);
     else if (during * 2 < turns)
       finding("MDIST-39", name, undefined, `a hash ran during only ${during} of ${turns} turns`);
-    // Of ten at once all but the first should be refused. With the hash in the sign-in object that failed on Cloudflare.
-    if (!step.endsWith("volley")) continue;
-    const gate = `${LABELS[layout]}: one password at a time${suffix}`;
-    const detail = `${refused} of ${turns * BURST} refused`;
-    if (layout === "split") finding("MDIST-39", gate, refused >= (turns * BURST) / 2, detail);
-    else saw("MDIST-39", gate, detail);
   }
+  // Of ten at once all but the first should be refused. With the hash in the sign-in object that failed on Cloudflare.
+  const name = `${LABELS[layout]}: one password at a time${suffix}`;
+  const { passed, detail } = gate(volleyAnswers);
+  if (layout === "split") finding("MDIST-39", name, passed, detail);
+  else saw("MDIST-39", name, detail);
+}
+
+/**
+ * MDIST-39: whether chat stays as fast as idle while passwords are checked, over all rounds. Only the proposed layout
+ * has to. Local workerd runs every object on one thread, so there it is slow in all of them and decides nothing.
+ */
+function speeds() {
+  const of = (step, layout) =>
+    samples.filter((one) => one.step === step && one.layout === layout).map(({ value }) => value);
+  for (const layout of LAYOUTS)
+    for (const suffix of layout === "shared" ? [""] : ["", EACH_MESSAGE])
+      for (const step of ["chat turn, during a volley", "chat turn, during a steady flood"]) {
+        const { passed, detail } = chatSpeed(
+          of(`chat turn, idle${suffix}`, layout),
+          of(`${step}, a hash running${suffix}`, layout),
+          of(step + suffix, layout).length,
+        );
+        const name = `${LABELS[layout]}: ${step}${suffix} is as fast as idle`;
+        if (deployed && layout === "split") finding("MDIST-39", name, passed, detail);
+        else
+          saw(
+            "MDIST-39",
+            name,
+            `${passed === undefined ? "????" : passed ? "yes" : "no"}, ${detail}`,
+          );
+      }
 }
 
 /** MDIST-39: ordinary chat while others sign in, and what session checks cost. */
@@ -484,17 +506,25 @@ async function latency(target, layout) {
     checks.push(answer.wall);
     record("valid session", layout, answer.wall);
   }
-  const roundTrip = median(checks.toSorted((a, b) => a - b));
+  const roundTrip = median(checks);
+  const alone = [];
+  for (let n = 0; n < 5; n++) {
+    const { sent, at, status } = await wrongPassword(target, layout, "one wrong password");
+    assert.equal(status, 401);
+    alone.push(at - sent);
+    record("one wrong password", layout, at - sent);
+  }
+  const timing = { roundTrip, jitter: p95(checks) - roundTrip, hashMs: median(alone) - roundTrip };
   // The control has no object to ask, and the choice is made for layouts that do.
   for (const mode of layout === "shared" ? ["connection"] : ["connection", "message"]) {
     if (layout !== "shared") await switches(target, `check?mode=${mode}`);
-    const suffix = mode === "message" ? ", checked each message" : "";
+    const suffix = mode === "message" ? EACH_MESSAGE : "";
     const chat = await chatAt(target, cookie);
     await chat.turn();
     for (let n = 0; n < TURNS; n++)
       record(`message round trip, idle${suffix}`, layout, await chat.ping());
     for (let n = 0; n < TURNS; n++) record(`chat turn, idle${suffix}`, layout, await chat.turn());
-    await underLoad(target, layout, chat, suffix, roundTrip);
+    await underLoad(target, layout, chat, suffix, timing);
     chat.socket.end();
   }
   if (layout !== "shared") await switches(target, "check?mode=connection");
@@ -596,36 +626,63 @@ async function revocation(target, layout, mode, failing) {
   await switches(target, "check?mode=connection");
 }
 
-/** MDIST-39: whether a chat still gets what other chats cause once its session has ended. It sends nothing itself. */
-async function pushed(target, layout, failing) {
+/**
+ * MDIST-39: whether a chat still gets what other chats cause once its session has ended, until it is closed. It sends
+ * nothing itself. Another chat renames one bot again and again: a new one each time would run into the agent's limit.
+ */
+async function pushed(target, layout, mode, failing) {
+  await switches(target, `check?mode=${mode}`);
   const signIn = async () => cookies(await password(target, layout, "password sign-in"));
   const cookie = await signIn();
   const ended = await chatAt(target, cookie);
   const other = await chatAt(target, await signIn());
-  const makeBot = async () => {
-    const { name, command } = ghost();
+  const ask = async (command) => {
     other.socket.send(command);
-    await until("the other chat's answer", () =>
-      other.socket.events.some((event) => event.requestId === command.requestId && event.ok),
-    );
-    return name;
+    const answer = () => other.socket.events.find((event) => event.requestId === command.requestId);
+    await until("the other chat's answer", () => answer() !== undefined);
+    assert.ok(answer().ok, JSON.stringify(answer()));
   };
   const got = (name) => JSON.stringify(ended.socket.events).includes(name);
+  const bot = ghost();
+  await ask(bot.command);
+  // Which of the two announces a new bot is the agent's business.
+  const made = () =>
+    other.socket.events
+      .flatMap(({ conversation, session }) => conversation ?? session?.conversations ?? [])
+      .find(({ name }) => name === bot.name);
+  await until("the bot", () => made() !== undefined);
+  const conversationId = made().id;
+  const rename = async () => {
+    const { name, command } = ghost();
+    await ask({ type: "bot.rename", requestId: command.requestId, conversationId, name });
+    return name;
+  };
   // Without this, never getting anything would show nothing.
-  const before = await makeBot();
+  const before = await rename();
   await until("the update to reach a signed-in chat", () => got(before));
   if (failing) await switches(target, "deafen?times=3");
   assert.equal((await auth(target, layout, "sign out", "/sign-out", {}, { cookie })).status, 200);
-  const after = await makeBot();
-  await pause(deployed ? 1_000 : 100);
-  const reached = got(after);
-  await until("the chat to close", () => ended.socket.closed !== undefined, 60_000);
+  const out = performance.now();
+  const since = () => performance.now() - out;
+  const updates = [];
+  do {
+    updates.push({ name: await rename(), ms: since() });
+    const next = since() + (deployed ? 250 : 100);
+    await until("the next update", () => ended.socket.closed !== undefined || since() > next);
+    assert.ok(since() < 60_000, "the chat wasn't closed in a minute");
+  } while (ended.socket.closed === undefined);
+  const closed = since();
+  assert.equal(ended.socket.closed, 4401);
   other.socket.end();
+  const reached = updates.filter(({ name }) => got(name));
+  const last =
+    reached.length === 0 ? "" : `, the last ${Math.round(reached.at(-1).ms)} ms after it`;
   saw(
     "MDIST-39",
-    `${LABELS[layout]}${failing ? ", delivery failing" : ""}: an update made after sign-out`,
-    reached ? "reached the signed-out chat" : "did not reach the signed-out chat",
+    `${LABELS[layout]}, ${mode === "message" ? "each message" : "at connection"}${failing ? ", delivery failing" : ""}: updates made after sign-out`,
+    `${reached.length} of ${updates.length} reached the signed-out chat${last}; closed by ${Math.round(closed)} ms`,
   );
+  await switches(target, "check?mode=connection");
 }
 
 /** MDIST-37: a value saved in the settings reaches the object that decides, and ends what came before. */
@@ -736,13 +793,16 @@ try {
       await latency(targets[layout], layout);
       console.log(`latency round ${round + 1}: ${LABELS[layout]}`);
     }
+  speeds();
   // The control can't close chats.
   for (const layout of ["object", "worker", "split"]) {
     await control(targets[layout], layout);
     await ignoredClose(targets[layout], layout);
     for (const mode of ["connection", "message"])
-      for (const failing of [false, true]) await revocation(targets[layout], layout, mode, failing);
-    for (const failing of [false, true]) await pushed(targets[layout], layout, failing);
+      for (const failing of [false, true]) {
+        await revocation(targets[layout], layout, mode, failing);
+        await pushed(targets[layout], layout, mode, failing);
+      }
   }
   await reset(targets.object);
   if (deployed) await pause(15_000);
@@ -769,7 +829,7 @@ try {
         layout: LABELS[group[0].layout],
         n: values.length,
         median: round1(median(values)),
-        p95: round1(values[Math.ceil(values.length * 0.95) - 1]),
+        p95: round1(p95(values)),
         unit: group[0].unit,
       };
     }),
