@@ -2,6 +2,7 @@
 // sending after it was told to close, as a client that isn't MiPi's might.
 import { randomBytes } from "node:crypto";
 import { request } from "node:http";
+import { request as secureRequest } from "node:https";
 import { origin } from "./auth.mjs";
 
 const TEXT = 1;
@@ -43,9 +44,9 @@ function read(bytes) {
  * Opens a chat. `status` is 101, or that of the refusal. `events` holds what the server sent, `closed` the close code
  * once there is one. `polite: false` never answers a close and keeps its side open.
  */
-export function openChat(url, cookie, { headers = {}, polite = true } = {}) {
+export function openChat(url, cookie, { headers = {}, polite = true, onEvent } = {}) {
   return new Promise((resolve, reject) => {
-    const asked = request(url, {
+    const asked = (url.startsWith("https:") ? secureRequest : request)(url, {
       headers: {
         origin,
         cookie,
@@ -74,7 +75,11 @@ export function openChat(url, cookie, { headers = {}, polite = true } = {}) {
         const { frames, rest } = read(Buffer.concat([left, bytes]));
         left = rest;
         for (const { opcode, payload } of frames) {
-          if (opcode === TEXT) chat.events.push(JSON.parse(payload.toString()));
+          if (opcode === TEXT) {
+            const event = JSON.parse(payload.toString());
+            chat.events.push(event);
+            onEvent?.(event);
+          }
           if (opcode !== CLOSE) continue;
           // A close without a code is 1005 by the protocol.
           chat.closed = payload.length < 2 ? 1005 : payload.readUInt16BE(0);

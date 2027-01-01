@@ -182,6 +182,86 @@ One ownership check (`reset.mjs`) serves the first setup, a lost sign-in, a chan
 - Removing a device ends its passkey, its sessions, and a sign-in or enrollment it has under way. The last passkey can't be removed. A new password ends the sessions of the old one.
 - **What remains:** someone who can unlock a lost device can sign in freshly and add a passkey of their own before it is removed. It shows in the list with its time. They can also remove the owner's other devices and set the password. A reset ends all of that.
 
+## Where sign-in lives (MDIST-39)
+
+**Give sign-in a Durable Object of its own, in MiPi's own Worker. Don't give it a Worker of its own yet.** Check the session when a chat connects and close the chat when the session ends, not on every message. The reasons are safety ones, proven here. Whether an object of its own keeps chat responsive during a password burst **can only be measured on Cloudflare**.
+
+```sh
+node latency.mjs                                          # 10 rounds, writes latency-results.json
+node latency.mjs --default-hash --rounds 6                # Better Auth's own, lighter hash
+node latency-recovery.mjs                                 # a reset; SIGN_IN_WORKER=1 for the other layout
+SIGN_IN_WORKER=1 node --test safety.mjs reset-safety.mjs access-safety.mjs
+```
+
+**What is compared.** MiPi's real agent in local workerd, with a scripted model and a made-up owner, from `mdist` at `aacd41d`. Sign-in sits in the agent's own object (the control), in an object of its own, or in a Worker of its own. A fourth arm sends the flood to a second workerd process. No installation can be laid out that way; it shows what a thread of its own would give. Each round starts fresh and runs every arm in a rotated order. Run on Linux, Node 22.24.0, 2 cores of an Intel Xeon at 2.10 GHz.
+
+**Measured, OWASP 32 MiB hash.** Median milliseconds over 10 rounds. Every sample, P95, range and the paired differences against the control are in `latency-results.json`.
+
+|                                             | Same object  | Own object    | Own Worker    | Second process |
+| ------------------------------------------- | ------------ | ------------- | ------------- | -------------- |
+| Chat turn, idle                             | 16           | 16            | 17            | 16             |
+| Chat turn, during a volley of 10 sign-ins   | 499          | 498           | 506           | 21             |
+| Chat turn, during one attempt after another | 256          | 255           | 255           | 17             |
+| Reconnect, idle                             | 3.6          | 3.7           | 3.8           | 4.3            |
+| Reconnect, during a volley                  | 484          | 482           | 480           | 6.9            |
+| Password sign-in, wall / CPU                | 244 / 243    | 242 / 241     | 243 / 241     |                |
+| Passkey options, wall / CPU                 | 3.9 / 3.5    | 4.1 / 3.5     | 3.5 / 2.8     |                |
+| Passkey verification, wall / CPU            | 6.4 / 6.4    | 6.6 / 6.3     | 6.6 / 7.1     |                |
+| Valid session, wall / CPU                   | 3.4 / 2.4    | 3.4 / 2.4     | 3.2 / 2.6     |                |
+| Revoked session, wall / CPU                 | 3.7 / 2.7    | 3.5 / 2.6     | 4.0 / 3.1     |                |
+| Sign-out until the chat closes              | never closes | 8.2           | 8.1           |                |
+| Reset: ask / status / confirm               | can't run    | 3.7 / 25 / 49 | 3.7 / 24 / 53 |                |
+
+CPU is what the whole local workerd process used, per call, over batches of five. It is not Cloudflare's CPU time. Reset times are from 20 resets each, without the restart that saves the value.
+
+- **Locally, the layout makes no difference to the stall.** One local workerd runs all of it on one thread. Only the second process escapes it.
+- **The gate works, but doesn't remove the stall.** Two of the ten in every volley were hashed, and the chat waited for both. A steady stranger got about four hashes a second until the installation's limit would stop them. That limit times the hash time is the most one window can take: 20 a minute would be about 5 seconds of one thread (an estimate).
+- **A lighter hash shortens the stall and weakens the hash.** With Better Auth's own (N=16384, r=16, p=1; 83 ms CPU) a volley cost 180 to 184 ms and a steady flood 97 ms (`latency-results-default.json`). The limits and the one-at-a-time gate were the same.
+- **Checking every message** added no delay that stands out from the noise (a message round trip 0.9 to 1.1 ms in the object, 0.8 to 0.9 ms in the Worker).
+
+**Calls between objects,** counted from the code:
+
+|                                     | Same object            | Own object or Worker |
+| ----------------------------------- | ---------------------- | -------------------- |
+| Sign-in or session check            | 1                      | 1                    |
+| Opening a chat                      | 3                      | 3                    |
+| Each message, checked at connection | 0                      | 0                    |
+| Each message, checked every time    | 0                      | 1                    |
+| Signing out                         | 1, and chats stay open | 2                    |
+
+**Bundles,** minified and gzipped lab builds, not what Wrangler uploads: MiPi's Worker 824 KiB, sign-in alone 276 KiB, both in one 1,102 KiB. A Worker of its own keeps those 276 KiB out of the agent's start.
+
+**Why an object of its own.** A restore of the agent erases an owner kept in its storage, and the agent's object has no alarm to spare for closing chats (see above). All 83 tests also pass with sign-in in a Worker of its own (`SIGN_IN_WORKER=1`), covering expiry, sign-out, removal, reset, restore, Access and the locked Vault stand-in.
+
+**Why not a Worker of its own.** It measured the same, and it means a second deploy, a second set of secrets and bindings in both directions, which also makes a one-click install harder (an estimate, not tried). Cloudflare says a [service binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/) runs both Workers on one thread by default. This lab binds the other Worker's Durable Object instead, which that sentence doesn't cover.
+
+**What Cloudflare may do differently.** Its [architecture guidance](https://developers.cloudflare.com/durable-objects/best-practices/architecture-guidance/) says an object is usually the only one in its isolate, but that different objects are not promised separate ones. So an object of its own may well escape the stall in production. `validate.mjs` measures that.
+
+## Validating on Cloudflare (MDIST-34, MDIST-37, MDIST-39)
+
+```sh
+node validate.mjs                        # rehearses every step locally; deploys nothing
+node validate.mjs --deploy <account id>  # deploys four throwaway Workers, measures, deletes them
+```
+
+**Only on the owner's word.** It needs the same disposable Free account and `mdist-34` Wrangler sign-in as "Free plan cost". It stops if the account has a MiPi in it, asks for a typed yes, and deletes the Workers at the end, also after an error or Ctrl+C. Every request needs a random key. The model is a script inside the Worker, so no provider key is needed. The local rehearsal passes and `wrangler deploy --dry-run` accepts the upload; **the deployed path has never run.**
+
+| Issue    | What it answers                                                                                                                                          |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MDIST-39 | Chat turns during volleys and floods in all three layouts on Cloudflare, and sampled CPU                                                                 |
+| MDIST-34 | CPU of a session check, which has never been measured; whether a signed-out chat client is still ignored after 90 idle seconds, long enough to hibernate |
+| MDIST-37 | Whether real Wrangler refuses to list the secrets of a missing Worker; how long a saved value takes to roll out; that a reset ends the earlier session   |
+
+The passkeys are simulated. A deployed run saves `validate-results.json`: steps, times and outcomes only. CPU rows can be missing where Cloudflare samples its log, and calls between objects have none: those are unknown, not zero.
+
+**Still the owner's, by hand:**
+
+- A reset through the dashboard and through `reset-cli.mjs`, with a real browser and a physical passkey, best by a newcomer. That needs an installation left up for it, which this script doesn't do.
+- A real Access application.
+- A bookmark restore, and choosing the limits' real values.
+
+**Before MDIST-8 integrates:** the run above, those three, and moving the socket tag and the drop of messages from closed chats into `MipiAgent`.
+
 ## Remaining decisions
 
 - **Setup and reset.** Try the Cloudflare steps for real, with a newcomer. Choose the limits' real values. The lab requires an `Origin` header on every request, which browsers leave out of a same-origin GET. The passkey-only experiment is independent of password reset.
