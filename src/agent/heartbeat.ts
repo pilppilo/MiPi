@@ -1,5 +1,5 @@
 import type { ScheduleReader, ScheduledWork } from "./extensions.ts";
-import { type ProactiveHold, readProactiveHold } from "./gates.ts";
+import { type Hold, readProactiveHold } from "./gates.ts";
 import { readMeta } from "./maintenance.ts";
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
 import type { Harness } from "./pi/durable.ts";
@@ -16,7 +16,7 @@ export interface HeartbeatStatus {
   readonly nextDueAt?: number;
   readonly overdue: readonly (ScheduledWork & { readonly overdueMs: number })[];
   readonly alarmLost?: { readonly at: number };
-  readonly held?: ProactiveHold;
+  readonly held?: Hold;
   readonly heldUntil?: number;
 }
 

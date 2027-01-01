@@ -102,6 +102,8 @@ function forum(
     anonymousSid?: boolean;
     /** A wrong password is sent back to the login page (302) with a flash cookie, not a 401. */
     failByRedirect?: boolean;
+    /** An ended session is answered with a 401, not sent to the login page. */
+    endBy401?: boolean;
     /** `/me` rotates the session and echoes the old id. */
     rotate?: boolean;
     /** What `POST /posts` and `GET /private` answer. */
@@ -167,6 +169,7 @@ function forum(
       }
       const sid = cookies.get("sid");
       if (sid === undefined || !valid.has(sid)) {
+        if (options.endBy401 === true) return new Response("Signed out", { status: 401 });
         return new Response(null, { status: 302, headers: { Location: `https://${HOST}/login` } });
       }
       if (
@@ -535,6 +538,27 @@ describe("fetchWithSecret with a site login", () => {
       expect(again).toMatchObject({ kind: "response", status: 200 });
       expect(site.logins()).toBe(2);
       expect(site.seen.at(-1)!.cookie).toContain(`sid=${SESSION}-1`);
+    });
+  });
+
+  it.each([
+    { by: "a 401, which ran nothing", endBy401: true, between: ["turned away, 1 sign-ins"] },
+    // Some sites do the work first and then redirect.
+    { by: "a redirect, which may have", endBy401: false, between: [] },
+  ])("tells a watcher when a session ended by $by (MIPI-236)", async ({ endBy401, between }) => {
+    await withSql(`login-watch-${endBy401}`, async (sql) => {
+      const site = forum({ endBy401 });
+      const { vault, id } = await seeded(sql, site);
+      const told: string[] = [];
+      const watch = {
+        sending: async () => void told.push(`sending, ${site.logins()} sign-ins`),
+        turnedAway: async () => void told.push(`turned away, ${site.logins()} sign-ins`),
+      };
+      await vault.fetchWithSecret(get(id), caller(), { watch });
+      expect(told.splice(0)).toEqual(["sending, 1 sign-ins"]);
+      site.signOutAll();
+      await vault.fetchWithSecret(get(id), caller(), { watch });
+      expect(told).toEqual(["sending, 1 sign-ins", ...between, "sending, 2 sign-ins"]);
     });
   });
 

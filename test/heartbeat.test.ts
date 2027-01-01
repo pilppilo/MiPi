@@ -287,9 +287,9 @@ describe("heartbeat status", () => {
               repeating: true,
             },
           ],
-          held: "run-cap",
-          heldUntil: midnight,
         });
+        // A run cap of 0 holds bot work, not reminders (MIPI-213): it never excuses one that is overdue.
+        expect(await read()).toMatchObject({ held: undefined, heldUntil: undefined });
         expect(await harness.snapshot(Spend, ctx)).toBeUndefined();
         expect(await harness.snapshot(ProviderLimits, ctx)).toBeUndefined();
         expect(rowCounts(sql)).toEqual(before);

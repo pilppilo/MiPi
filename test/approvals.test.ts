@@ -30,6 +30,7 @@ import { describe, expect, it } from "vitest";
 import {
   ApprovalNotices,
   ApprovalSignal,
+  ApprovalSummaryDoc,
   approvalsIn,
   ApprovalTracker,
   ApprovalWatch,
@@ -40,7 +41,9 @@ import {
   wireApprovalSummary,
 } from "../src/agent/approvals.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
+import type { VaultAskReason } from "../src/agent/vault-policy.ts";
 import {
+  APPROVAL_REASON_CODE,
   InvalidClientCommand,
   MAX_APPROVAL_NOTE_CHARACTERS,
   parseClientCommand,
@@ -881,6 +884,156 @@ describe("the approval watch", () => {
       expect(await describeApproval(agent.harness, ref!, new Map([["post", postTool]]), ctx)).toBe(
         undefined,
       );
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it("logs which tool asked and why, and never what the call says (MIPI-206)", async () => {
+    const service = { name: "Tracker", tool: "create_issue" };
+    const stamps = [
+      { stamp: undefined, logged: { reason: "always-asks" } },
+      {
+        stamp: { reasonCode: "tool-ask-first", service },
+        logged: { reason: "tool-ask-first", service: "Tracker", serviceTool: "create_issue" },
+      },
+      // Not a code: left out, not logged.
+      { stamp: { reasonCode: "See https://private.example/plan" }, logged: {} },
+    ];
+    for (const { stamp, logged } of stamps) {
+      const agent = await openAgent([call("post", { text: "private plan" }), say("Posted.")]);
+      try {
+        const chat = await conversation(agent.harness);
+        await send(agent.harness, chat.id, "post private plan");
+        const graph = await pending(agent.harness);
+        const [ref] = approvalsIn(graph);
+        if (stamp !== undefined) {
+          await agent.harness.commit(async (tx) => {
+            Object.assign(await tx.doc(ApprovalSummaryDoc, ref!.taskId), {
+              summary: 'Post "private plan"',
+              reason: "private words",
+              ...stamp,
+            });
+          }, ctx);
+        }
+        const into = seen();
+        await approvalWatch(agent.harness, into).observe(graph, ctx);
+        expect(into.events).toHaveLength(1);
+        expect(into.events[0]!.detail).toEqual({
+          tool: "post",
+          ...logged,
+          expiresAt: ref!.expiresAt,
+        });
+        expect(JSON.stringify(into.events)).not.toContain("private");
+        // The card carries the same code, or none: never a text that isn't one.
+        const card = await describeApproval(
+          agent.harness,
+          ref!,
+          new Map([["post", postTool]]),
+          ctx,
+        );
+        expect(card?.reasonCode).toBe(stamp === undefined ? undefined : logged.reason);
+      } finally {
+        await agent.close();
+      }
+    }
+  });
+
+  it("has a code for every reason the Vault asks, short enough to log (MIPI-206)", () => {
+    // A new reason fails to compile here until it is listed, and fails below if its code would be dropped.
+    const reasons: Record<VaultAskReason, true> = {
+      "always-ask": true,
+      "shared-name": true,
+      "not-allowlisted": true,
+      "cross-host": true,
+      "first-use": true,
+      "untrusted-run": true,
+      "non-owner-input": true,
+      automated: true,
+    };
+    for (const reason of Object.keys(reasons)) {
+      expect(`vault-${reason}`).toMatch(APPROVAL_REASON_CODE);
+    }
+  });
+
+  it("logs a request before its answer, with its tool, when it was answered at once (MIPI-206)", async () => {
+    const agent = await openAgent([call("post", { text: "quick" }), say("Posted.")]);
+    try {
+      const chat = await conversation(agent.harness);
+      const submission = await send(agent.harness, chat.id, "post quick");
+      const graph = await pending(agent.harness);
+      const [ref] = approvalsIn(graph);
+      await resolveApproval(agent.harness, graph, ref!.id, answer("approve"), agent.clock.now, ctx);
+      await submission.wait(ctx);
+      const into = seen();
+      const watch = approvalWatch(agent.harness, into);
+      // Not awaited: both frames come before the first is logged, and the call has already ended.
+      void watch.observe(graph, ctx);
+      watch.answered(ref!.id);
+      await watch.observe(await graphOf(agent.harness), ctx);
+      expect(into.events.map(({ kind, detail }) => [kind, detail?.["tool"]])).toEqual([
+        ["approval.requested", "post"],
+        ["approval.resolved", undefined],
+      ]);
+      // What its tool stamped may be gone with the task: no reason is made up.
+      expect(into.events[0]!.detail).not.toHaveProperty("reason");
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it("logs a request and its reason while an earlier notice is still being sent (MIPI-206)", async () => {
+    const agent = await openAgent([
+      call("post", { text: "one" }),
+      call("post", { text: "two" }),
+      say("Posted."),
+    ]);
+    try {
+      const events: DiagInput[] = [];
+      let deliver = () => {};
+      const held = new Promise<void>((resolve) => (deliver = resolve));
+      let sending = () => {};
+      const started = new Promise<void>((resolve) => (sending = resolve));
+      const watch = new ApprovalWatch({
+        harness: agent.harness,
+        delivery: { tellOwner: async () => true },
+        tools: new Map([["post", postTool]]),
+        diag: { emit: (event) => events.push(event) },
+        watched: () => false,
+        describeContext: async () => {
+          sending();
+          await held;
+          return {};
+        },
+        now: () => agent.clock.now,
+        report: (error) => {
+          throw error;
+        },
+      });
+      const first = await conversation(agent.harness);
+      await send(agent.harness, first.id, "one");
+      void watch.observe(await pending(agent.harness), ctx);
+      await started;
+      const second = await conversation(agent.harness);
+      await send(agent.harness, second.id, "two");
+      let graph = await graphOf(agent.harness);
+      for (let attempt = 0; attempt < 400 && approvalsIn(graph).length < 2; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        graph = await graphOf(agent.harness);
+      }
+      const done = watch.observe(graph, ctx);
+      for (let attempt = 0; attempt < 400 && events.length < 2; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      // Both logged with their reason, though no notice has gone out yet.
+      expect(watch.list).toEqual([]);
+      expect(events.map(({ kind, detail }) => [kind, detail?.["reason"]])).toEqual([
+        ["approval.requested", "always-asks"],
+        ["approval.requested", "always-asks"],
+      ]);
+      deliver();
+      await done;
+      expect(watch.list).toHaveLength(2);
     } finally {
       await agent.close();
     }

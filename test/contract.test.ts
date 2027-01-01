@@ -1,9 +1,6 @@
-import {
-  createCloudflarePiImages,
-  fitImage,
-  fitLimits,
-  imagePayloadSize,
-} from "../src/agent/pi/images.ts";
+import { sentBy } from "../src/agent/message-sender.ts";
+import { createCloudflarePiImages } from "../src/agent/pi/image-fitter.ts";
+import { fitImage, fitLimits, imagePayloadSize } from "../src/agent/pi/images.ts";
 /**
  * The contract between MiPi and Pi Durable: every name `src/agent/pi/` exports, used once against the real packages
  * on real Durable Object SQLite (only the model is faked). After a Pi Durable upgrade this is the test that fails
@@ -1232,6 +1229,7 @@ describe("Pi seam contract", () => {
       expect(snapshot.session.capabilities).toEqual([
         "activity",
         "approvals",
+        "bot.avatars",
         "bot.marks",
         "bot.personality",
         "bot.toolGroups",
@@ -1241,6 +1239,7 @@ describe("Pi seam contract", () => {
         "diagnostics",
         "history.search",
         "models.configure",
+        "plans",
         "plugs",
         "presence.visible",
         "run.control",
@@ -1257,6 +1256,75 @@ describe("Pi seam contract", () => {
     } finally {
       socket.close(1000, "test complete");
     }
+  });
+
+  it("keeps MiPi's data on a user entry, placed and queued, and never shows it to the model (L29, MIPI-253)", async () => {
+    const stub = env.AGENT.getByName("contract-sender");
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.blockConcurrencyWhile(async () => {});
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const seen: string[] = [];
+      const faux = fauxProvider();
+      faux.setResponses([
+        async ({ messages }) => {
+          seen.push(JSON.stringify(messages));
+          started.resolve();
+          await release.promise;
+          return fauxAssistantMessage([fauxText("One.")]);
+        },
+        async ({ messages }) => {
+          seen.push(JSON.stringify(messages));
+          return fauxAssistantMessage([fauxText("Two.")]);
+        },
+      ]);
+      const models = createModels();
+      models.setProvider(faux.provider);
+      const harness = await durable.Harness.open(
+        await openDurableObjectSqliteStorage(state.storage),
+        {
+          models,
+          registry: durable.createRegistry(),
+          conversationCreated: (tx, conversation) =>
+            durable.configure(tx, conversation.id, {
+              model: { provider: "faux", modelId: "faux-1" },
+              thinkingLevel: "off",
+              tools: [],
+            }),
+        },
+        ctx,
+      );
+      try {
+        const root = await harness.root(ctx);
+        const entry = sentBy({
+          type: "work",
+          parts: [{ from: { name: "Hidden sender", conversationId: 7 } }],
+        });
+        await root.submit({ type: "input", content: "First", requestId: "sender-1", entry }, ctx);
+        await started.promise;
+        const second = await root.submit(
+          { type: "input", content: "Second", requestId: "sender-2", whenBusy: "followUp", entry },
+          ctx,
+        );
+        const [queued] = (await harness.snapshot(durable.InboxDoc, root.id, ctx))!.items;
+        expect(queued).toMatchObject({ content: "Second", entry });
+        release.resolve();
+        await second.wait(ctx);
+        const { items } = await root.entries({ order: "ascending" }, 50, undefined, ctx);
+        const users = items.filter((item) => durable.UserEntry.is(item));
+        expect(users.map(({ kind, data }) => ({ kind, data }))).toEqual([entry, entry]);
+        expect(users.map(({ model }) => model?.[0])).toEqual([
+          expect.objectContaining({ role: "user", content: "First" }),
+          expect.objectContaining({ role: "user", content: "Second" }),
+        ]);
+        expect(seen).toHaveLength(2);
+        expect(seen.join()).not.toContain("Hidden sender");
+      } finally {
+        release.resolve();
+        await harness.close(ctx);
+      }
+    });
+    await evictDurableObject(stub);
   });
 
   it("aborts a conversation's run and withdraws its queued input (COD-198)", async () => {

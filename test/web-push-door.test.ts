@@ -127,7 +127,7 @@ describe("Web Push subscriptions", () => {
   const P256DH = `B${"A".repeat(86)}`;
   const AUTH = "AAAAAAAAAAAAAAAAAAAAAA";
   const input = (more: Record<string, unknown> = {}) => ({
-    endpoint: "https://fcm.googleapis.com/fcm/send/abc",
+    endpoint: "https://fcm.googleapis.com/fcm/send/endpoint-token",
     keys: { p256dh: P256DH, auth: AUTH },
     label: "Chrome on Mac",
     ...more,
@@ -177,7 +177,7 @@ describe("Web Push subscriptions", () => {
       service: "fcm.googleapis.com",
       createdAt: 5,
     });
-    expect(JSON.stringify(view)).not.toContain("abc");
+    expect(JSON.stringify(view)).not.toContain("endpoint-token");
     for (let index = 1; index < MAX_SUBSCRIPTIONS; index++) {
       upsertSubscription(
         state,

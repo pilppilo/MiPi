@@ -1,3 +1,5 @@
+import { type ChangeEntryData, changesAlone, readChangeEntry } from "../../lib/change-line.ts";
+import { type MessageOrigin, messageOrigin, originText } from "../../lib/message-origin.ts";
 import {
   CompactionEntry,
   mainConversationId,
@@ -6,6 +8,7 @@ import {
   queuedInputs,
   isPauseCall,
   QUEUE_RESUMED_KIND,
+  RUN_CHANGES_KIND,
   WORK_CANCELLED_KIND,
   ResetEntry,
   ToolResultEntry,
@@ -62,7 +65,12 @@ export interface TranscriptEntry {
     | "compaction"
     | "reset"
     | "event";
+  /** What the owner reads. */
   readonly text: string;
+  /** A user message as stored, without its stamp, where the owner reads something else: for the system entries. */
+  readonly rawText?: string;
+  /** Who sent a user message, when it isn't the owner (MIPI-253). */
+  readonly origin?: MessageOrigin;
   readonly timestamp?: number;
   readonly canFork: boolean;
   readonly diagnostics?: readonly ToolDiagnostic[];
@@ -70,6 +78,8 @@ export interface TranscriptEntry {
   readonly toolResult?: TranscriptToolResult;
   /** A reply that ended with no text of its own: `text` is then why, as the provider put it. */
   readonly ended?: "failed" | "stopped";
+  /** What a reminder's run changed (MIPI-236). It goes under the answer it names, when that is loaded. */
+  readonly changes?: ChangeEntryData;
   /** Who sent a user message and when, as the model read it (COD-248): shown only with the system entries. */
   readonly stamp?: Stamp;
 }
@@ -102,6 +112,18 @@ export interface LiveCompaction {
   readonly blocking: boolean;
 }
 
+/** Why the last run ended without an answer, or the last compaction without a summary. */
+export type ConversationFailure =
+  | {
+      readonly kind: "Run";
+      readonly taskId: number;
+      readonly message: string;
+      /** The owner ended it (a Stop): nothing went wrong. */
+      readonly stopped?: true;
+    }
+  /** The chat goes on without the summary: one a reply waited for fails its run too, and shows as that. */
+  | { readonly kind: "Compaction"; readonly taskId: number; readonly message: string };
+
 /** What the client renders of one conversation, derived from its view. */
 export interface ConversationSnapshot {
   readonly id: number;
@@ -119,14 +141,8 @@ export interface ConversationSnapshot {
   readonly typing: readonly string[];
   readonly agent?: Readonly<AgentState>;
   readonly usage?: Readonly<UsageState>;
-  /** Why the last run or compaction ended without a result, until a later one starts. */
-  readonly failure?: {
-    readonly taskId: number;
-    readonly kind: string;
-    readonly message: string;
-    /** The owner ended it (a Stop): nothing went wrong. */
-    readonly stopped?: true;
-  };
+  /** Until a later run or compaction starts, or a later reply lands. */
+  readonly failure?: ConversationFailure;
 }
 
 export interface SessionState {
@@ -332,7 +348,7 @@ export function conversationSnapshot(
 ): ConversationSnapshot {
   const live = (view.docs["pi.live"] ?? {}) as unknown as LiveState;
   const partial = live.generation?.message as AssistantMessage | undefined;
-  const failure = conversationFailure(live);
+  const failure = conversationFailure(live, view.items);
   const agent = view.docs["pi.agent"] as AgentState | undefined;
   const usage = view.docs["pi.usage"] as unknown as UsageState | undefined;
   return {
@@ -380,7 +396,10 @@ const RUN_FAILURE_REASONS: Record<RunFailure["reason"], string> = {
   turn_limit: "The run reached its tool round limit",
 };
 
-function conversationFailure(live: LiveState): ConversationSnapshot["failure"] {
+function conversationFailure(
+  live: LiveState,
+  items: readonly TranscriptItem[],
+): ConversationFailure | undefined {
   const run = live.runFailure;
   if (run !== undefined) {
     if (run.reason === "aborted" && run.detail === undefined) {
@@ -394,9 +413,35 @@ function conversationFailure(live: LiveState): ConversationSnapshot["failure"] {
     };
   }
   const compaction = live.compactionFailure;
-  return compaction === undefined
-    ? undefined
-    : { taskId: compaction.taskId, kind: "Compaction", message: compaction.error };
+  if (compaction === undefined || workedSince(compaction.taskId, live, items)) return undefined;
+  return {
+    taskId: compaction.taskId,
+    kind: "Compaction",
+    // Trimmed: the note looks at its last character to see whether it needs a period.
+    message: readableError(compaction.error.replace(/^Summarization failed: /, "")).trim(),
+  };
+}
+
+/**
+ * Whether the chat went on after task `taskId`: a later run or compaction is at work, or a later reply landed. Pi
+ * Durable keeps `compactionFailure` until a compaction succeeds, however many replies come first (MIPI-243). Task IDs
+ * ascend.
+ */
+function workedSince(taskId: number, live: LiveState, items: readonly TranscriptItem[]): boolean {
+  if (live.run !== undefined && live.run.taskId > taskId) return true;
+  if ((live.compactions ?? []).some((compaction) => compaction.taskId > taskId)) return true;
+  return items.some((item) => {
+    if (item.kind !== "entry" || isEmptyPause(item.entry)) return false;
+    const { byTaskId, model } = item.entry;
+    const message = model?.[0];
+    return (
+      byTaskId !== undefined &&
+      byTaskId > taskId &&
+      message?.role === "assistant" &&
+      message.stopReason !== "error" &&
+      message.stopReason !== "aborted"
+    );
+  });
 }
 
 function liveConversation(
@@ -476,6 +521,17 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
     const text = first === undefined ? "" : parseStamp(messageText(first)).text;
     return { ...base, role: "system", text: text || "Work cancelled" };
   }
+  if (entry.kind === RUN_CHANGES_KIND) {
+    const changes = readChangeEntry(entry.data);
+    return changes === undefined
+      ? { ...base, role: "system", text: "" }
+      : {
+          ...base,
+          role: "event",
+          text: changesAlone(changes),
+          changes,
+        };
+  }
   if (CompactionEntry.is(entry)) {
     const text = first === undefined ? "" : messageText(first);
     return { ...base, role: "compaction", text: compactionSummary(text) };
@@ -508,10 +564,19 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
         ? entry.kind
         : JSON.stringify(entry.data));
   // A user message starts with its stamp (`[speaker · time]`): the owner reads the message, not the stamp.
-  const stamped = first?.role === "user" ? parseStamp(rawText) : { text: rawText };
-  const scheduled = first?.role === "user" ? parseScheduledInstruction(stamped.text) : undefined;
+  const stamped: ReturnType<typeof parseStamp> =
+    first?.role === "user" ? parseStamp(rawText) : { text: rawText };
+  // The sender first, as for a queued input (`queuedInputs`): another sender's message is never a reminder.
+  const origin =
+    first?.role === "user"
+      ? messageOrigin({ data: entry.data, speaker: stamped.stamp?.speaker, text: stamped.text })
+      : undefined;
+  const scheduled =
+    first?.role === "user" && origin === undefined
+      ? parseScheduledInstruction(stamped.text)
+      : undefined;
   const role = scheduled === undefined ? messageRole(first) : "scheduled";
-  const text = scheduled ?? stamped.text;
+  const text = scheduled ?? (origin === undefined ? stamped.text : originText(origin));
   const toolCalls =
     first?.role === "assistant"
       ? first.content.flatMap((part) =>
@@ -532,6 +597,8 @@ function transcriptEntry(entry: EntryRecord, visibleId: number): TranscriptEntry
     ...base,
     role,
     text,
+    ...(origin === undefined ? {} : { origin }),
+    ...(origin === undefined || text === stamped.text ? {} : { rawText: stamped.text }),
     canFork: role === "user" || role === "assistant",
     ...(toolCalls.length === 0 ? {} : { toolCalls }),
     ...(ended === undefined ? {} : { ended }),

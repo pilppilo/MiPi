@@ -122,6 +122,11 @@ describe("Settings → Plugs: data trust (MIPI-154)", () => {
     const sent = api();
     await show();
     expect(document.body.textContent).toContain("MiPi suggests My service");
+    // What Allow means is said beside the setting, with what it gives up (MIPI-233).
+    expect(document.body.textContent).toContain(
+      "allowed tool runs without asking on your own turns and reminders, also when the chat holds private data",
+    );
+    expect(document.body.textContent).toContain("Choose Ask first for a tool you're unsure about");
     pickChoice(choiceTrigger("This service is"), "My service");
     await settle();
     click(button("Save"));
@@ -132,6 +137,8 @@ describe("Settings → Plugs: data trust (MIPI-154)", () => {
     expect(panel.querySelector('[role="alert"]')?.textContent).toContain(
       "Set GitHub as your service?",
     );
+    // Trust changes what a card warns about, not whether a tool asks (MIPI-233).
+    expect(panel.querySelector('[role="alert"]')?.textContent).not.toContain("without asking");
     const rows = [...panel.querySelectorAll(".ui-row")].map((row) => row.textContent ?? "");
     expect(rows.some((row) => row.includes("get_issue") && row.includes("Allowed"))).toBe(true);
     expect(rows.some((row) => row.includes("add_issue_comment") && row.includes("Publishes"))).toBe(

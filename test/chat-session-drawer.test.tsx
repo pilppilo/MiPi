@@ -44,6 +44,7 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     sending: [],
     stopping: new Set(),
     workers: [],
+    plans: new Map(),
     capabilities: new Set(["activity", "approvals", "diagnostics", "usage"]),
     conversations: [
       { id: 4, kind: "main", name: "MiPi", latestEntryId: 2 },
@@ -96,7 +97,7 @@ describe("the spaces drawer on the page (COD-244)", () => {
     expect(html).toMatch(
       /<button[^>]*class="icon-button drawer-toggle"[^>]*aria-controls="spaces-drawer" aria-expanded="false"/,
     );
-    expect(html).not.toMatch(/<main class="conversation-view" inert/);
+    expect(html).not.toMatch(/<main class="conversation-view"[^>]* inert/);
   });
 
   it("marks the closed toggle and links to a waiting bot in the drawer", () => {
@@ -114,14 +115,18 @@ describe("the spaces drawer on the page (COD-244)", () => {
     const html = render({ open: true, focus: "drawer" });
     expect(html).toContain('class="session-workspace session-workspace--drawer-open"');
     expect(html).toMatch(/aria-controls="spaces-drawer" aria-expanded="true"/);
-    expect(html).toMatch(/<main class="conversation-view" inert="">/);
+    expect(html).toMatch(/<main class="conversation-view"[^>]* inert="">/);
     expect(html).toMatch(
       /<button class="drawer-scrim" type="button" tabindex="-1" aria-hidden="true">/,
+    );
+    // "MiPi" once, to a screen reader through the link and on screen through the wordmark, with no Dip (MIPI-231).
+    expect(html).toMatch(
+      /<h1><a class="product-link" href="\/" aria-label="MiPi"><svg class="mipi-wordmark"[^>]*aria-hidden="true"[^>]*><path[^>]*><\/path><\/svg><\/a><\/h1>/,
     );
     // The drawer holds the bots, each with its mark, and Settings at its foot.
     expect(html).toMatch(/<aside[^>]*id="spaces-drawer"[^>]*tabindex="-1"/);
     expect(html).toMatch(
-      /class="bot-mark bot-mark--small bot-mark--asleep"[^>]*style="--bot-hue:246;--bot-ink:#fff"[^>]*><span class="bot-mark-face bot-mark-face--squircle"><svg class="mi-glyph"/,
+      /class="bot-mark bot-mark--small bot-mark--face" data-shape="dip" data-mood="idle" aria-hidden="true"/,
     );
     expect(html).toMatch(
       /class="drawer-footer">.*Settings<\/button>.*Connected<\/p><\/div><\/aside>/,
@@ -136,12 +141,13 @@ describe("the spaces drawer on the page (COD-244)", () => {
     expect(html).not.toContain("switcher-layer");
   });
 
-  it("names the bot in a slim header, with its details behind the name and its state beside it", () => {
+  it("names the bot in a slim header, with its details behind the name and no word for a bot with nothing to do", () => {
     const html = render(DRAWER_CLOSED);
     expect(html).toMatch(
       /<details class="bot-profile"><summary aria-label="Bot details"><span class="bot-mark bot-mark--small/,
     );
     expect(html).toMatch(/<h2[^>]*id="transcript-heading"[^>]*>MiPi<\/h2>/);
-    expect(html).toContain('<span class="conversation-state" role="status">Asleep</span>');
+    expect(html).toContain('<span class="visually-hidden" role="status"></span>');
+    expect(html).not.toContain("Asleep");
   });
 });

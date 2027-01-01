@@ -21,15 +21,15 @@ export interface HoldNotice {
 
 const SPEND_CAP_HOLD = "Daily spend cap reached: reminders and bot work stop until tomorrow";
 
-/** Why reminders and bot work stop for the round cap, or undefined while it has room. */
+/** Why bot work stops for the round cap, or undefined while it has room. */
 export function roundCapNotice(runs: UsageReadout["runs"]): HoldNotice | undefined {
   if (runs.cap === 0) {
-    return { key: "run-cap", text: "Reminders and bot work are paused: the daily round cap is 0." };
+    return { key: "run-cap", text: "Bot work is paused: the daily round cap is 0." };
   }
   return runs.used >= runs.cap
     ? {
         key: "run-cap",
-        text: "Daily round cap reached: reminders and bot work stop until tomorrow.",
+        text: "Daily round cap reached: bot work stops until tomorrow.",
       }
     : undefined;
 }

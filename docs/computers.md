@@ -57,7 +57,7 @@ curl -fsSL 'https://mipi-staging.example.com/v1/pair/install.sh' | sh
 Invoke-Expression (Invoke-RestMethod 'https://mipi-staging.example.com/v1/pair/install.ps1')
 ```
 
-The installers use `curl` and `tar` to download and unpack the official pi-env 1.11.0 archive after verifying its SHA-512 checksum. Linux and Windows installations support x64 and arm64 and need no Node or npm. On Windows a console window opens for a moment during the installation and closes by itself.
+The installers use `curl` and `tar` to download and unpack the official pi-env 1.12.0 archive after verifying its SHA-512 checksum. Linux and Windows installations support x64 and arm64 and need no Node or npm. On Windows a console window opens for a moment during the installation and closes by itself.
 
 When pi-env shows the short code, open its Settings link or enter the code under **Pair a computer** on any signed-in device. Choose **Review code**, name the computer if you like, then approve it. The code expires in five minutes. After the installer finishes, refresh Settings to see the computer, then press **Check**: it says "Works" once a command ran there. On the PC, `pi-env status` shows `relay: connected`.
 
@@ -128,7 +128,7 @@ Settings → Computers → **Bots that may use them**: one switch per bot, MiPi 
 
 ### What bots can do
 
-With its switch on, a bot has eleven tools. Each works only on your own turns (never from a reminder, a wake, the relay or another bot), only while Computers is on (`computer_setup` also says when it is off), and the ones that reach a PC only while it is online; otherwise it says why.
+With its switch on, a bot has eleven tools. Each works only on your own turns, or on work you asked another bot to pass on (never from the relay, or from a reminder or a wake, also through another bot), only while Computers is on (`computer_setup` also says when it is off), and the ones that reach a PC only while it is online; otherwise it says why.
 
 | Tool                  | What it does                                                                                                                                             |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -147,7 +147,7 @@ With its switch on, a bot has eleven tools. Each works only on your own turns (n
 - **The file tools never read, list or change secrets:** `.env` and its variants, `.dev.vars`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`, `.netrc`, `.npmrc`, key files (`id_rsa`, `*.pem`, `*.key`, …), password databases, `AppData` and the like, in any folder.
 - **Folder discovery** shows one level of names and hides secret and system folders. With no path given, it starts in the PC's resolved home folder. Links can appear in the listing, and selecting one by path is refused. Settings and `pnpm computers folders` use the same listing.
 - **Adding a folder always asks.** The PC confirms it is a real folder, not a link, before the card. If the chat has read anything from outside, the card says so. An approved folder stays until you remove it in Settings.
-- **What a PC says is untrusted.** It reaches the model fenced, as data, and a chat that read it can't write memory in that turn. The chat then holds private data from that PC (`computer:<id>`), so a later web fetch or plug call that could carry it out asks you first.
+- **What a PC says is untrusted.** It reaches the model fenced, as data, and a chat that read it can't write memory in that turn. The chat then holds private data from that PC (`computer:<id>`), so a web page opens only at an address MiPi has already seen, and a plug change asks you first, unless you set that tool to **Allow** ([Plugs](plugs.md#permissions)).
 
 ### Changing files and running commands
 
@@ -170,7 +170,7 @@ Settings → Computers → **Activity** lists what happened on all your PCs, new
 | A card for a folder, or for changing files and running commands (with how long you allowed it) | approved, denied (also when nobody answered), refused |
 | **End now**, once for each chat it ended                                                       | done                                                  |
 | Each file read or changed, folder listed and command run by a bot                              | done, refused, failed, not finished                   |
-| A call from a reminder, the relay, another bot or a cobot that may not make it, with no PC     | refused                                               |
+| A call from a reminder, the relay or a cobot that may not make it, with no PC                  | refused                                               |
 
 - **Refused** is one of MiPi's rules, such as a path outside the folder, or a yes that no longer held when you gave it (the chat was stopped, the PC revoked, Computers turned off). **Failed** is the PC: offline, an error, or a command that ended with another exit code than 0.
 - **Not finished** (`aborted` in the JSON) is what a call says from the moment it starts. It stays so when you stop the chat, or when a deploy or restart cuts the call off, so a command that may have run is never missing.

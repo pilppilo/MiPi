@@ -15,6 +15,13 @@ import {
 } from "./lib/personality.ts";
 import { assertValidOp, MODEL_THINKING_LEVELS, type Op } from "./agent/pi/shared.ts";
 import type { BrowserRequest } from "./lib/browser.ts";
+import {
+  isMessageSender,
+  type MessageOrigin,
+  messageOrigin,
+  type MessageSender,
+  originText,
+} from "./lib/message-origin.ts";
 import type {
   BlockedReason,
   CompactionPolicy,
@@ -192,6 +199,9 @@ export function formatReminder(
       : [`It repeats ${repeats}, on its own: don't schedule it again.`]),
     // M6: a check with nothing to report stays quiet; a reminder never does.
     "If this is a check and it finds nothing the owner needs to hear, answer exactly NO_SEND. A plain reminder always gets a message.",
+    // MIPI-236: a job that worked is news too. MiPi says nothing under an answer whose changes worked (MIPI-241), so the
+    // bot must. A "Changed:" line of its own copies what MiPi once wrote, and only confuses (MIPI-240).
+    'If you changed anything outside this chat, say briefly what you did in plain words. Never write a "Changed:" line or a tool\'s name. Never answer NO_SEND after a change.',
     // COD-215: an unreadable source is news, not "nothing to report". A page that loads (HTTP 200) but holds no
     // content (a login wall, a JavaScript-only shell) leaves no tool error for `reconcileAnswers` to catch.
     "If you couldn't read or verify a source (fetch error, login wall, or blank/JavaScript-only page), say so instead of NO_SEND.",
@@ -247,6 +257,12 @@ export const QUEUE_RESUMED_KIND = "app.queue-resumed";
 export const WORK_CANCELLED_KIND = "app.work-cancelled";
 
 /**
+ * What a reminder's run changed (MIPI-236), for the web chat to show under its answer: `ChangeEntryData`
+ * (`src/lib/change-line.ts`). It has no model content, so the model never reads it.
+ */
+export const RUN_CHANGES_KIND = "app.run-changes";
+
+/**
  * The made-up tool call that ends a response cut short to read a new message (MIPI-157, `src/agent/pauses.ts`). No tool
  * has this name, no provider gets it, and no view shows it.
  */
@@ -263,9 +279,13 @@ export interface QueuedInput {
   readonly imageCount?: number;
   readonly submissionId: number;
   readonly mode: "steer" | "followUp";
-  /** Without its stamp (COD-248). */
+  /** What the owner reads: without its stamp (COD-248), and another sender's without the tags meant for the model. */
   readonly text: string;
+  /** The text as stored, without its stamp, where the owner reads something else. */
+  readonly rawText?: string;
   readonly stamp?: Stamp;
+  /** Who sent it, when it isn't the owner (MIPI-253). */
+  readonly origin?: MessageOrigin;
   /**
    * The owner can take it back or send it now (MIPI-71): not kept through a Stop, so from the web. A hint for the view;
    * the agent checks the input's origin itself.
@@ -283,11 +303,15 @@ export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInp
     const { text, stamp } = parseStamp(
       userInputText(parts?.filter((p) => p.type === "text") ?? item.content),
     );
+    const origin = messageOrigin({ data: item.entry?.data, speaker: stamp?.speaker, text });
+    const shown = origin === undefined ? text : originText(origin);
     items.push({
       submissionId: item.id,
       ...(imageCount ? { imageCount } : {}),
       mode: item.mode,
-      text,
+      text: shown,
+      ...(shown === text ? {} : { rawText: text }),
+      ...(origin === undefined ? {} : { origin }),
       ...(stamp === undefined ? {} : { stamp }),
       withdrawable: item.onAbort !== "keep",
     });
@@ -620,6 +644,11 @@ export interface ModelProviderChoice extends Choice {
   readonly defaultOn?: true;
   /** What MiPi last learned of it (MIPI-93). Absent from an older agent. */
   readonly connection?: ProviderConnectionStatus;
+  /**
+   * `models` holds what this provider's own live list serves (MIPI-205): a saved model of its that isn't there is no
+   * longer offered. Absent when it is off, has no key or no live list, its list couldn't be read, or the agent is older.
+   */
+  readonly liveModelsChecked?: true;
 }
 
 export interface ModelOptions extends Omit<LegacyOptions, "models" | "defaultModel"> {
@@ -742,7 +771,7 @@ export interface UsageReadout {
   /** Why background work is held now. */
   readonly held?: HoldReason;
   readonly limits?: readonly ProviderLimitNotice[];
-  /** Model rounds reminders and bot work took today, of the run cap in force. */
+  /** Model rounds bot work took today, of the run cap in force. */
   readonly runs: {
     readonly used: number;
     readonly cap: number;
@@ -827,7 +856,7 @@ export interface DiagEvent {
 export const MAX_DIAG_EVENTS = 500;
 export const DEFAULT_DIAG_TAIL = 200;
 
-/** Why proactive work waits, as the diagnostics show it (the gates' `ProactiveHold`). */
+/** Why proactive work waits, as the diagnostics show it (the gates' `BotWorkHold`). */
 export const DIAG_HOLDS = ["paused", "spend-cap", "provider-limit", "run-cap"] as const;
 export const PROACTIVE_OUTCOMES = ["sent", "quiet", "failed", "stopped"] as const;
 
@@ -956,14 +985,41 @@ export const capabilityList = (ids: Iterable<string>): readonly string[] =>
 
 /**
  * The web door's look for a bot's mark: how the web draws it, not part of the bot. The web door keeps it (its own
- * document, `src/doors/web/`), so every device shows the same look; a bot with none keeps the default (its hue from its
- * id, its first letter, a squircle). Only a main bot or a purpose bot has one; a cobot or side chat never shows a mark
+ * document, `src/doors/web/`), so every device shows the same look; a bot with none keeps the default (a face whose
+ * shape and color come from its id). Only a main bot or a purpose bot has one; a cobot or side chat never shows a mark
  * of its own.
  */
 export const BOT_MARKS_CAPABILITY = "bot.marks";
 
-export const BOT_MARK_SHAPES = ["squircle", "circle", "rounded", "hexagon"] as const;
+/**
+ * MIPI-225: the agent takes the face shapes, and a look with `bot.create`. An older one has `bot.marks` alone and would
+ * refuse them, so the client then draws the faces but offers no way to pick one.
+ */
+export const BOT_AVATARS_CAPABILITY = "bot.avatars";
+
+/** The faces (MIPI-225), in the row order of `src/client/avatars.webp`. */
+export const FACE_SHAPES = [
+  "dip",
+  "dome",
+  "peak",
+  "slope",
+  "crown",
+  "tabs",
+  "crest",
+  "flat",
+] as const;
+export type FaceShape = (typeof FACE_SHAPES)[number];
+
+/** The Legacy marks, with their letters or emoji. */
+export const LEGACY_SHAPES = ["squircle", "circle", "rounded", "hexagon"] as const;
+export type LegacyShape = (typeof LEGACY_SHAPES)[number];
+
+/** The shape says the style, Face or Legacy: nothing else is stored for it. */
+export const BOT_MARK_SHAPES = [...FACE_SHAPES, ...LEGACY_SHAPES] as const;
 export type BotMarkShape = (typeof BOT_MARK_SHAPES)[number];
+
+export const isFaceShape = (shape: BotMarkShape): shape is FaceShape =>
+  (FACE_SHAPES as readonly string[]).includes(shape);
 
 /** What a mark carries: the bot's first letter ("Mi" for MiPi), up to two letters of the owner's, one emoji, or nothing. */
 export type BotMarkText =
@@ -974,9 +1030,12 @@ export type BotMarkText =
 
 export interface BotLook {
   readonly shape: BotMarkShape;
-  /** 0 to 359: saturation, lightness and the ink follow from it, so a mark reads in light and dark. */
+  /** 0 to 359: the mark's colors all follow from it (`src/client/bot-colors.ts`). */
   readonly hue: number;
+  /** What a Legacy mark carries. A face shows none, but keeps it for a switch back to Legacy. */
   readonly text: BotMarkText;
+  /** The bot's chat takes MiPi's color (MIPI-226); left out, the bot's own. Its mark keeps its color either way. */
+  readonly chatColor?: "mipi";
 }
 
 export interface BotMark {
@@ -1038,7 +1097,15 @@ export function parseBotLook(value: unknown): BotLook {
   if (typeof hue !== "number" || !Number.isInteger(hue) || hue < 0 || hue > 359) {
     throw new Error("A mark's hue is a whole number from 0 to 359");
   }
-  return { shape: shape as BotMarkShape, hue, text: parseBotMarkText(value.text) };
+  if (value.chatColor !== undefined && value.chatColor !== "mipi") {
+    throw new Error("A mark's chat color is MiPi's, or left out");
+  }
+  return {
+    shape: shape as BotMarkShape,
+    hue,
+    text: parseBotMarkText(value.text),
+    ...(value.chatColor === undefined ? {} : { chatColor: value.chatColor }),
+  };
 }
 
 function parseBotMarkText(value: Record<string, unknown>): BotMarkText {
@@ -1087,6 +1154,9 @@ export interface ApprovalChoice {
 }
 
 /** One tool call waiting for the owner's approval (COD-173), as the web shows it. */
+/** The shape of a card's reason code (`ApprovalSummary.reasonCode`): lower-case words with dashes. */
+export const APPROVAL_REASON_CODE = /^[a-z][a-z-]{0,39}$/;
+
 export interface ApprovalSummary {
   /** What `approval.decide` names. */
   readonly id: string;
@@ -1157,6 +1227,8 @@ export type ClientCommand =
       readonly name: string;
       readonly purpose: string;
       readonly profile: string;
+      /** Its look in the web door (MIPI-225), saved with it. Only with `bot.avatars`; left out, the default. */
+      readonly look?: BotLook;
     }
   | {
       /**
@@ -1391,6 +1463,8 @@ export interface HistorySearchHit {
   readonly conversationId: number;
   readonly entryId: number;
   readonly role: "user" | "assistant";
+  /** Who sent a user message that isn't the owner's (MIPI-253). An older agent never says. */
+  readonly sender?: MessageSender;
   /** The text around the match, `…` where it was cut. */
   readonly snippet: string;
   /** The match inside `snippet`, in UTF-16 code units, for the highlight. */
@@ -1430,6 +1504,46 @@ export interface WorkerSummary {
   /** The parent's other open tasks there. */
   readonly more: number;
   readonly activity: WorkerActivity;
+  /** The steps it is working through for this parent (MIPI-174). Absent from an older agent, and when it has no plan. */
+  readonly plan?: PlanSummary;
+}
+
+// ---- Plans (MIPI-174) ----
+
+export const PLAN_STEP_STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
+export type PlanStepStatus = (typeof PLAN_STEP_STATUSES)[number];
+
+export interface PlanStep {
+  /** Stays the same while the step's words do, from one list to the next. */
+  readonly id: string;
+  readonly content: string;
+  readonly status: PlanStepStatus;
+}
+
+export interface PlanSummary {
+  readonly entries: readonly PlanStep[];
+  readonly updatedAt: number;
+}
+
+/** The plan of a chat that is open in a tab, whoever it works for. */
+export interface ConversationPlan extends PlanSummary {
+  readonly conversationId: number;
+}
+
+export const isPlanStepOpen = ({ status }: Pick<PlanStep, "status">): boolean =>
+  status === "pending" || status === "in_progress";
+
+/** How far a plan is: a dropped step doesn't count. `current`: the step in progress, or else the next one. */
+export function planProgress<Step extends Pick<PlanStep, "status">>(
+  entries: readonly Step[],
+): { readonly completed: number; readonly total: number; readonly current: Step | undefined } {
+  return {
+    completed: entries.filter(({ status }) => status === "completed").length,
+    total: entries.filter(({ status }) => status !== "cancelled").length,
+    current:
+      entries.find(({ status }) => status === "in_progress") ??
+      entries.find(({ status }) => status === "pending"),
+  };
 }
 
 /** The longest a `WorkerSummary`'s task runs. */
@@ -1501,6 +1615,8 @@ export type ServerEvent =
       /** The work bots are doing for one another (MIPI-157 PR 4, `workers`): on connect, then on each change. */
       readonly type: "workers.list";
       readonly workers: readonly WorkerSummary[];
+      /** The plans of the chats open in any tab (MIPI-174, `plans`). Absent from an older agent, and when there are none. */
+      readonly plans?: readonly ConversationPlan[];
     }
   | CommandResult
   | {
@@ -1604,13 +1720,14 @@ function parseModelProviders(value: unknown, name = "options.providers"): ModelP
   const choices = parseChoices(value, name);
   return choices.map((choice, index) => {
     // Each field is optional: an older agent sends none of them.
-    const { authSource, shippedEnvKey, baseUrl, defaultOn, connection } = (
+    const { authSource, shippedEnvKey, baseUrl, defaultOn, connection, liveModelsChecked } = (
       value as {
         authSource?: unknown;
         shippedEnvKey?: unknown;
         baseUrl?: unknown;
         defaultOn?: unknown;
         connection?: unknown;
+        liveModelsChecked?: unknown;
       }[]
     )[index]!;
     if (
@@ -1633,6 +1750,8 @@ function parseModelProviders(value: unknown, name = "options.providers"): ModelP
       ...(baseUrl === undefined ? {} : { baseUrl }),
       ...(defaultOn === undefined ? {} : { defaultOn }),
       ...(connection === undefined ? {} : { connection: parseConnection(connection, name) }),
+      // Only a hint for Settings: anything but `true` reads as absent, not as a broken list.
+      ...(liveModelsChecked === true ? { liveModelsChecked } : {}),
     };
   });
 }
@@ -2351,6 +2470,15 @@ const parseCapChange = (value: unknown): NonNullable<DailyCapsChange["dailySpend
   }
 };
 
+/** A look in a command: one that doesn't read is a bad frame. */
+const commandLook = (value: unknown): BotLook => {
+  try {
+    return parseBotLook(value);
+  } catch (error) {
+    throw new InvalidClientCommand(error instanceof Error ? error.message : "look is invalid");
+  }
+};
+
 const commandTypes = new Set<ClientCommandType>([
   "conversation.open",
   "conversation.entries",
@@ -2832,7 +2960,7 @@ const parseApprovalSummary = (value: unknown): ApprovalSummary => {
     summary: value.summary,
     reason: value.reason,
     // Additive (MIPI-154): a code this build can't read is left out, never a reason to drop the list.
-    ...(typeof value.reasonCode === "string" && /^[a-z][a-z-]{0,39}$/.test(value.reasonCode)
+    ...(typeof value.reasonCode === "string" && APPROVAL_REASON_CODE.test(value.reasonCode)
       ? { reasonCode: value.reasonCode }
       : {}),
     arguments: value.arguments,
@@ -2875,8 +3003,41 @@ const parseWorkerSummary = (value: unknown): WorkerSummary => {
     task: value.task,
     more: naturalOf(value.more, "worker.more"),
     activity: parseWorkerActivity(value.activity),
+    ...planField(value.plan),
   };
 };
+
+/** A plan this build can't read is left out, never a reason to drop the list it came with. */
+const parsePlan = (value: unknown): PlanSummary | undefined => {
+  if (!isRecord(value) || !Array.isArray(value.entries)) return undefined;
+  if (typeof value.updatedAt !== "number" || !Number.isFinite(value.updatedAt)) return undefined;
+  const entries: PlanStep[] = [];
+  for (const entry of value.entries as unknown[]) {
+    if (!isRecord(entry) || typeof entry.id !== "string" || typeof entry.content !== "string") {
+      return undefined;
+    }
+    const status = PLAN_STEP_STATUSES.find((known) => known === entry.status);
+    if (status === undefined) return undefined;
+    entries.push({ id: entry.id, content: entry.content, status });
+  }
+  return entries.length === 0 ? undefined : { entries, updatedAt: value.updatedAt };
+};
+
+const planField = (value: unknown): { readonly plan?: PlanSummary } => {
+  const plan = parsePlan(value);
+  return plan === undefined ? {} : { plan };
+};
+
+const parsePlans = (value: unknown): readonly ConversationPlan[] =>
+  !Array.isArray(value)
+    ? []
+    : value.flatMap((item: unknown) => {
+        const plan = parsePlan(item);
+        const id = isRecord(item) ? item.conversationId : undefined;
+        return plan === undefined || typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0
+          ? []
+          : [{ conversationId: id, ...plan }];
+      });
 
 const naturalOf = (value: unknown, label: string): number => {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
@@ -2884,6 +3045,13 @@ const naturalOf = (value: unknown, label: string): number => {
   }
   return value;
 };
+
+function parseSender(value: unknown): MessageSender {
+  // As strict as the stored data it comes from (`messageOrigin`).
+  if (!isMessageSender(value)) throw new Error("Search sender is invalid");
+  const { name, conversationId } = value;
+  return { name, ...(conversationId === undefined ? {} : { conversationId }) };
+}
 
 function parseHistoryHit(value: unknown): HistorySearchHit {
   if (!isRecord(value)) throw new Error("Search match is invalid");
@@ -2908,6 +3076,7 @@ function parseHistoryHit(value: unknown): HistorySearchHit {
     snippet: value.snippet,
     matchStart,
     matchLength,
+    ...(value.sender === undefined ? {} : { sender: parseSender(value.sender) }),
     ...(value.timestamp === undefined ? {} : { timestamp: value.timestamp as number }),
   };
 }
@@ -3003,6 +3172,7 @@ export function parseClientCommand(message: string): ClientCommand {
         name: botText(value.name, "name", MAX_BOT_NAME_CHARACTERS),
         purpose: botText(value.purpose, "purpose", MAX_BOT_PURPOSE_CHARACTERS),
         profile,
+        ...(value.look === undefined ? {} : { look: commandLook(value.look) }),
       };
     }
     case "chat.create":
@@ -3032,24 +3202,13 @@ export function parseClientCommand(message: string): ClientCommand {
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
       };
-    case "bot.mark": {
-      let look: BotLook | null = null;
-      if (value.look !== null) {
-        try {
-          look = parseBotLook(value.look);
-        } catch (error) {
-          throw new InvalidClientCommand(
-            error instanceof Error ? error.message : "look is invalid",
-          );
-        }
-      }
+    case "bot.mark":
       return {
         type: value.type,
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
-        look,
+        look: value.look === null ? null : commandLook(value.look),
       };
-    }
     case "conversation.fork":
       return {
         type: value.type,
@@ -3493,7 +3652,12 @@ export function parseServerEventEnvelope(message: string): ReceivedServerEvent {
     }
     case "workers.list": {
       if (!Array.isArray(value.workers)) throw new Error("Workers payload is invalid");
-      return { type: value.type, workers: value.workers.map(parseWorkerSummary) };
+      const plans = parsePlans(value.plans);
+      return {
+        type: value.type,
+        workers: value.workers.map(parseWorkerSummary),
+        ...(plans.length === 0 ? {} : { plans }),
+      };
     }
     case "error":
       return { type: value.type, error: requireError(value.error) };

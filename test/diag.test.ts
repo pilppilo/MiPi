@@ -101,6 +101,22 @@ describe("diagnostic log storage", () => {
     });
   });
 
+  it("keeps approval cards on their own, so a busy day's messages never push them out (MIPI-206)", async () => {
+    await freshSql("diag-cards", (sql) => {
+      const log = new DiagLog(sql, { maxRows: 2, maxDebugRows: 1, maxApprovalRows: 3 });
+      const card = (summary: string) => log.emit(event({ kind: "approval.requested", summary }));
+      card("card 0");
+      card("card 1");
+      for (let index = 0; index < 20; index += 1) log.emit(event({ summary: `info ${index}` }));
+      log.emit(event({ level: "debug", summary: "tick" }));
+      const kept = () => log.read().map(({ summary }) => summary);
+      expect(kept()).toEqual(["card 0", "card 1", "info 18", "info 19", "tick"]);
+      // Cards trim to their own cap, leaving the rest alone.
+      for (let index = 2; index < 6; index += 1) card(`card ${index}`);
+      expect(kept()).toEqual(["info 18", "info 19", "tick", "card 3", "card 4", "card 5"]);
+    });
+  });
+
   it("filters by cursor, source and level, and bounds the limit", async () => {
     await freshSql("diag-read", (sql) => {
       const log = new DiagLog(sql);

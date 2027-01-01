@@ -25,6 +25,8 @@ import { withSpikeToken } from "./spike.ts";
 import { Bots, clearBotFields, ConversationMeta } from "../src/agent/conversations.ts";
 import { createBot, createCobot } from "../src/agent/bots.ts";
 import { PROFILES } from "./mipi.ts";
+import { HandedWork } from "../src/agent/chat-work.ts";
+import { PlanDoc } from "../src/extensions/builtin/plans/plan.ts";
 import { createHarnessOptions } from "../src/agent/composition.ts";
 import { HEARTBEAT_MS } from "../src/agent/alarm.ts";
 import { ProviderLimits } from "../src/agent/limits.ts";
@@ -387,6 +389,128 @@ describe("chat application", () => {
 
     aliceSocket.close(1000, "test complete");
     bobSocket.close(1000, "test complete");
+  });
+  it("sends an open chat's plan beside the bots' work, and puts it away when its work is over (MIPI-174, MIPI-282)", async () => {
+    const sessionId = "chat-plan";
+    const main = await configureOfflineModel(sessionId);
+    await seedSession(sessionId, createHarnessOptions(), (harness) =>
+      harness.commit(async (tx) => {
+        const id = await createBot(
+          tx,
+          {
+            kind: "bot",
+            name: "Scout",
+            purpose: "Study",
+            profile: "default",
+            createdBy: "owner",
+          },
+          PROFILES,
+        );
+        const plan = await tx.doc(PlanDoc, main as ConversationId);
+        plan.entries = [{ id: "s1", content: "Water the ferns", status: "completed" }];
+        plan.updatedAt = 5;
+        plan.work = [1];
+        // Its work goes on: Scout has answered, and a run cap of 0 holds the answer back.
+        (await tx.doc(HandedWork, main as ConversationId)).handed = {
+          A: { worker: id, work: [1] },
+        };
+        (await tx.doc(Proactive)).limitOverride = 0;
+        (await tx.doc(BotReplies)).pending = [
+          {
+            id: "held",
+            target: main,
+            name: "Scout",
+            text: "Watered.",
+            hop: 1,
+            from: id,
+            assignmentId: "A",
+            assignmentEpoch: 0,
+          },
+        ];
+      }, BACKGROUND_CONTEXT),
+    );
+    const response = await openSession(sessionSocketUrl(sessionId, "Alice", "plan-client"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    type Frame = { type: string; plans?: unknown };
+    // In the tab's first list, sent once.
+    const shown = await messages.nextMatching<Frame>((frame) => frame.type === "workers.list");
+    expect(shown.plans).toEqual([
+      {
+        conversationId: main,
+        entries: [{ id: "s1", content: "Water the ferns", status: "completed" }],
+        updatedAt: 5,
+      },
+    ]);
+    socket.send(
+      JSON.stringify({ type: "conversation.open", requestId: "settled", conversationId: main }),
+    );
+    let again = 0;
+    await messages.nextMatching<Frame & { requestId?: string }>((frame) => {
+      if (frame.type === "workers.list") again++;
+      return frame.requestId === "settled";
+    });
+    expect(again).toBe(0);
+    // A second tab goes to another chat. The first one closes, and its chat's plan goes from the list.
+    const second = await openSession(sessionSocketUrl(sessionId, "Alice", "plan-client-2"));
+    const other = second.webSocket!;
+    const otherMessages = jsonMessages(other);
+    other.accept();
+    await otherMessages.skipConnectFrames();
+    other.send(JSON.stringify({ type: "chat.create", requestId: "side", name: "Side chat" }));
+    await otherMessages.nextMatching<{ type: string; requestId?: string }>(
+      (frame) => frame.type === "command.result" && frame.requestId === "side",
+    );
+    socket.close(1000, "closed");
+    const pruned = await otherMessages.nextMatching<Frame>(
+      (frame) => frame.type === "workers.list",
+    );
+    expect(pruned).toEqual({ type: "workers.list", workers: [] });
+    // Back on the chat, its plan is there again.
+    other.send(
+      JSON.stringify({ type: "conversation.open", requestId: "back", conversationId: main }),
+    );
+    const back = await otherMessages.nextMatching<Frame>((frame) => frame.type === "workers.list");
+    expect(back.plans).toEqual(shown.plans);
+    // The agent restarts under the tab: the list comes again, once.
+    await evictDurableObject(env.AGENT.getByName(sessionId));
+    other.send(
+      JSON.stringify({ type: "conversation.open", requestId: "woken", conversationId: main }),
+    );
+    const lists: Frame[] = [];
+    await otherMessages.nextMatching<Frame & { requestId?: string }>((frame) => {
+      if (frame.type === "workers.list") lists.push(frame);
+      return frame.requestId === "woken";
+    });
+    expect(lists.map(({ plans }) => plans)).toEqual([shown.plans]);
+    // With room for bot work again, the chat reads Scout's answer, and its work is over.
+    other.send(
+      JSON.stringify({
+        type: "usage.caps.update",
+        requestId: "next",
+        dailyRunCap: { kind: "value", value: 50 },
+      }),
+    );
+    const gone = await otherMessages.nextMatching<Frame>((frame) => frame.type === "workers.list");
+    expect(gone).toEqual({ type: "workers.list", workers: [] });
+    other.close(1000, "test complete");
+  });
+  it("tells a tab that stayed connected through a restart again, also that nothing is at work", async () => {
+    const sessionId = "chat-no-work";
+    await configureOfflineModel(sessionId);
+    const response = await openSession(sessionSocketUrl(sessionId, "Alice", "no-work-client"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    await evictDurableObject(env.AGENT.getByName(sessionId));
+    socket.send(JSON.stringify({ type: "presence.visible", visible: true }));
+    const woken = await messages.nextMatching<{ type: string }>(
+      (frame) => frame.type === "workers.list",
+    );
+    expect(woken).toEqual({ type: "workers.list", workers: [] });
+    socket.close(1000, "test complete");
   });
   it("replaces the heartbeat with the memory pass's wake once a submitted turn settles", async () => {
     const sessionId = "heartbeat-cleared";
@@ -964,7 +1088,15 @@ describe("chat application", () => {
       await first.run({ type: "conversation.open", conversationId: cobot });
       // A side chat falls back to everyday tools, never the vault's (MIPI-136).
       expect(first.messages.views.get(cobot)?.docs["pi.agent"]).toMatchObject({
-        tools: ["schedule", "search_history", "remember", "forget", "web_fetch", "web_search"],
+        tools: [
+          "schedule",
+          "search_history",
+          "remember",
+          "forget",
+          "web_fetch",
+          "web_search",
+          "update_plan",
+        ],
       });
       await first.run({ type: "conversation.open", conversationId: bot });
       await first.run({
@@ -1121,6 +1253,7 @@ describe("chat application", () => {
           id: MODEL_PROVIDER,
           name: "OpenCode Go",
           authSource: "env",
+          liveModelsChecked: true,
           shippedEnvKey: true,
           baseUrl: expect.stringMatching(/^https:\/\//),
           defaultOn: true,
@@ -1813,7 +1946,12 @@ describe("chat application", () => {
       profile: "default",
     })) as Result & { conversationId: number };
     const groceries = created.conversationId;
-    const carrot = { shape: "circle", hue: 28, text: { kind: "emoji", text: "🥕" } };
+    const carrot = {
+      shape: "circle",
+      hue: 28,
+      text: { kind: "emoji", text: "🥕" },
+      chatColor: "mipi",
+    };
     const hexagon = { shape: "hexagon", hue: 120, text: { kind: "letters", text: "Mi" } };
 
     // A second tab hears every change at once, so the owner's other devices redraw the mark.
@@ -1901,6 +2039,63 @@ describe("chat application", () => {
     );
     expect(noop).toMatchObject({ type: "command.result", ok: true });
     againSocket.close(1000, "test complete");
+  });
+
+  it("makes a bot with its look in one go, once, and refuses a look it can't read (MIPI-225)", async () => {
+    const sessionId = "look-with-new-bot";
+    await configureOfflineModel(sessionId);
+    const response = await openSession(sessionSocketUrl(sessionId, "Alice", "look-client"));
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    type Frame = {
+      type: string;
+      requestId?: string;
+      ok?: boolean;
+      conversationId?: number;
+      marks?: unknown;
+      session?: { conversations: Array<{ name?: string }> };
+    };
+    const look = { shape: "crest", hue: 100, text: { kind: "initial" } };
+    const create = {
+      type: "bot.create",
+      requestId: crypto.randomUUID(),
+      name: "Travel",
+      purpose: "Plan trips.",
+      profile: "default",
+      look,
+    };
+    socket.send(JSON.stringify(create));
+    // The look comes before the bot's name does, so no tab draws it with another one first.
+    const first = await messages.nextMatching<Frame>(
+      ({ type, session }) =>
+        type === "bot.marks" ||
+        session?.conversations.some(({ name }) => name === "Travel") === true,
+    );
+    expect(first.type).toBe("bot.marks");
+    const made = await messages.nextMatching<Frame>(
+      ({ requestId }) => requestId === create.requestId,
+    );
+    expect(made).toMatchObject({ type: "command.result", ok: true });
+    const marks = [{ conversationId: made.conversationId, look }];
+    expect(first.marks).toEqual(marks);
+
+    // Sent again after a lost answer: the same bot, with the same look.
+    socket.send(JSON.stringify(create));
+    expect(
+      await messages.nextMatching<Frame>(({ requestId }) => requestId === create.requestId),
+    ).toMatchObject({ ok: true, conversationId: made.conversationId });
+    socket.close(1000, "test complete");
+
+    await evictDurableObject(env.AGENT.getByName(sessionId));
+    const again = await openSession(sessionSocketUrl(sessionId, "Alice", "look-client-2"));
+    const againMessages = jsonMessages(again.webSocket!);
+    again.webSocket!.accept();
+    expect(
+      (await againMessages.nextMatching<Frame>(({ type }) => type === "bot.marks")).marks,
+    ).toEqual(marks);
+    again.webSocket!.close(1000, "test complete");
   });
 
   it("archives and restores a bot and its cobot, and moves an open tab to MiPi", async () => {
@@ -2498,6 +2693,7 @@ describe("chat application", () => {
         capabilities: [
           "activity",
           "approvals",
+          "bot.avatars",
           "bot.marks",
           "bot.personality",
           "bot.toolGroups",
@@ -2507,6 +2703,7 @@ describe("chat application", () => {
           "diagnostics",
           "history.search",
           "models.configure",
+          "plans",
           "plugs",
           "presence.visible",
           "run.control",
@@ -2542,6 +2739,7 @@ describe("chat application", () => {
               "forget",
               "web_fetch",
               "web_search",
+              "update_plan",
               "vault_list",
               "secret_get",
               "secret_request",
@@ -3809,7 +4007,7 @@ describe("the holds on session snapshots (MIPI-81)", () => {
       await seedSession(sessionId, createHarnessOptions(), async (harness) => {
         const mainId = (await harness.snapshot(Bots, BACKGROUND_CONTEXT))!.mainId!;
         await harness.commit(async (tx) => {
-          (await tx.doc(Proactive)).cap = { day, count: 50, noticeSent: true };
+          (await tx.doc(Proactive)).cap = { day, count: 100, noticeSent: true };
           Object.assign(await tx.doc(Spend), { day, spent: 2, lastTotal: 0, noticeDay: day });
           (await tx.doc(BotReplies)).pending = [
             { id: "answer:1", target: mainId, name: "Walker", text: "Done.", hop: 1 },
@@ -3821,7 +4019,7 @@ describe("the holds on session snapshots (MIPI-81)", () => {
       expect(await session.usageOf({ type: "usage.read" })).toEqual({
         ...lane,
         held: "spend-cap",
-        runs: { used: 50, cap: 50, defaultCap: 50 },
+        runs: { used: 100, cap: 100, defaultCap: 100 },
       });
 
       // Out of range is a refusal in the reply, and the connection stays.
@@ -3842,7 +4040,7 @@ describe("the holds on session snapshots (MIPI-81)", () => {
       }
       expect(await session.usageOf({ type: "usage.read" })).toMatchObject({
         ...lane,
-        runs: { cap: 50 },
+        runs: { cap: 100 },
       });
 
       expect(
@@ -3850,7 +4048,7 @@ describe("the holds on session snapshots (MIPI-81)", () => {
       ).toEqual({
         ...lane,
         held: "spend-cap",
-        runs: { used: 50, cap: 200, defaultCap: 50, custom: true },
+        runs: { used: 100, cap: 200, defaultCap: 100, custom: true },
       });
       // The spend cap still holds the reply; raising it lets everything go, and every tab hears it.
       session.frames.length = 0;
@@ -3864,7 +4062,7 @@ describe("the holds on session snapshots (MIPI-81)", () => {
         async () => {
           const { runs } = await session.usageOf({ type: "usage.read" });
           // The reply's delivery is a round: the count says it was admitted.
-          expect(runs.used).toBe(51);
+          expect(runs.used).toBe(101);
         },
         { timeout: 5_000 },
       );
@@ -3893,7 +4091,7 @@ describe("the holds on session snapshots (MIPI-81)", () => {
         dailySpendCap: { kind: "default" },
       });
       expect(reset).toMatchObject({ ...lane, held: "spend-cap" });
-      expect(reset.runs).toEqual({ used: 51, cap: 50, defaultCap: 50 });
+      expect(reset.runs).toEqual({ used: 101, cap: 100, defaultCap: 100 });
       session.socket.close(1000, "test complete");
     } finally {
       vi.unstubAllGlobals();

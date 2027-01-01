@@ -8,13 +8,16 @@
     "clean": "node scripts/clean.ts",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
-    "check": "oxfmt --check . && oxlint --deny-warnings && node scripts/stamp-version.ts --check && node scripts/ledger-cli.ts --check && node scripts/check-pi-env.ts && node scripts/check-boundaries.ts && node scripts/check-changesets.ts && wrangler types --env-file .dev.vars.example --include-runtime false --check && tsc && tsc -p tsconfig.client.json && tsc -p tsconfig.session.json && tsc -p tsconfig.scripts.json && node scripts/dry-run.ts",
+    "check": "oxfmt --check . && oxlint --deny-warnings && node scripts/stamp-version.ts --check && node scripts/ledger-cli.ts --check && node scripts/check-pi-env.ts && node scripts/check-boundaries.ts && node scripts/check-changesets.ts && wrangler types --env-file .dev.vars.example --include-runtime false --check && tsc && tsc -p tsconfig.client.json && tsc -p tsconfig.session.json && tsc -p tsconfig.scripts.json && tsc -p tsconfig.evals.json && tsc -p tsconfig.bench.json && node scripts/dry-run.ts",
     "deploy": "pnpm build && wrangler deploy",
     "dev": "vite",
     "preview": "vite preview",
     "test": "pnpm test:node && vitest --run",
-    "test:node": "node --test test/arch-map-scanner.node.ts test/arch-map.node.ts test/boundaries.node.ts test/choice-menu.node.ts test/provider-requests.node.ts test/sandbox-image-changed.node.ts test/ts-extract.node.ts test/wrangler-config.node.ts",
+    "test:node": "node --test bench/test/bench.node.ts bench/test/verdict.node.ts test/arch-map-scanner.node.ts test/arch-map.node.ts test/asking-evals.node.ts test/boundaries.node.ts test/choice-menu.node.ts test/plans-evals.node.ts test/plug-upgrade-changed.node.ts test/pr-target.node.ts test/provider-requests.node.ts test/sandbox-image-changed.node.ts test/sandbox-image.node.ts test/ts-extract.node.ts test/workflows.node.ts test/wrangler-config.node.ts",
+    "bench": "node bench/cli.ts",
     "eval:proactive": "node scripts/eval-proactive.ts",
+    "eval:asking": "node scripts/eval-asking.ts",
+    "eval:plans": "node scripts/eval-plans.ts",
     "changeset": "changeset",
     "lint": "oxlint --deny-warnings",
     "upgrade:pi": "node scripts/upgrade-pi.ts",
@@ -26,13 +29,15 @@
     "computers": "node scripts/computers.ts"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.11.0",
-    "@earendil-works/pi-ai": "1.11.0",
-    "@earendil-works/pi-durable": "1.11.0",
-    "@earendil-works/pi-schema": "1.11.0",
+    "@earendil-works/chord": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-durable": "1.12.0",
+    "@earendil-works/pi-schema": "1.12.0",
     "@fontsource-variable/inter": "5.3.1",
     "@fontsource-variable/manrope": "5.3.0",
+    "@modelcontextprotocol/client": "2.6.0",
     "@noble/hashes": "2.4.0",
+    "markdown-it": "15.2.1",
     "partysocket": "1.3.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
@@ -52,7 +57,8 @@
     "typescript": "7.0.2",
     "vite": "8.4.1",
     "vitest": "5.1.2",
-    "wrangler": "4.171.0"
+    "wrangler": "4.171.0",
+    "yaml": "2.9.1"
   },
   "engines": {
     "node": ">=22.19"

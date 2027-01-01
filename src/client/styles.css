@@ -20,18 +20,23 @@
   --line: light-dark(#e6e5ea, #303036);
   --soft: light-dark(#f1f0f4, #27272c);
   --sel: light-dark(#e7e6ec, #2e2e34);
-  --accent: light-dark(#4a41c4, #8078ee);
-  /* Filled buttons: in the dark, white on `--accent` would be too faint. */
-  --accent-fill: light-dark(#4a41c4, #5b50e8);
-  --accent-ink: #ffffff;
-  --link: light-dark(#4a41c4, #a9a2ff);
-  --link-hover: light-dark(#332b9e, #c4bfff);
+  /* MiPi's color until the session says otherwise: jade, as `colorsOf(JADE)` in `bot-colors.ts`. */
+  --bot-bubble: #c2e8da;
+  --bot-action: #63c2a0;
+  --bot-ink: #062a20;
+  --bot-text-on-light: #125240;
   --danger: light-dark(#b4261f, #ff8a80);
   --shadow-menu: 0 10px 30px rgb(0 0 0 / 18%);
   /* Settings, the Workbench and the forms (MIPI-130): group fills, row hover, and their marks. */
   --group: light-dark(#f4f4f6, #26262b);
   --hover: light-dark(#ececf0, #2c2c32);
   --waiting: light-dark(#c98a00, #e0a100);
+  /* The working bots' box and the approval cards (MIPI-228): flat, with one thin edge. */
+  --card: light-dark(#ffffff, #222226);
+  --card-edge: light-dark(rgb(0 0 0 / 13%), rgb(255 255 255 / 12%));
+  --card-line: light-dark(rgb(0 0 0 / 9%), rgb(255 255 255 / 10%));
+  --needs-you: light-dark(#b8431a, #ff8a66);
+  --warning: light-dark(#a86a00, #f0b429);
   --switch-on: #34c759;
   --meter: #3478f6;
   --meter-high: #f5a524;
@@ -44,6 +49,20 @@
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
+}
+
+/*
+ * A bot's color (MIPI-226), from the four `--bot-*` above: `chat-colors.ts` sets them on the page (MiPi's) and, with
+ * `data-bot-colors`, on the open chat and whatever it draws outside itself. Worked out again on each, since a variable
+ * made from others is settled where it is declared.
+ */
+:root,
+[data-bot-colors] {
+  --accent: light-dark(var(--bot-text-on-light), var(--bot-action));
+  --accent-fill: var(--bot-action);
+  --accent-ink: var(--bot-ink);
+  --link: var(--accent);
+  --link-hover: color-mix(in srgb, var(--link) 70%, var(--ink));
 }
 
 :root[data-theme="light"] {
@@ -329,11 +348,16 @@ textarea {
   transform: none;
 }
 
-/* The sidebar's rows. */
+/*
+ * The sidebar has two lines (MIPI-230): the wordmark, headings, avatars and icons all start on the first, as drawn, and
+ * every name on the second. The header's middle is the chat header's.
+ */
 .session-header {
   display: flex;
   align-items: center;
-  padding: 0.125rem 0 0.625rem 0.625rem;
+  block-size: 2rem;
+  margin-block: -0.125rem 0.625rem;
+  padding-inline-start: 0.625rem;
 }
 
 .session-header h1 {
@@ -347,20 +371,20 @@ textarea {
 
 .product-link {
   display: flex;
-  align-items: center;
-  gap: 0.625rem;
+  inline-size: fit-content;
   color: inherit;
   text-decoration: none;
 }
 
-/* The logo beside the wordmark: MiPi's own mark, at rest. */
-.mipi-logo {
+/* The wordmark, in the text's color even under the pointer. */
+.mipi-wordmark {
   display: block;
-  color: #fff;
-  inline-size: 1.625rem;
-  block-size: 1.625rem;
-  border-radius: 0.375rem;
-  background: linear-gradient(135deg, #5b50e8, #8a7bff);
+  flex: none;
+  block-size: 1.25rem;
+  aspect-ratio: 1845 / 746;
+  color: var(--ink);
+  /* The dots of the "i" rise above the capitals: this puts the capitals' middle on the header's. */
+  translate: 0 -2.6%;
 }
 
 .side-row,
@@ -380,16 +404,42 @@ textarea {
   transition: background 0.12s;
 }
 
-.side-row > svg {
+.side-row > svg,
+.side-chats .bot-link > svg {
   flex: none;
-  inline-size: 1rem;
-  block-size: 1rem;
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+  /* An icon's strokes start about 3px into its box: this puts the strokes, not the box, on the line. */
+  margin-inline: -0.1875rem 0.5625rem;
+}
+
+/* A face is wider than it is high; a Legacy mark fills its square, so it is drawn smaller to look the same size. */
+.bot-link .bot-mark:not(.bot-mark--face) {
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  margin-inline: 0.125rem;
+}
+
+/* Over the "+" and the dots below it. */
+.sidebar-hide {
+  margin-inline-end: -0.125rem;
+}
+
+/* The gear is drawn wider than the other icons. */
+.settings-toggle > svg {
+  margin-inline: -0.0625rem 0.4375rem;
 }
 
 .side-row--outlined {
+  padding-inline: calc(0.625rem - 1px);
   border: 1px solid var(--line);
   background: var(--bg);
   font-weight: 500;
+}
+
+/* Not the color of a link in a message. */
+.bot-link:hover {
+  color: inherit;
 }
 
 @media (hover: hover) {
@@ -468,12 +518,40 @@ textarea {
   transform: rotate(90deg);
 }
 
-/* A bot's cobots, branched under it (MIPI-136). */
+/* A bot's cobots, branched under it (MIPI-136): a line from the avatar's middle to each name. */
 .conversation-list .bot-cobots {
-  margin-block-start: 0.125rem;
-  margin-inline-start: 1.125rem;
-  padding-inline-start: 0.5rem;
+  --branch: 1.375rem;
+  gap: 0;
+  margin-block-end: 0.25rem;
+}
+
+.bot-cobots li {
+  position: relative;
+}
+
+.bot-cobots li::before,
+.bot-cobots li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: var(--branch);
   border-inline-start: 1px solid var(--line);
+  pointer-events: none;
+}
+
+.bot-cobots li::before {
+  inline-size: 0.75rem;
+  block-size: 50%;
+  border-block-end: 1px solid var(--line);
+}
+
+.bot-cobots li:not(:last-child)::after {
+  block-size: 100%;
+}
+
+.bot-cobots .bot-link {
+  min-block-size: 1.75rem;
+  padding-inline-start: 2.75rem;
 }
 
 .bot-cobots .bot-link:not([aria-current="page"], :hover) {
@@ -501,6 +579,15 @@ textarea {
 
 .side-chats .bot-link:not([aria-current="page"], :hover) {
   color: var(--muted);
+}
+
+/* Its word stands under the names. */
+.drawer-footer .connection-dot {
+  margin-inline-end: 1.0625rem;
+}
+
+.drawer-footer .connection-status {
+  gap: 0.625rem;
 }
 
 .drawer-footer {
@@ -592,18 +679,46 @@ textarea {
 }
 
 /*
- * A bot's mark (MIPI-39): the outer box takes the bot's state (the glow follows the shape, so it is a drop shadow
- * here), the face its look: a gradient in its hue, cut to its shape by a mask, with its letters, emoji or logo.
+ * A bot's mark: a face (MIPI-225) or a Legacy mark (MIPI-39), both in a square box. A face fills the box's width and
+ * sits in its middle. Its picture has air around the body for the tilt and hop, so it is drawn past the box.
  */
 .bot-mark {
-  --bot-hue: 246;
-
+  position: relative;
   flex: none;
   display: block;
-  inline-size: 1.375rem;
-  block-size: 1.375rem;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
 }
 
+.bot-face {
+  position: absolute;
+  inset-block-start: -25.6%;
+  inset-inline-start: -21.9%;
+  inline-size: 143.75%;
+  block-size: 143.75%;
+  transform-origin: 50% 79%;
+}
+
+.bot-face-body {
+  position: absolute;
+  inset: 0;
+  background: url("./avatars.webp") 0 0 / 800% 800%;
+}
+
+.bot-face-eyes {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: visible;
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+}
+
+/* A Legacy mark: the box takes the bot's state (the glow follows the shape, so it is a drop shadow here), the face its
+ * look: a gradient of its color, cut to its shape by a mask, with its letters, emoji or logo. */
 .bot-mark-face {
   display: grid;
   place-items: center;
@@ -612,12 +727,12 @@ textarea {
   overflow: hidden;
   background: linear-gradient(
     135deg,
-    hsl(var(--bot-hue) 82% 60%),
-    hsl(calc(var(--bot-hue) + 22) 92% 72%)
+    var(--mark-action),
+    color-mix(in srgb, var(--mark-action) 55%, var(--mark-bubble))
   );
-  color: var(--bot-ink, #fff);
+  color: var(--mark-ink);
   font-family: var(--font-names);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 700;
   line-height: 1;
   mask: var(--mark-shape) center / 100% 100% no-repeat;
@@ -668,7 +783,7 @@ textarea {
   font-size: 3rem;
 }
 
-/* The logo's "Mi", on MiPi's own mark and beside the wordmark. */
+/* The "Mi" on MiPi's own Legacy mark. */
 .mi-glyph {
   display: block;
   inline-size: 100%;
@@ -680,16 +795,16 @@ textarea {
 }
 
 .bot-mark--waiting {
-  filter: drop-shadow(0 0 0.125rem hsl(var(--bot-hue) 86% 62% / 85%));
+  filter: drop-shadow(0 0 0.125rem var(--mark-action));
 }
 
 @keyframes bot-breathe {
   0%,
   100% {
-    filter: drop-shadow(0 0 0 hsl(var(--bot-hue) 86% 60% / 0%));
+    filter: drop-shadow(0 0 0 transparent);
   }
   50% {
-    filter: drop-shadow(0 0 0.375rem hsl(var(--bot-hue) 86% 60% / 75%));
+    filter: drop-shadow(0 0 0.375rem var(--mark-action));
   }
 }
 
@@ -713,6 +828,14 @@ textarea {
 
 .bot-dot--unread {
   background: var(--accent);
+}
+
+/* The one status spelled out, in the menu and beside an open bot's name (MIPI-228). */
+.bot-needs-you {
+  flex: none;
+  color: var(--needs-you);
+  font-size: 0.75rem;
+  font-weight: 400;
 }
 
 @keyframes bot-dot-pulse {
@@ -820,6 +943,10 @@ textarea {
   font-size: 0.8125rem;
 }
 
+.conversation-state--needs-you {
+  color: var(--needs-you);
+}
+
 .conversation-tools {
   display: flex;
   gap: 0.25rem;
@@ -896,6 +1023,8 @@ textarea {
 .transcript {
   --turn-gap: 1rem;
 
+  /* Holds its visually hidden labels: outside it they make the page taller than the window, and a jump moves it. */
+  position: relative;
   min-block-size: 0;
   overflow-y: auto;
   overflow-anchor: none;
@@ -991,6 +1120,7 @@ textarea {
   outline: none;
   background: transparent;
   line-height: 1.6;
+  caret-color: var(--accent);
   resize: none;
   field-sizing: content;
 }
@@ -1072,7 +1202,7 @@ textarea {
 
 .send-button:hover:not(:disabled),
 .stop-button:last-child:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent-fill) 85%, black);
+  background: color-mix(in srgb, var(--accent-fill) 85%, white);
 }
 
 .send-button:disabled {
@@ -1122,7 +1252,6 @@ textarea {
   max-block-size: min(32dvh, 10rem);
   font-size: 17px;
   line-height: 26px;
-  caret-color: var(--accent);
   scrollbar-width: none;
 }
 
@@ -1474,6 +1603,7 @@ textarea {
   button:not(.text-button, .drawer-scrim),
   .side-row,
   .bot-link,
+  .bot-cobots .bot-link,
   .bot-profile > summary,
   .tool-fold > summary {
     min-block-size: var(--touch);
@@ -1672,6 +1802,11 @@ textarea {
   gap: var(--turn-gap);
 }
 
+/* What waits, apart from the messages above it or the reply being written. */
+:is(.transcript-list, .transcript-message) + .transcript-list {
+  margin-block-start: var(--turn-gap);
+}
+
 .transcript-turn {
   display: grid;
   gap: 0.625rem;
@@ -1778,7 +1913,7 @@ ul.diagnostics {
 /* An assistant reply's markdown (COD-190). */
 .markdown {
   display: grid;
-  gap: 0.5rem;
+  gap: 0.7em;
   min-inline-size: 0;
   /* A long unbroken word or code span wraps in every block, so it can't widen the transcript. */
   overflow-wrap: anywhere;
@@ -1793,57 +1928,242 @@ ul.diagnostics {
   white-space: normal;
 }
 
-.markdown h1,
-.markdown h2,
-.markdown h3,
-.markdown h4,
-.markdown h5,
-.markdown h6 {
+.markdown :is(h1, h2, h3, h4, h5, h6) {
   font-size: 1em;
+  font-weight: 600;
   line-height: 1.3;
+  letter-spacing: -0.012em;
+}
+
+/* A heading stands closer to what it opens than to what came before. */
+:is(.markdown, .markdown blockquote) > :is(h1, h2, h3, h4, h5, h6):not(:last-child) {
+  margin-block-end: -0.25em;
+}
+
+:is(.markdown, .markdown blockquote) > :is(h1, h2, h3, h4, h5, h6):not(:first-child) {
+  margin-block-start: 0.7em;
 }
 
 .markdown h1 {
-  font-size: 1.25em;
+  font-size: 1.2em;
 }
 
 .markdown h2 {
-  font-size: 1.125em;
+  font-size: 1.1em;
+}
+
+.markdown a {
+  font-weight: 450;
+  text-decoration: none;
+}
+
+.markdown :is(strong, th, h1, h2, h3, h4, h5, h6) a {
+  font-weight: inherit;
+}
+
+@media (hover: hover) {
+  .markdown a:hover {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.18em;
+  }
 }
 
 .markdown ul,
 .markdown ol {
-  padding-inline-start: 1.5rem;
+  padding-inline-start: 1.55em;
 }
 
 /* The transcript is itself a list: a reply's own first level starts over. */
-.markdown > ul {
+.markdown ul {
   list-style-type: disc;
 }
 
+/* The numbers and bullets step back, so the words lead. */
+.markdown li::marker {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.markdown li ul > li::marker {
+  font-size: 0.85em;
+}
+
 .markdown li + li {
-  margin-block-start: 0.125rem;
+  margin-block-start: 0.35em;
+}
+
+.markdown li > :is(ul, ol) {
+  margin-block: 0.35em 0.1em;
+  padding-inline-start: 1.1em;
+}
+
+/* A nested number or box needs more room than a bullet. */
+.markdown li > :is(ol, ul:has(> .markdown-task)) {
+  padding-inline-start: 1.55em;
+}
+
+/* The box stands where the bullet would. */
+.markdown-task {
+  position: relative;
+  list-style: none;
+}
+
+.markdown-box {
+  position: absolute;
+  inset-block-start: 0.15em;
+  inset-inline-start: -1.55em;
+  display: grid;
+  place-items: center;
+  inline-size: 1.18em;
+  block-size: 1.18em;
+  border: 1.5px solid color-mix(in srgb, var(--muted) 55%, transparent);
+  border-radius: 50%;
+}
+
+.markdown-box[aria-label="Done"] {
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--accent-ink);
+}
+
+.markdown-box svg {
+  inline-size: 0.7em;
+  block-size: 0.7em;
+  stroke-width: 3;
+}
+
+.markdown-done {
+  color: var(--muted);
 }
 
 .markdown code {
-  padding: 0.05em 0.3em;
-  border-radius: 0.25rem;
-  background: color-mix(in srgb, currentColor 8%, transparent);
-  font-size: 0.9em;
+  padding: 0.14em 0.42em;
+  border-radius: 0.375rem;
+  background: var(--soft);
+  font-size: 0.84em;
+}
+
+/* Inline code wraps only when it must: a short span stays whole, a long one breaks anywhere but keeps its chip. */
+.markdown :not(pre) > code {
+  overflow-wrap: anywhere;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.markdown code.markdown-code-short {
+  white-space: nowrap;
+}
+
+/* A table scrolls sideways inside the reply instead of widening the transcript. */
+.markdown-table {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  border: 1px solid var(--line);
+  border-radius: 0.875rem;
+}
+
+/* The table fills the reply and wraps its cells first; it scrolls only when its words can't fit. */
+.markdown table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375em;
+  line-height: 1.4;
+  /* Cells wrap at spaces only, so a version or a date stays on one line. */
+  overflow-wrap: normal;
+}
+
+.markdown th,
+.markdown td {
+  padding: 0.4rem 0.65rem;
+  vertical-align: top;
+  text-align: start;
+}
+
+.markdown th {
+  font-weight: 600;
+  white-space: nowrap;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+
+.markdown tr + tr td,
+.markdown tbody tr:first-child td {
+  border-block-start: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.markdown .markdown-align-left {
+  text-align: start;
+}
+
+.markdown .markdown-align-center {
+  text-align: center;
+}
+
+.markdown .markdown-align-right {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.markdown-code {
+  min-inline-size: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 0.875rem;
+  background: color-mix(in srgb, var(--soft) 40%, var(--bg));
+}
+
+.markdown-code-head {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0.5rem 0 0.875rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.markdown-code-head > :first-child {
+  flex: 1;
+}
+
+.markdown-code-head button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  min-block-size: 2rem;
+  padding: 0 0.375rem;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-weight: 500;
+}
+
+.markdown-code-head button:hover {
+  color: var(--ink);
+}
+
+.markdown-code-head svg {
+  inline-size: 0.875rem;
+  block-size: 0.875rem;
 }
 
 .markdown pre {
   max-inline-size: 100%;
+  margin: 0;
   overflow-x: auto;
   /* Code keeps its lines: it scrolls instead of wrapping. */
   overflow-wrap: normal;
-  padding: 0.625rem;
-  background: color-mix(in srgb, currentColor 5%, transparent);
+  padding: 0.125rem 0.875rem 0.875rem;
+  line-height: 1.5;
 }
 
 .markdown pre code {
   padding: 0;
   background: none;
+  font-size: 0.85em;
 }
 
 .markdown blockquote {
@@ -1877,6 +2197,173 @@ ul.diagnostics {
   opacity: 0.6;
 }
 
+/* A reminder in the chat (MIPI-241): its own message as one line, and what came of it, in MiPi's own words. All small
+   and quiet, but in the muted ink and never faded, since it must be read. */
+.reminder-line,
+.reminder-card,
+.reminder-change {
+  min-inline-size: 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.reminder-line > summary {
+  display: flex;
+  align-items: center;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  min-block-size: 1.75rem;
+  margin-inline-start: -0.375rem;
+  padding-inline: 0.375rem;
+  border-radius: 0.5rem;
+  list-style: none;
+  cursor: pointer;
+}
+
+.reminder-line > summary::-webkit-details-marker {
+  display: none;
+}
+
+.reminder-line > summary:hover {
+  background: var(--sel);
+}
+
+.reminder-line svg,
+.reminder-change svg {
+  flex: none;
+  inline-size: 0.9375rem;
+  block-size: 0.9375rem;
+}
+
+.reminder-line svg {
+  margin-inline-end: 0.5rem;
+}
+
+.reminder-name,
+.reminder-card-name > span:first-child {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reminder-time {
+  flex: none;
+  white-space: pre;
+}
+
+.reminder-text {
+  display: grid;
+  gap: 0.5rem;
+  margin-block-start: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.reminder-text p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.reminder-card {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+.reminder-change {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.reminder-change svg {
+  /* Centered on the first line. */
+  margin-block-start: calc((1lh - 0.9375rem) / 2);
+  color: var(--accent);
+}
+
+.reminder-change--warning svg {
+  color: var(--warning);
+}
+
+.reminder-card .reminder-change {
+  color: var(--ink);
+}
+
+.reminder-card-name {
+  display: flex;
+  min-inline-size: 0;
+  margin: 0;
+  /* Under the words, past the icon. */
+  padding-inline-start: 1.4375rem;
+}
+
+.reminder-details {
+  min-inline-size: 0;
+}
+
+.reminder-details > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.reminder-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.reminder-details-word {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.reminder-details > ul {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.5rem 0 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+/* In the card the line keeps its height on a phone too, and takes a touch from around it. */
+.reminder-card .reminder-details > summary {
+  position: relative;
+  min-block-size: 0;
+}
+
+.reminder-card .reminder-details > summary::after {
+  position: absolute;
+  inset: -0.625rem 0;
+  content: "";
+}
+
+/* In the card, which has an edge already: under its words. */
+.reminder-card .reminder-details > ul {
+  padding: 0 0 0 1.4375rem;
+  border: 0;
+}
+
+/* What it did belongs to it: closer than the next message is. */
+li:has(> .transcript-message--scheduled) + li {
+  margin-block-start: -0.75rem;
+}
+
+/* Close under its answer, whose own actions keep a row between them. */
+li:has(> .transcript-message--assistant .message-actions) + li > .reminder-details {
+  margin-block-start: -1.125rem;
+}
+
 /* ── The transcript's look (MIPI-129) ────────────────────────────────────────────────────────────────────── */
 
 .transcript-list > li {
@@ -1894,7 +2381,129 @@ ul.diagnostics {
   max-inline-size: 80%;
   padding: 0.625rem 1rem;
   border-radius: 1rem;
+  /* The pastel is light in the dark too, so everything on it is drawn as on a light page, in its ink. */
+  color-scheme: light;
+  --ink: var(--bot-ink);
+  --muted: color-mix(in srgb, var(--bot-ink) 80%, var(--bot-bubble));
+  --accent: var(--bot-ink);
+  --link: var(--bot-ink);
+  --link-hover: var(--bot-ink);
+  background: var(--bot-bubble);
+  color: var(--bot-ink);
+}
+
+/* From another bot, PiDu or a plug (MIPI-253): on the left, the name above, the bubble in the sender's pastel. */
+.message-from {
+  display: grid;
+  justify-items: start;
+  min-inline-size: 0;
+}
+
+:is(.message-from, .transcript-message--notice) + :is(.message-from, .transcript-message--notice) {
+  margin-block-start: 0.75rem;
+}
+
+/* A turn's own gap already keeps the messages it sent apart. */
+.transcript-turn > .message-from {
+  margin-block-start: 0;
+}
+
+.message-names {
+  display: flex;
+  max-inline-size: 80%;
+  /* Two long names go one under the other, not into two narrow columns. */
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0.25rem;
+  margin: 0 0 0.25rem 0.25rem;
+}
+
+.message-sender {
+  min-inline-size: 0;
+  padding: 0;
+  border-radius: 0.25rem;
+  background: none;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+button.message-sender {
+  position: relative;
+  min-block-size: 0;
+  color: var(--accent);
+}
+
+/* Small to look at, large enough for a finger. */
+button.message-sender::after {
+  position: absolute;
+  inset: -0.75rem -0.5rem -0.375rem;
+  content: "";
+}
+
+@media (hover: hover) {
+  button.message-sender:hover:not(:disabled) {
+    background: none;
+    text-decoration: underline;
+  }
+}
+
+.transcript-message--from {
+  max-inline-size: 80%;
+  min-inline-size: 0;
+  padding: 0.625rem 1rem;
+  border-radius: 1rem;
+  /* As the owner's bubble: light in the dark too, and everything on it in its ink. */
+  color-scheme: light;
+  --ink: var(--bot-ink);
+  --muted: color-mix(in srgb, var(--bot-ink) 80%, var(--bot-bubble));
+  --line: color-mix(in srgb, var(--bot-ink) 22%, var(--bot-bubble));
+  --soft: color-mix(in srgb, var(--bot-ink) 8%, var(--bot-bubble));
+  --accent: var(--bot-ink);
+  --link: var(--bot-ink);
+  --link-hover: var(--bot-ink);
+  background: var(--bot-bubble);
+  color: var(--bot-ink);
+}
+
+/* A sender with no color of its own. */
+.transcript-message--neutral {
+  color-scheme: inherit;
+  --ink: inherit;
+  --muted: inherit;
+  --line: inherit;
+  --soft: inherit;
+  --accent: inherit;
+  --link: inherit;
+  --link-hover: inherit;
   background: var(--soft);
+  color: var(--ink);
+}
+
+.transcript-message--notice {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.message-fold {
+  min-inline-size: 0;
+}
+
+.message-fold--closed {
+  max-block-size: 8lh;
+  overflow: hidden;
+}
+
+.message-fold--closed[data-long] {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 2lh), transparent);
+}
+
+.message-more {
+  justify-self: start;
+  color: var(--accent);
+  font-size: 0.8125rem;
 }
 
 .transcript-message--sending {
@@ -1910,7 +2519,6 @@ ul.diagnostics {
 }
 
 .transcript-message--system,
-.transcript-message--scheduled,
 .transcript-message--compaction,
 .transcript-message--reset,
 .transcript-message--event {
@@ -1935,8 +2543,8 @@ ul.diagnostics {
 }
 
 .message-actions--last,
-.transcript-message:hover > .message-actions,
-.transcript-message:focus-within > .message-actions {
+:is(.transcript-message, .message-from):hover > .message-actions,
+:is(.transcript-message, .message-from):focus-within > .message-actions {
   opacity: 1;
 }
 
@@ -2041,8 +2649,7 @@ ul.diagnostics {
   margin-block-start: 0.25rem;
 }
 
-.tool-execution pre,
-.markdown pre {
+.tool-execution pre {
   border-radius: 0.5rem;
 }
 
@@ -2065,8 +2672,24 @@ ul.diagnostics {
   font-size: 0.8125rem;
 }
 
+/* A provider's error can be one long word. */
+.transcript-note {
+  overflow-wrap: anywhere;
+}
+
 /* Touch sizes for the small controls in messages and a bot's details. */
 @media (pointer: coarse), (width < 44rem) {
+  /* A slim header with a full-size target: it takes the header's own padding first, so it stays off the code. */
+  .markdown-code-head button {
+    min-block-size: 2.25rem;
+  }
+
+  .markdown-code-head button::after {
+    position: absolute;
+    inset: -0.25rem -0.5rem calc(2.5rem - var(--touch)) -0.25rem;
+    content: "";
+  }
+
   .message-actions .icon-button {
     inline-size: var(--touch);
     min-block-size: var(--touch);
@@ -2079,6 +2702,8 @@ ul.diagnostics {
   .tool-fold > summary,
   .tool-output > summary,
   .bot-context > summary,
+  .reminder-line > summary,
+  .reminder-details > summary,
   .bot-profile-panel .bot-profile-tabs [role="tab"],
   .bot-profile-panel .detail-row .choice-trigger {
     min-block-size: var(--touch);
@@ -2093,8 +2718,9 @@ ul.diagnostics {
 
 .bot-purpose {
   margin: 0;
-  color: var(--muted);
-  white-space: pre-wrap;
+  color: var(--ink);
+  /* Its own line breaks, without the space that parts it from its label. */
+  white-space: pre-line;
 }
 
 .bot-purpose-label {
@@ -2104,6 +2730,33 @@ ul.diagnostics {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+/* One look and one left edge for every label in the panel (MIPI-230). */
+.bot-profile-panel :is(.section-label, .bot-purpose-label) {
+  padding-inline: 0;
+  color: var(--muted);
+  font-size: inherit;
+  font-weight: 600;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.bot-profile-panel .bot-personality {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.bot-profile-panel .bot-personality .vault-fields {
+  gap: 0.375rem;
+}
+
+.bot-profile-panel .bot-personality .detail-note {
+  padding: 0;
+}
+
+.bot-profile-panel .bot-personality .vault-actions {
+  margin-block-start: 0.375rem;
 }
 
 .bot-personality textarea {
@@ -2466,7 +3119,7 @@ kbd {
 }
 
 .primary-button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent-fill) 85%, black);
+  background: color-mix(in srgb, var(--accent-fill) 85%, white);
 }
 
 .new-bot-actions .primary-button {
@@ -2525,30 +3178,142 @@ kbd {
   padding-inline-start: 6.25rem;
 }
 
-.detail-tools {
-  display: grid;
-  gap: 0.5rem;
+/* What a bot can do (MIPI-228): one closed box, a row for each thing, its tools one tap further. */
+.can-do {
+  /* Its lines are cut to the panel's width: they never make the panel wider. */
+  contain: inline-size;
+  padding: 0 0.875rem;
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--card-edge);
+  font-size: 0.9375rem;
 }
 
-.detail-tools .section-label,
-.detail-tools .detail-note {
-  padding: 0;
-}
-
-.tool-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
+.can-do > h3 {
   margin: 0;
-  padding: 0;
+  padding-block-start: 0.6875rem;
+  font-size: inherit;
+}
+
+.can-do > p {
+  margin: 0;
+  padding-block-end: 0.6875rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.can-do summary {
+  display: flex;
+  align-items: center;
+  gap: 0.8125rem;
+  min-block-size: 3.25rem;
+  padding-block: 0.5rem;
+  line-height: 1.3;
+  list-style: none;
+  cursor: pointer;
+}
+
+.can-do > summary {
+  min-block-size: 3.5rem;
+}
+
+.can-do summary::-webkit-details-marker {
+  display: none;
+}
+
+.can-do summary > span {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.can-do strong {
+  font-weight: 600;
+}
+
+.can-do small {
+  display: block;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.can-do summary > svg {
+  flex: none;
+  inline-size: 1.1875rem;
+  block-size: 1.1875rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--accent);
+}
+
+.can-do summary > .can-do-chevron {
+  color: var(--muted);
+}
+
+.can-do-row > summary > .can-do-chevron {
+  inline-size: 0.9375rem;
+  block-size: 0.9375rem;
+}
+
+.can-do-row[open] > summary > .can-do-chevron,
+.can-do[open] > summary > .can-do-chevron {
+  transform: rotate(180deg);
+}
+
+.can-do-row,
+.can-do > .can-do-off {
+  border-block-start: 1px solid var(--card-line);
+}
+
+.can-do-row[open] small {
+  white-space: normal;
+}
+
+.can-do-row ul {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0 0 0.75rem 2rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  line-height: 1.45;
   list-style: none;
 }
 
-.tool-chips li {
-  padding: 0.25rem 0.75rem;
-  border-radius: 999px;
-  background: var(--soft);
+.can-do-row li strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.can-do > .can-do-off {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-block-size: 2.875rem;
+  padding: 0;
+}
+
+.can-do-off span {
+  flex: 1;
+}
+
+.can-do-off button {
+  min-block-size: var(--touch);
+  padding: 0 0 0 0.75rem;
+  background: none;
+  color: var(--accent);
   font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.can-do-off button:hover:not(:disabled) {
+  background: none;
+  color: var(--link-hover);
 }
 
 .detail-stats {
@@ -2622,118 +3387,123 @@ kbd {
   gap: 0.75rem;
 }
 
-/* The Look panel (MIPI-39, redrawn on MIPI-130): the mark, one group of Shape, Letters and Colour, then Reset. */
+/* A bot's Appearance (MIPI-225): its mark, Face or Legacy, shapes, a Legacy mark's letters, colors, then Reset. */
 .look-editor {
   display: grid;
-  gap: 14px;
+  /* Never wider than the page: the letters' field would push it out. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
 
+.look-editor > .ui-segmented {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  inline-size: 100%;
+}
+
+/* One height for both styles, so switching moves nothing below. A face's box is taller than it, all of it air. */
 .look-top {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.look-preview {
+  position: relative;
   display: grid;
-  flex: none;
-  place-items: center;
-  inline-size: 56px;
-  block-size: 56px;
+  place-content: center;
+  block-size: 96px;
 }
 
-.look-preview .bot-mark {
-  inline-size: 56px;
-  block-size: 56px;
+.look-top .bot-mark {
+  inline-size: 84px;
+  block-size: 84px;
 }
 
-.look-title {
-  display: grid;
-  flex: 1;
-  min-inline-size: 0;
-}
-
-.look-title strong {
-  overflow: hidden;
-  font-family: var(--font-names);
-  font-size: 16px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.look-title span {
-  color: var(--muted);
-  font-size: 13px;
+.look-top .bot-mark--face {
+  inline-size: 96px;
+  block-size: 96px;
 }
 
 .look-shuffle {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
   display: grid;
-  flex: none;
   place-items: center;
-  inline-size: 36px;
-  block-size: 36px;
+  inline-size: var(--touch);
+  block-size: var(--touch);
   min-block-size: 0;
   padding: 0;
   border-radius: 50%;
-  background: var(--group);
+  background: none;
+  color: var(--muted);
 }
 
-.look-group {
-  margin: 0;
+.look-rows {
+  display: grid;
+  gap: 5px;
 }
 
 .look-shapes {
-  display: flex;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
 }
 
 .look-shapes button {
   display: grid;
   place-items: center;
-  inline-size: 34px;
-  block-size: 34px;
+  block-size: 44px;
   min-block-size: 0;
   padding: 0;
-  border-radius: 10px;
-  background: none;
-}
-
-.look-shapes button[aria-pressed="true"] {
-  box-shadow: inset 0 0 0 2px var(--accent-fill);
+  border-radius: 12px;
+  background: var(--group);
 }
 
 .look-shapes .bot-mark {
-  inline-size: 22px;
-  block-size: 22px;
-  filter: none;
+  inline-size: 32px;
+  block-size: 32px;
 }
 
-.look-shapes button[aria-pressed="false"] .bot-mark {
-  opacity: 0.6;
+.look-shapes .bot-mark:not(.bot-mark--face) {
+  inline-size: 28px;
+  block-size: 28px;
 }
 
-.look-row .ui-field input,
-.look-row > input {
+.look-letters {
+  display: flex;
+  gap: 5px;
+}
+
+.look-letters > * {
+  block-size: 44px;
+  min-block-size: 0;
+  border: 0;
+  border-radius: 12px;
+  background: var(--group);
+  color: var(--ink);
+  font-size: 15px;
+}
+
+.look-letters > button {
+  flex: none;
+  min-inline-size: 44px;
+  padding: 0 14px;
+}
+
+.look-letters > input {
+  flex: 1;
+  min-inline-size: 0;
+  padding: 0 14px;
   font-family: var(--font-names);
-  font-weight: 600;
+  /* Never under 16px: an iPhone zooms into a smaller field. */
+  font-size: 16px;
 }
 
-.look-row input[aria-invalid="true"] {
+.look-letters > input[aria-invalid="true"] {
   color: var(--danger);
 }
 
-.ui-row.look-colour {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 10px;
-  padding-block: 12px;
-}
-
-.look-colour-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
+:is(.look-shapes, .look-letters) > :is([aria-pressed="true"], .is-picked) {
+  box-shadow:
+    0 0 0 2px var(--bg),
+    0 0 0 4px var(--ink);
 }
 
 .look-refusal {
@@ -2742,56 +3512,177 @@ kbd {
   font-size: 13px;
 }
 
-.look-hue-slider {
-  --bot-hue: 246;
-
-  inline-size: 100%;
-  block-size: 12px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  appearance: none;
-  background: linear-gradient(90deg in hsl longer hue, hsl(0 82% 60%), hsl(359 82% 60%));
+.look-colors {
+  container-type: inline-size;
 }
 
-.look-hue-slider::-webkit-slider-thumb {
-  inline-size: 22px;
-  block-size: 22px;
-  border: 3px solid #fff;
-  border-radius: 50%;
-  appearance: none;
-  background: hsl(var(--bot-hue) 82% 60%);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 30%);
-}
-
-.look-hue-slider::-moz-range-thumb {
-  inline-size: 16px;
-  block-size: 16px;
-  border: 3px solid #fff;
-  border-radius: 50%;
-  background: hsl(var(--bot-hue) 82% 60%);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 30%);
-}
-
+/* The dot is small, its target isn't. On a narrow phone the eight take two rows rather than shrink. */
 .look-swatches {
-  display: flex;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+
+@container (width < 340px) {
+  .look-swatches {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .look-swatches button {
-  inline-size: 24px;
-  block-size: 24px;
+  display: grid;
+  place-items: center;
+  block-size: 44px;
   min-block-size: 0;
   padding: 0;
-  border-radius: 50%;
-  background: hsl(var(--bot-hue) 70% 55%);
+  background: none;
 }
 
-.look-swatches button[aria-pressed="true"] {
+.look-swatches button::before {
+  inline-size: 28px;
+  block-size: 28px;
+  border-radius: 50%;
+  background: var(--swatch);
+  content: "";
+}
+
+.look-swatches button[aria-pressed="true"]::before {
   box-shadow:
     0 0 0 2px var(--bg),
-    0 0 0 4px var(--accent-fill);
+    0 0 0 4px var(--ink);
+}
+
+.look-hue-slider {
+  --track: linear-gradient(
+    90deg,
+    hsl(0 52% 68%),
+    hsl(15 59% 64%),
+    hsl(30 69% 65%),
+    hsl(45 80% 67%),
+    hsl(60 76% 66%),
+    hsl(75 71% 65%),
+    hsl(90 66% 64%),
+    hsl(105 61% 62%),
+    hsl(120 57% 61%),
+    hsl(135 52% 60%),
+    hsl(150 47% 58%),
+    hsl(165 44% 59%),
+    hsl(180 46% 62%),
+    hsl(195 48% 65%),
+    hsl(210 48% 68%),
+    hsl(225 47% 71%),
+    hsl(240 45% 74%),
+    hsl(270 45% 74%),
+    hsl(300 45% 74%),
+    hsl(330 45% 73%),
+    hsl(359 51% 68%)
+  );
+
+  display: block;
+  inline-size: 100%;
+  block-size: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  appearance: none;
+  background: none;
+}
+
+.look-hue-slider::-webkit-slider-runnable-track {
+  block-size: 14px;
+  border-radius: 7px;
+  background: var(--track);
+}
+
+.look-hue-slider::-moz-range-track {
+  block-size: 14px;
+  border-radius: 7px;
+  background: var(--track);
+}
+
+.look-hue-slider::-webkit-slider-thumb {
+  inline-size: 26px;
+  block-size: 26px;
+  margin-block-start: -6px;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  appearance: none;
+  background: var(--swatch);
+  box-shadow: 0 1px 6px rgb(0 0 0 / 40%);
+}
+
+.look-hue-slider::-moz-range-thumb {
+  inline-size: 20px;
+  block-size: 20px;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  background: var(--swatch);
+  box-shadow: 0 1px 6px rgb(0 0 0 / 40%);
+}
+
+/* The editor's own gap is the space around it, and what a choice does is read in full. */
+.look-chat-color .ui-caption {
+  margin-block: 0 6px;
+}
+
+.look-chat-color .ui-row-detail {
+  white-space: normal;
+}
+
+.look-preview {
+  display: grid;
+  gap: 12px;
+  padding: 14px 12px;
+  border-radius: 16px;
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 15px;
+}
+
+/* On a wide screen the chat itself is beside it. */
+@media (width >= 44rem) {
+  .look-preview {
+    display: none;
+  }
+}
+
+.look-preview > p {
+  justify-self: end;
+  margin: 0;
+  padding: 8px 14px;
+  border-radius: 19px;
+  background: var(--bot-bubble);
+  color: var(--bot-ink);
+}
+
+.look-preview > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  block-size: 44px;
+  padding-inline: 16px 6px;
+  border-radius: 22px;
+  background: var(--box);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.look-preview > div > span {
+  display: grid;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: 50%;
+  background: var(--bot-action);
+  color: var(--bot-ink);
+}
+
+/* Before a choice of color, the color. */
+.pick-swatch {
+  flex: none;
+  inline-size: 20px;
+  block-size: 20px;
+  border-radius: 50%;
+  /* Straw and sand are pale on a white row. */
+  box-shadow: inset 0 0 0 1px light-dark(rgb(0 0 0 / 12%), transparent);
 }
 
 .look-foot {
@@ -2807,17 +3698,15 @@ kbd {
   font-size: 13px;
 }
 
-@media (pointer: coarse), (width < 44rem) {
-  .look-shapes button,
-  .look-shuffle {
-    inline-size: var(--touch);
-    block-size: var(--touch);
-  }
+/* New bot on a wide screen: the face beside its shapes and colors. */
+.new-bot-look {
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+}
 
-  .look-swatches button {
-    inline-size: 32px;
-    block-size: 32px;
-  }
+.new-bot-look .look-rows {
+  inline-size: 100%;
 }
 
 /* Activity and Settings, together: no box of their own, so each keeps its place in the workspace grid. */
@@ -3026,61 +3915,369 @@ kbd {
   font-weight: 500;
 }
 
-/* The bots working for the open chat (MIPI-157 PR 4), one row each. Many scroll, so the chat keeps its room. */
+/*
+ * The bots working for the open chat (MIPI-157, MIPI-228): one flat box above the message box and as wide, a row each.
+ * Many scroll, so the chat keeps its room.
+ */
+.worker-box,
+.worker-strip--page {
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--card);
+  /* A real border: a row that sticks would cover an inset line. */
+  border: 1px solid var(--card-edge);
+}
+
+.worker-box {
+  flex: none;
+  inline-size: min(100% - 2rem - var(--safe-left) - var(--safe-right), 45rem);
+  margin: 0.375rem auto 0.5rem;
+}
+
+/* One line for everything at work (MIPI-245). */
+.worker-box > .worker-slim {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  inline-size: 100%;
+  block-size: 36px;
+  min-block-size: 36px;
+  padding: 0 12px;
+  border-radius: 13px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13.5px;
+  text-align: start;
+}
+
+/* Open, it ends in the line above the rows. */
+.worker-box > .worker-slim[aria-expanded="true"] {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.worker-box > .worker-slim:active:not(:disabled) {
+  transform: none;
+}
+
+.worker-box > .worker-slim:focus-visible {
+  outline-offset: -2px;
+}
+
+.worker-slim-text {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worker-slim-text strong {
+  font-weight: 600;
+}
+
+.worker-slim-title,
+.worker-slim-count,
+.worker-slim-more {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.worker-slim-count,
+.worker-slim-more {
+  flex: none;
+}
+
+.worker-slim-more {
+  padding: 1px 7px;
+  border-radius: 9px;
+  background: var(--group);
+}
+
+.worker-slim-chevron {
+  flex: none;
+  inline-size: 14px;
+  block-size: 14px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@media (hover: hover) {
+  .worker-box > .worker-slim:hover:not(:disabled) {
+    background: var(--hover);
+  }
+}
+
+@media (pointer: coarse), (width < 44rem) {
+  .worker-box > .worker-slim {
+    block-size: 44px;
+    min-block-size: 44px;
+  }
+}
+
 .worker-strip {
-  display: grid;
-  inline-size: min(calc(100% - 2rem), 45rem);
-  max-block-size: 11rem;
-  margin: 0.375rem auto;
+  /* Room for one open plan, never most of a small screen. */
+  max-block-size: min(16rem, 40dvh);
+  margin: 0;
   padding: 0;
   overflow-y: auto;
-  border-radius: 18px;
-  background: var(--group);
+  overscroll-behavior: contain;
+  font-size: 14px;
+  line-height: 1.35;
   list-style: none;
 }
 
 .worker-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 8px 7px 14px;
-  color: var(--ink);
-  font-size: 14px;
+  min-block-size: 52px;
+  padding: 0 2px 0 12px;
 }
 
-.worker-row + .worker-row {
-  border-block-start: 1px solid var(--line);
+.worker-item + .worker-item {
+  border-block-start: 1px solid var(--card-line);
+}
+
+.worker-mark {
+  flex: none;
+  inline-size: 18px;
+  block-size: 18px;
+}
+
+.worker-mark circle {
+  stroke: light-dark(rgb(0 0 0 / 18%), rgb(255 255 255 / 22%));
+}
+
+.worker-mark path {
+  stroke: var(--accent);
+}
+
+.worker-mark--working {
+  animation: worker-turn 1.1s linear infinite;
+}
+
+/* As wide as the ring, so every name starts on one line. */
+.worker-mark--approval {
+  background: radial-gradient(circle, var(--waiting) 4px, transparent 4.5px);
+}
+
+@keyframes worker-turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .worker-mark--working {
+    animation: none;
+  }
 }
 
 .worker-row-text {
   display: grid;
   flex: 1;
   min-inline-size: 0;
+  margin-inline-start: 9px;
 }
 
-.worker-row-task,
-.worker-row-now {
+.worker-row-now,
+.worker-row-task {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.worker-row-now {
+.worker-row-now strong {
+  font-weight: 600;
+}
+
+.worker-row-task {
   color: var(--muted);
+  font-size: 12px;
+}
+
+/* A row's text opens its plan (MIPI-174): the whole of it, so it's easy to hit. */
+.worker-row > .worker-row-plan {
+  flex: 1;
+  justify-content: flex-start;
+  min-inline-size: 0;
+  block-size: auto;
+  min-block-size: 52px;
+  margin-inline-start: -12px;
+  padding: 0 0 0 12px;
+  border-radius: 14px;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+/* With no buttons after it, it keeps the box's own margin. */
+.worker-row > .worker-row-plan:last-child {
+  padding-inline-end: 12px;
+}
+
+/* As wide as the box: shrinking it moves every word. */
+.worker-row > .worker-row-plan:active:not(:disabled) {
+  transform: none;
+}
+
+/* The box scrolls, so a ring outside its rows would be cut off. */
+.worker-row > button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* A long list scrolls under its own row, which closes it. */
+.worker-item:has(> .plan-list) > .worker-row {
+  position: sticky;
+  inset-block-start: 0;
+  background: var(--card);
+}
+
+.worker-mark--done {
+  fill: none;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.plan-steps {
+  margin: 0;
+  padding: 0 14px 0 39px;
   font-size: 13px;
+  list-style: none;
+}
+
+.plan-updated {
+  margin: 0;
+  padding: 4px 14px 10px 39px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* On the Workbench's page the rows take the room they need, and the page scrolls. */
+.worker-strip.worker-strip--page {
+  max-block-size: none;
+  overflow: hidden;
+}
+
+.worker-strip--page .worker-item > .worker-row {
+  position: static;
+}
+
+.plan-step {
+  display: flex;
+  gap: 9px;
+  padding-block: 4px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.plan-step--in_progress {
+  color: var(--ink);
+}
+
+.plan-step--cancelled > span:last-child {
+  text-decoration: line-through;
+}
+
+.plan-tick {
+  flex: none;
+  inline-size: 15px;
+  block-size: 15px;
+  margin-block-start: 1px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.plan-dot {
+  flex: none;
+  inline-size: 7px;
+  block-size: 7px;
+  margin: 5px 4px 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.4px currentColor;
+}
+
+.plan-step--in_progress .plan-dot {
+  background: var(--accent);
+  box-shadow: none;
+}
+
+/* Words and a mark alone: no fill, but a finger's size. */
+.worker-row > button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  block-size: 44px;
+  min-block-size: 44px;
+  background: none;
+}
+
+.worker-row > .worker-row-open {
+  gap: 1px;
+  min-inline-size: 40px;
+  padding: 0 4px 0 8px;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.worker-row-open .ui-chevron {
+  inline-size: 13px;
+  block-size: 13px;
+  color: inherit;
+}
+
+.worker-row > .worker-row-stop {
+  inline-size: 40px;
+  padding: 0;
+  color: var(--muted);
+}
+
+.worker-row-stop svg {
+  inline-size: 11px;
+  block-size: 11px;
+}
+
+@media (hover: hover) {
+  .worker-row > button:hover:not(:disabled) {
+    background: none;
+    color: var(--ink);
+  }
+}
+
+.worker-strip--own {
+  padding-block-start: 6px;
+}
+
+/* Straight lines above and below it: its focus ring follows them. */
+.worker-box .worker-row > .worker-row-plan {
+  border-radius: 0;
+}
+
+.worker-box .worker-strip {
+  border-block-start: 1px solid var(--card-line);
+}
+
+@media (width >= 44rem) {
+  .worker-box {
+    inline-size: min(45rem, 100% - 3rem);
+  }
 }
 
 @media (width < 44rem) {
-  .worker-strip {
-    max-block-size: 8.5rem;
-  }
-
-  .worker-row {
-    gap: 8px;
-  }
-
-  .worker-row .ui-pill {
-    padding: 0 12px;
+  .worker-box {
+    inline-size: calc(100% - 24px - var(--safe-left) - var(--safe-right));
+    margin-block: 6px 8px;
   }
 }
 
@@ -3327,129 +4524,30 @@ kbd {
   list-style: none;
 }
 
-.approval-cards--chat {
-  max-block-size: min(21rem, 46dvh);
-  margin-inline: auto;
-  inline-size: min(100%, 47rem);
-  padding: 0.5rem calc(1rem + var(--safe-right)) 0.625rem calc(1rem + var(--safe-left));
-  overflow: auto;
-}
-
-.approval-card {
-  display: grid;
-  gap: 6px;
-  padding: 14px 16px;
-  border-radius: 16px;
-  background: var(--group);
-  overflow-wrap: anywhere;
-}
-
-.approval-choice {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 12px;
-}
-
-/* On a card, the segment's own fill would vanish: it takes the page's. */
-.approval-choice .ui-segmented {
-  background: var(--bg);
-}
-
-.missing-secret-card form > fieldset {
-  min-width: 0;
-  padding: 0;
-  border: 0;
-}
-
-.missing-secret-card .approval-actions {
-  flex-wrap: wrap;
-}
-
-/* The login card (MIPI-117): the site in full, in monospace, so a look-alike address stands out. A form card gets more
-   room than a yes/no card, so Sign in is in reach on a phone without scrolling inside the card list. */
-.approval-cards--chat:has(.login-request-card) {
+/* As wide as the message box under it. A card taller than the room scrolls in here, its facts and buttons with it. */
+.conversation-view > .approval-cards--chat {
+  /* The chat above gives up its room first, then these: the message box stays on the screen, also over a keyboard. */
+  flex: 0 1 auto;
+  min-block-size: 0;
   max-block-size: min(38rem, 74dvh);
+  margin-inline: auto;
+  inline-size: min(100%, 48rem);
+  padding: 0.5rem max(1.5rem, var(--safe-right)) 0.625rem max(1.5rem, var(--safe-left));
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
-/* What is picked and the buttons stay in view with the text that explains them. */
-.approval-cards--chat:has(.approval-choice) {
-  max-block-size: min(32rem, 74dvh);
+@media (width < 44rem) {
+  .conversation-view > .approval-cards--chat {
+    padding-inline: calc(12px + var(--safe-left)) calc(12px + var(--safe-right));
+  }
 }
 
-.login-request-card form > fieldset {
-  min-width: 0;
-  padding: 0;
-  border: 0;
-}
-
-.login-request-card .approval-actions {
-  flex-wrap: wrap;
-}
-
-/* The browser cards (MIPI-118): a "needs you" card has three buttons (Cancel, Done, Open Browser), so on a narrow phone
-   they wrap rather than squeeze. */
-.approval-card--browser .approval-actions {
-  flex-wrap: wrap;
-}
-
-.login-request-site {
-  display: grid;
-  gap: 0.125rem;
-}
-
-.login-request-paths ul {
-  margin: 0.25rem 0 0;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  gap: 0.25rem;
-}
-
-.login-request-paths code {
-  font-family: var(--mono);
-  overflow-wrap: anywhere;
-}
-
-.login-request-site code {
-  font-family: var(--mono);
-  font-size: 1.05rem;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.login-request-card label:not(.vault-check) {
-  display: block;
-  min-inline-size: 0;
-  font-size: 0.875rem;
-  font-weight: 600;
-}
-
-.login-request-card input:not([type="checkbox"], [type="hidden"]),
-.login-request-card .choice-trigger--field {
-  display: block;
-  inline-size: 100%;
-  min-inline-size: 0;
-  min-block-size: var(--touch);
-  margin-block-start: 0.25rem;
-  padding: 0.5rem 0.75rem;
-  border: 0;
-  border-radius: 10px;
-  background: var(--bg);
-  color: var(--ink);
-  /* 16px or more, so phones don't zoom into the field. */
-  font-size: 1rem;
-  font-weight: 400;
-}
-
-.login-request-card .choice-trigger--field {
-  display: flex;
-}
-
-.login-request-card .vault-check {
-  min-block-size: var(--touch);
-  font-size: 0.9rem;
+/* A phone on its side with the keyboard up has room for one: the card being filled in, not the message box. */
+@media (height < 24rem) {
+  .conversation-view:has(.approval-cards--chat :is(input, select, textarea):focus) > .prompt-bar {
+    display: none;
+  }
 }
 
 /* Vault (COD-256) */
@@ -3649,6 +4747,8 @@ kbd {
 
 .models-editor {
   display: grid;
+  /* Not wider than the page: a long model line is cut off instead of pushing every control off a phone (MIPI-205). */
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.75rem;
 }
 

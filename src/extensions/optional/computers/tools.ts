@@ -16,7 +16,7 @@
  *   (MIPI-164). MiPi and purpose bots only. Removing one, pairing, revoking and the switches stay in Settings.
  *
  * Every call is checked when it is made, never by changing the tool list (the prompt prefix stays cached): only on the
- * owner's own turns (a reminder, a wake, the relay or another bot is refused, with no card), only while Computers is
+ * owner's own turns, passed on by another bot or not (a reminder, a wake or the relay is refused, with no card), only while Computers is
  * on, only on a PC that is online. What a PC says is untrusted (`untrustedTools`), and a chat that read it holds
  * private data from `computer:<id>` (the egress lock, MIPI-119), so a later call that could carry it out asks first.
  *
@@ -122,7 +122,7 @@ export const runtimeAccess: AccessOf = (api) => {
 };
 
 export const NOT_OWNER_TURN =
-  "Not done: the owner's computers are used only on the owner's own turns, never from a reminder, a wake, the relay or another bot.";
+  "Not done: the owner's computers are used only on the owner's own turns, never from a reminder, a wake or the relay, also through another bot.";
 export const COBOT_REFUSAL =
   "Not done: only MiPi or a purpose bot helps set up the owner's computers, never a cobot or a side chat.";
 export const NOT_RUNNING = "Not done: computers aren't running on this MiPi right now.";

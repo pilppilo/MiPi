@@ -86,10 +86,16 @@ import {
 } from "./vault-connector.ts";
 import { ConversationMeta } from "./conversations.ts";
 import { connectorsOf } from "./connectors.ts";
-import type { Origins, RunInput } from "./origin.ts";
+import { type Origins, ownersOwn, ownersRun } from "./origin.ts";
 import { contextTouched, runTouched, untrustedToolNames } from "./untrusted.ts";
 import { type PrivateOriginEntry, readOriginEntries } from "./egress-lock.ts";
-import { clampRawBytes, FETCH_TIMEOUT_MS, MAX_REDIRECTS, readCapped } from "./outbound.ts";
+import {
+  clampRawBytes,
+  FETCH_TIMEOUT_MS,
+  MAX_REDIRECTS,
+  readCapped,
+  type SendWatch,
+} from "./outbound.ts";
 import { normalHost } from "./settings.ts";
 import { type DiagSink, NOOP_DIAG } from "./diag.ts";
 import {
@@ -299,6 +305,8 @@ export type BrowserSignInResult =
       readonly account?: string;
       readonly host: string;
       readonly path: string;
+      /** Why it asks, for the log (MIPI-206). */
+      readonly reason: VaultAskReason;
     }
   | {
       readonly kind: "signed-in";
@@ -362,8 +370,8 @@ export interface SecretCall {
   /**
    * The owner allowed this change (a `POST`) outright in the calling extension's settings, as a tool set to Allow, so
    * it goes without a card. Only for a change: a read follows the secret's access as always. The vault still checks
-   * everything else, asks when it would carry private data to another host (MIPI-119) or under "Always ask"
-   * (`approve`), and audits it under the caller's tool name.
+   * everything else, asks under "Always ask" (`approve`), or when an external turn (the relay, also through a bot) would carry
+   * private data to another host (MIPI-119, MIPI-233), and audits it under the caller's tool name.
    *
    * The contract a caller takes on by setting this: the owner's own setting in that extension already pinned both the
    * destination (an address the owner typed, such as a plug's URL) and the action (one named tool). So it stands in
@@ -372,6 +380,13 @@ export interface SecretCall {
    * this exact destination and action, never from anything the model or a server chose.
    */
   readonly allowlisted?: boolean;
+  /**
+   * The call only reads, though it is a `POST` (MIPI-199): set only when core's decider let it run (`permissionOf`),
+   * never from what a server or the model says. It goes without a card, also while the chat holds private data; "Always
+   * ask" still asks, every other check still applies, and it is audited. As with `allowlisted`, the owner already
+   * approved the destination.
+   */
+  readonly reads?: boolean;
   /**
    * The caller connected this secret as an OAuth sign-in and expects one (MIPI-139). An OAuth item refuses any call
    * without it, so the generic secret tools (which never set it) can't use one; and a call with it refuses any other
@@ -1784,12 +1799,13 @@ export class Vault implements AgentVault, EphemeralRows {
    * the ask: a call that must ask returns `ask` unless `approved` (the owner said yes; the tool calls again, and every
    * check runs again). Then the value is decrypted, put in the policy's header, and sent with redirects followed by
    * hand, each hop checked again; a hop to another host refuses and the secret goes nowhere else. The response, its
-   * headers and any error are scrubbed. Every outcome but `ask` writes an audit row.
+   * headers and any error are scrubbed. Every outcome but `ask` writes an audit row. `watch` hears when the request
+   * itself goes out, after all of that.
    */
   fetchWithSecret(
     call: SecretCall,
     caller: SecretCaller,
-    options: { readonly approved?: boolean } = {},
+    options: { readonly approved?: boolean; readonly watch?: SendWatch } = {},
   ): Promise<SecretFetchResult> {
     return this.#fetchWithSecret(call, { kind: "bot", ...caller }, options);
   }
@@ -1872,6 +1888,7 @@ export class Vault implements AgentVault, EphemeralRows {
           ...(account === undefined ? {} : { account }),
           host: passed.host,
           path: passed.path,
+          reason: passed.reason,
         };
       }
       // A gate never sends: fail closed should that change.
@@ -2150,6 +2167,7 @@ export class Vault implements AgentVault, EphemeralRows {
                     : { targetSourceId: call.targetSourceId }),
                   ...(call.sharePolicy === undefined ? {} : { sharePolicy: call.sharePolicy }),
                 },
+                call.reads === true && method === "POST",
               );
     const decision = reason === undefined ? "allow" : "ask";
     // The login card is the owner's first-use approval of its site for the run that asked (MIPI-117): reads there go
@@ -2402,7 +2420,7 @@ export class Vault implements AgentVault, EphemeralRows {
           readonly tool: string;
           readonly ownHosts: readonly string[];
         },
-    options: { readonly approved?: boolean },
+    options: { readonly approved?: boolean; readonly watch?: SendWatch },
   ): Promise<SecretFetchResult> {
     const method = call.method.toUpperCase();
     const { host, path } = where(call.url);
@@ -2455,6 +2473,7 @@ export class Vault implements AgentVault, EphemeralRows {
         stored,
         refuse,
         (result) => this.#settle(result, allowed, audit),
+        options.watch,
       );
     }
     const resolved = await this.#resolveValue(passed, decrypted, refuse);
@@ -2499,6 +2518,7 @@ export class Vault implements AgentVault, EphemeralRows {
         (text) => scrub(text, pattern, info.id),
         undefined,
         readScope,
+        options.watch,
       );
       // Only a login's session can be signed out; a header secret never gets here.
       return settle(
@@ -2603,6 +2623,7 @@ export class Vault implements AgentVault, EphemeralRows {
           statusMeansSignedOut: kept !== undefined,
         },
         readScope,
+        options.watch,
       );
       if (result.kind !== "signed-out") return settle(result, login);
       this.#sessions.drop(info.id);
@@ -2634,6 +2655,7 @@ export class Vault implements AgentVault, EphemeralRows {
     settle: (
       result: Extract<SecretFetchResult, { kind: "response" | "failed" }>,
     ) => Promise<SecretFetchResult>,
+    watch?: SendWatch,
   ): Promise<SecretFetchResult> {
     let tokens = readOAuthTokens(stored);
     if (tokens === undefined) return refuse(`${info.name}'s stored sign-in is unreadable`);
@@ -2665,7 +2687,18 @@ export class Vault implements AgentVault, EphemeralRows {
       inject: { header: "Authorization", template: "Bearer {}" },
     };
     const send = async (token: string) => {
-      const result = await this.#send(call, method, url, bearer, ownHosts, token, clean);
+      const result = await this.#send(
+        call,
+        method,
+        url,
+        bearer,
+        ownHosts,
+        token,
+        clean,
+        undefined,
+        undefined,
+        watch,
+      );
       // Only a login's session can be signed out; a bearer token never gets here.
       return result.kind === "signed-out"
         ? { kind: "failed" as const, reason: "signed out" }
@@ -2675,6 +2708,7 @@ export class Vault implements AgentVault, EphemeralRows {
     // A 401 may mean the token ended early or was revoked: renew once and send again. A request the server refused
     // for its sign-in was never carried out, so sending it again does nothing twice.
     if (result.kind === "response" && result.status === 401 && tokens.refreshToken !== undefined) {
+      await watch?.turnedAway();
       const renewed = await renew(true);
       if (renewed.kind === "refused") return refuse(clean(`${info.name}: ${renewed.reason}`));
       result = await send(renewed.tokens.accessToken);
@@ -3476,9 +3510,12 @@ export class Vault implements AgentVault, EphemeralRows {
     },
     /** A login card's read paths, when they are why this read goes unasked (MIPI-119): every hop stays inside them. */
     readScope?: readonly string[],
+    watch?: SendWatch,
   ): Promise<
     Extract<SecretFetchResult, { kind: "response" | "failed" }> | { readonly kind: "signed-out" }
   > {
+    // Before the deadline starts: what it stores is no part of the site's time to answer.
+    await watch?.sending();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error("timeout")), this.#timeoutMs);
     const failed = (reason: string) => ({ kind: "failed" as const, reason: clean(reason) });
@@ -3514,6 +3551,8 @@ export class Vault implements AgentVault, EphemeralRows {
           const out = signedOut(response, url, session.login, method);
           if (out === "redirect" || (out === "status" && session.statusMeansSignedOut)) {
             await response.body?.cancel().catch(() => undefined);
+            // A 401 ran nothing. A redirect to the login page may come after the work was done.
+            if (out === "status") await watch?.turnedAway();
             return { kind: "signed-out" };
           }
         }
@@ -3971,9 +4010,6 @@ export async function resolveBotId(
   }
 }
 
-const ownersOwn = (authority: RunInput["authority"]): boolean =>
-  authority === "owner" || authority === "owner-automated";
-
 const hostsOfEntries = (entries: readonly PrivateOriginEntry[]): string[] =>
   [...new Set(entries.map(({ host }) => host))].sort();
 
@@ -4013,7 +4049,7 @@ export async function turnFacts(
     untrustedRun: await contextTouched(tx, conversationId, untrustedTools, callId),
     nonOwnerInput: inputs.length === 0 || inputs.some(({ authority }) => authority !== "owner"),
     // Fails closed (MIPI-154): an input whose registration names no authority counts as external, automated or not.
-    externalInput: inputs.length === 0 || inputs.some(({ authority }) => !ownersOwn(authority)),
+    externalInput: !ownersRun(inputs),
     externalSources: [
       ...new Set(
         inputs.filter(({ authority }) => !ownersOwn(authority)).map(({ origin }) => origin.source),

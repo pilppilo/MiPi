@@ -24,7 +24,12 @@ import {
 } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApprovalSummaryDoc, approvalsIn, resolveApproval } from "../src/agent/approvals.ts";
+import {
+  ApprovalSummaryDoc,
+  approvalsIn,
+  loggedCard,
+  resolveApproval,
+} from "../src/agent/approvals.ts";
 import { createBot, createSideChat } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { admitChecked } from "../src/agent/admission.ts";
@@ -45,13 +50,15 @@ import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { plugsExtension } from "../src/extensions/optional/plugs/index.ts";
 import {
   findAnswer,
-  forgetSession,
-  listTools,
   type McpHttpReply,
   type McpPost,
-  mcpRequest,
   publicPost,
 } from "../src/extensions/optional/plugs/mcp.ts";
+import {
+  forgetSession,
+  listTools,
+  mcpRequest,
+} from "../src/extensions/optional/plugs/sdk/mcp-client.ts";
 import { shapeResult } from "../src/extensions/optional/plugs/tools.ts";
 import {
   argumentProblem,
@@ -88,7 +95,11 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       required: ["action"],
-      properties: { action: { type: "string" }, id: { type: "string" } },
+      properties: {
+        action: { type: "string" },
+        id: { type: "string" },
+        target: { type: "string", format: "uri" },
+      },
     },
   },
   { name: "ping", description: "Ping", inputSchema: { type: "object" } },
@@ -249,6 +260,7 @@ describe("the MCP client", () => {
     forgetSession(key);
     const outcome = await mcpRequest(
       key,
+      URL_,
       direct(server.handle),
       "tools/call",
       { name: "ping", arguments: {} },
@@ -258,9 +270,11 @@ describe("the MCP client", () => {
     );
     expect(outcome).toMatchObject({ kind: "result", protocolVersion: "2025-06-18" });
     expect(server.seen.map(({ method }) => method)).toEqual([
+      "server/discover",
       "initialize",
       "notifications/initialized",
       "tools/call",
+      // It just spoke an older protocol: not asked for the newest again (MIPI-274).
       "initialize",
       "notifications/initialized",
       "tools/call",
@@ -269,15 +283,15 @@ describe("the MCP client", () => {
     expect(call.headers.get("MCP-Protocol-Version")).toBe("2025-06-18");
     expect(call.headers.get("Accept")).toBe("application/json, text/event-stream");
     expect(call.headers.get("X-Workspace")).toBe("acme");
-    expect(server.seen[0]!.body.params).toMatchObject({
+    expect(server.seen[1]!.body.params).toMatchObject({
       capabilities: {},
       protocolVersion: "2025-11-25",
     });
 
     // A session kept: the next request goes straight to the call.
-    await mcpRequest(key, direct(server.handle), "tools/call", { name: "ping" });
+    await mcpRequest(key, URL_, direct(server.handle), "tools/call", { name: "ping" });
     expect(server.seen.at(-1)!.method).toBe("tools/call");
-    expect(server.seen).toHaveLength(7);
+    expect(server.seen).toHaveLength(8);
   });
 
   it("refuses an unknown protocol version, the older transport, and a refused sign-in, plainly", async () => {
@@ -286,6 +300,7 @@ describe("the MCP client", () => {
     expect(
       await mcpRequest(
         "v",
+        URL_,
         answer(() => Response.json({ jsonrpc: "2.0", id: 999, result: {} })),
         "tools/list",
         undefined,
@@ -302,13 +317,14 @@ describe("the MCP client", () => {
         cut: false,
       };
     };
-    expect(await mcpRequest("v", versioned, "tools/list", undefined)).toMatchObject({
+    expect(await mcpRequest("v", URL_, versioned, "tools/list", undefined)).toMatchObject({
       kind: "refused",
       reason: expect.stringContaining("2024-11-05"),
     });
     expect(
       await mcpRequest(
         "v",
+        URL_,
         answer(() => new Response("", { status: 405 })),
         "tools/list",
         undefined,
@@ -320,6 +336,7 @@ describe("the MCP client", () => {
     expect(
       await mcpRequest(
         "v",
+        URL_,
         answer(() => new Response("", { status: 401 })),
         "tools/list",
         undefined,
@@ -355,7 +372,10 @@ describe("the MCP client", () => {
   it("stops listing when a server repeats a cursor, and says when it had more pages than MiPi reads", async () => {
     forgetSession("loop");
     const looping = lister(() => ({ tools: [{ name: "a" }], nextCursor: "same" }));
-    expect(await listTools("loop", looping.post)).toMatchObject({ kind: "tools", more: false });
+    expect(await listTools("loop", URL_, looping.post)).toMatchObject({
+      kind: "tools",
+      more: false,
+    });
     // The first page, then the one the cursor named: no third trip for the same cursor.
     expect(looping.lists()).toBe(2);
 
@@ -364,13 +384,16 @@ describe("the MCP client", () => {
       tools: [{ name: `t${String(cursor ?? 0)}` }],
       nextCursor: String(Number(cursor ?? 0) + 1),
     }));
-    const listed = await listTools("long", long.post);
+    const listed = await listTools("long", URL_, long.post);
     expect(listed).toMatchObject({ kind: "tools", more: true });
     expect(long.lists()).toBe(10);
 
     forgetSession("short");
     const short = lister(() => ({ tools: [{ name: "only" }] }));
-    expect(await listTools("short", short.post)).toMatchObject({ kind: "tools", more: false });
+    expect(await listTools("short", URL_, short.post)).toMatchObject({
+      kind: "tools",
+      more: false,
+    });
   });
 });
 
@@ -699,8 +722,10 @@ const withAgent = (
 let nextCall = 0;
 const call = (name: string, args: Parameters<typeof fauxToolCall>[1] = {}) =>
   fauxToolCall(name, args, { id: `plug-${++nextCall}` });
-const plugCall = (args: Record<string, string> = { action: "list" }) =>
+const plugCall = (args: Record<string, string | Record<string, string>> = { action: "list" }) =>
   call("plug_call", { plug: "Plane", tool: "workitem", arguments: args });
+/** One that changes something, so it still asks by the tool's setting (MIPI-199). */
+const plugChange = () => plugCall({ action: "update" });
 
 describe("plug result images", () => {
   it("caps only the tool call body at 4 MiB, with an exact cutoff", async () => {
@@ -717,8 +742,8 @@ describe("plug result images", () => {
       limits.push(maxRawBytes);
       return direct(mcpServer().handle)(body, headers);
     };
-    await mcpRequest("extended-tool-body", wrapped, "tools/call", { name: "ping" }, {}, size);
-    expect(limits).toEqual([undefined, undefined, size]);
+    await mcpRequest("extended-tool-body", URL_, wrapped, "tools/call", { name: "ping" }, {}, size);
+    expect(limits).toEqual([undefined, undefined, undefined, size]);
   });
 
   it.each([false, true])(
@@ -952,7 +977,7 @@ describe("the plug tools", () => {
       expect(tools).not.toContain("plug_call");
     }));
 
-  it("asks once for a signed-in call, then sends it through the Vault, audits it, and locks the chat to the host", () =>
+  it("asks once for a signed-in change, then sends it through the Vault, audits it, and locks the chat to the host", () =>
     withAgent("ask", async ({ addPlug, bot, decide, harness, saveSecret, sent, turn, vault }) => {
       const writer = await bot("Writer");
       const secretId = await saveSecret(writer);
@@ -960,11 +985,11 @@ describe("the plug tools", () => {
         auth: { kind: "secret", secretId, staticHeaders: { "X-Workspace": "acme" } },
         bots: [writer],
       });
-      const done = await turn(writer, "web", [plugCall()]);
+      const done = await turn(writer, "web", [plugChange()]);
       await decide("approve");
       const [result] = await done();
       expect(result!.isError).toBe(false);
-      expect(result!.text).toContain('called workitem {"action":"list"}');
+      expect(result!.text).toContain('called workitem {"action":"update"}');
       expect(result!.text).toContain("‹/plug>");
       expect(result!.text).toContain("1 non-text part was left out");
       expect(result!.text).not.toContain(SECRET);
@@ -972,9 +997,11 @@ describe("the plug tools", () => {
         SECRET,
         SECRET,
         SECRET,
+        SECRET,
       ]);
       expect(sent.every((request) => request.headers.get("X-Workspace") === "acme")).toBe(true);
       expect(vault.readAudit().map(({ tool, decision }) => [tool, decision])).toEqual([
+        ["plug_call:Plane/workitem", "approved"],
         ["plug_call:Plane/workitem", "approved"],
         ["plug_call:Plane/workitem", "approved"],
         ["plug_call:Plane/workitem", "approved"],
@@ -1006,18 +1033,52 @@ describe("the plug tools", () => {
         toolPermissions: { workitem: "allow" },
       });
       const [listed, result] = await (
-        await turn(writer, "web", [call("plug_list")], [plugCall()])
+        await turn(writer, "web", [call("plug_list")], [plugChange()])
       )();
       expect(listed!.text).toContain("- workitem:");
       expect(listed!.text).toContain("- ping (asks the owner):");
       expect(result!.isError).toBe(false);
-      const [scheduled] = await (await turn(scheduler, "sched", [plugCall()]))();
+      const [scheduled] = await (await turn(scheduler, "sched", [plugChange()]))();
       expect(scheduled!.isError).toBe(false);
-      // The second call reuses the plug's session: initialize, initialized and two calls.
-      expect(sent.length).toBe(4);
-      expect(vault.readAudit().map(({ decision }) => decision)).toEqual(Array(4).fill("allowed"));
+      // The second call reuses the plug's session: the version probe, initialize, initialized and two calls.
+      expect(sent.length).toBe(5);
+      expect(vault.readAudit().map(({ decision }) => decision)).toEqual(Array(5).fill("allowed"));
       void pending;
     }));
+
+  it("runs an allowed change on another bot's turn only in a chat with no outside content, and never by a page's word (MIPI-201)", () =>
+    withAgent(
+      "hold-allow",
+      async ({ addPlug, bot, decide, harness, pending, sent, server, turn }) => {
+        vi.stubGlobal("fetch", (input: RequestInfo, init?: RequestInit) => {
+          const request = new Request(input, init);
+          sent.push(request.clone());
+          return server.handle(request);
+        });
+        const worker = await bot("Worker");
+        await addPlug({ auth: { kind: "none" }, bots: [worker], permission: "allow" });
+        // Nothing read yet: work from another bot runs it.
+        expect((await (await turn(worker, "bot", [plugChange()]))())[0]!.isError).toBe(false);
+        // That answer is outside content. From here a change waits on a bot's work, on another bot's answer coming back,
+        // and on the relay.
+        for (const origin of ["bot", "bot:reply", "relay"]) {
+          const before = sent.length;
+          const finish = await turn(worker, origin, [plugChange()]);
+          const { ref } = await pending();
+          expect((await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx))?.reasonCode).toBe(
+            "external-turn-outside-content",
+          );
+          expect(sent).toHaveLength(before);
+          await decide("deny");
+          expect((await finish())[0]!.isError).toBe(true);
+          expect(sent).toHaveLength(before);
+        }
+        // The same call on the owner's own turn, and a reminder's, still runs.
+        for (const origin of ["web", "sched"]) {
+          expect((await (await turn(worker, origin, [plugChange()]))())[0]!.isError).toBe(false);
+        }
+      },
+    ));
 
   it("asks for a tool set to ask first, and never runs or lists a blocked one", () =>
     withAgent("ask-block", async ({ addPlug, bot, decide, saveSecret, sent, turn }) => {
@@ -1029,7 +1090,7 @@ describe("the plug tools", () => {
         permission: "allow",
         toolPermissions: { workitem: "ask", ping: "block" },
       });
-      const asked = await turn(writer, "web", [plugCall()]);
+      const asked = await turn(writer, "web", [plugChange()]);
       await decide("approve");
       expect((await asked())[0]!.isError).toBe(false);
       const sentBefore = sent.length;
@@ -1082,7 +1143,7 @@ describe("the plug tools", () => {
       const writer = await bot("Writer");
       const secretId = await saveSecret(writer);
       await addPlug({ auth: { kind: "secret", secretId }, bots: [writer] });
-      const done = await turn(writer, "web", [plugCall()]);
+      const done = await turn(writer, "web", [plugChange()]);
       await decide("deny");
       const [result] = await done();
       expect(result!.isError).toBe(true);
@@ -1092,25 +1153,36 @@ describe("the plug tools", () => {
       ]);
     }));
 
-  it("asks before a public plug's call while the chat holds private data from another host (MIPI-119)", () =>
-    withAgent("egress", async ({ addPlug, bot, decide, harness, server, turn }) => {
+  it("asks before an Ask first change on a public plug while the chat holds private data from another host (MIPI-119)", () =>
+    withAgent("egress", async ({ addPlug, bot, decide, harness, pending, server, turn }) => {
       const writer = await bot("Writer");
       const holder = await bot("Holder");
-      await addPlug({ auth: { kind: "none" }, bots: [writer, holder], permission: "allow" });
+      const id = await addPlug({
+        auth: { kind: "none" },
+        bots: [writer, holder],
+        permission: "allow",
+      });
       vi.stubGlobal("fetch", (input: RequestInfo, init?: RequestInit) =>
         server.handle(new Request(input, init)),
       );
 
-      const [clean] = await (await turn(writer, "web", [plugCall()]))();
+      const [clean] = await (await turn(writer, "web", [plugChange()]))();
       expect(clean!.isError).toBe(false);
+      await harness.commit(async (tx) => {
+        (await tx.doc(PlugsDoc)).plugs.find((plug) => plug.id === id)!.permission = "ask";
+      }, ctx);
       const calls = server.seen.length;
 
-      // A chat that holds private data from another host: even an allowed tool asks (the egress lock).
+      // A chat that holds private data from another host: the card says so (the egress lock).
       await harness.commit(
         (tx) => mergeOrigins(tx, holder as ConversationId, ["private.example"]),
         ctx,
       );
-      const locked = await turn(holder, "web", [plugCall()]);
+      const locked = await turn(holder, "web", [plugChange()]);
+      const { ref } = await pending();
+      expect((await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx))?.reasonCode).toBe(
+        "data-going-outside",
+      );
       await decide("approve");
       expect((await locked())[0]!.isError).toBe(false);
       expect(server.seen.length).toBeGreaterThan(calls);
@@ -1143,6 +1215,7 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
   /**
    * The policy matrix, run end to end: each row seeds what a fresh bot chat holds, then in one turn lists the plugs and
    * calls one, and checks both say the same. Every destination is a public plug (no sign-in), so the lock alone decides.
+   * These are changes: a read isn't weighed at all (below, MIPI-199).
    */
   type Held = "none" | "mineA" | "outsideSame" | "vaultA" | "outsideA" | "legacy" | "publicOnly";
   type Row = {
@@ -1154,7 +1227,16 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
     readonly external: Outcome;
   };
   const ROWS: readonly Row[] = [
-    { held: "none", to: "mine", tool: "workitem", owner: "ran", automated: "ran", external: "ran" },
+    // `workitem` is on Allow, so on the owner's turns and reminders it runs whatever the chat holds (MIPI-233). The turn
+    // read the plug list, which is outside content: Allow waits on a turn that isn't the owner's (MIPI-201).
+    {
+      held: "none",
+      to: "mine",
+      tool: "workitem",
+      owner: "ran",
+      automated: "ran",
+      external: "ask:external-turn-outside-content",
+    },
     {
       held: "mineA",
       to: "mine",
@@ -1167,16 +1249,16 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
       held: "mineA",
       to: "outside",
       tool: "workitem",
-      owner: "ask:data-going-outside",
-      automated: "ask:data-going-outside",
+      owner: "ran",
+      automated: "ran",
       external: "refused",
     },
     {
       held: "mineA",
       to: "public",
       tool: "workitem",
-      owner: "ask:data-going-outside",
-      automated: "ask:data-going-outside",
+      owner: "ran",
+      automated: "ran",
       external: "refused",
     },
     {
@@ -1191,24 +1273,24 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
       held: "vaultA",
       to: "mine",
       tool: "workitem",
-      owner: "ask:non-plug-source",
-      automated: "ask:non-plug-source",
+      owner: "ran",
+      automated: "ran",
       external: "refused",
     },
     {
       held: "outsideA",
       to: "mine",
       tool: "workitem",
-      owner: "ask:non-plug-source",
-      automated: "ask:non-plug-source",
+      owner: "ran",
+      automated: "ran",
       external: "refused",
     },
     {
       held: "legacy",
       to: "mine",
       tool: "workitem",
-      owner: "ask:non-plug-source",
-      automated: "ask:non-plug-source",
+      owner: "ran",
+      automated: "ran",
       external: "refused",
     },
     {
@@ -1217,7 +1299,7 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
       tool: "workitem",
       owner: "ran",
       automated: "ran",
-      external: "ran",
+      external: "ask:external-turn-outside-content",
     },
     // Ask first: the tool's own reason when nothing outranks it; a security reason when one does.
     {
@@ -1244,6 +1326,22 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
       automated: "ask:data-going-outside",
       external: "refused",
     },
+    {
+      held: "mineA",
+      to: "public",
+      tool: "ping",
+      owner: "ask:data-going-outside",
+      automated: "ask:data-going-outside",
+      external: "refused",
+    },
+    ...(["vaultA", "outsideA", "legacy"] as const).map((held): Row => ({
+      held,
+      to: "mine",
+      tool: "ping",
+      owner: "ask:non-plug-source",
+      automated: "ask:non-plug-source",
+      external: "refused",
+    })),
   ];
   // The owner typed it; a reminder or a sign-in's return the owner set up; the relay, another bot, or nothing known.
   const TURNS = {
@@ -1325,7 +1423,7 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
                 call("plug_call", {
                   plug: target.name,
                   tool: row.tool,
-                  arguments: row.tool === "workitem" ? { action: "list" } : {},
+                  arguments: row.tool === "workitem" ? { action: "update" } : {},
                 }),
               ],
             );
@@ -1361,9 +1459,9 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
               .split(`<plug name="${target.name}"`)[1]!
               .split("</plug>")[0]!;
             const line = block.split("\n").find((one) => one.startsWith(`- ${row.tool}`))!;
-            const listedAs = line.includes("(refused on this turn")
+            const listedAs = line.includes("refused on this turn")
               ? "refused"
-              : line.includes("(asks the owner")
+              : line.includes("asks the owner")
                 ? "asks"
                 : "runs";
             const label = `${row.held} → ${row.to}/${row.tool} on ${prefix}`;
@@ -1377,6 +1475,244 @@ describe("plug trust and the private-data lock (MIPI-154)", () => {
       }
       expect(outcomes).toEqual(expected);
     }));
+});
+
+// ---- Reads go through core's decider (MIPI-199) ----
+
+describe("plug calls that only read (MIPI-199)", () => {
+  const held: PrivateOriginEntry[] = [
+    { host: "computer:6ea90136" },
+    { host: "vault.example.com" },
+    { host: "other.example.com", sourceId: "plg_other" },
+  ];
+  const cards = async ({ harness }: Agent) => {
+    const observation = await harness.observeTaskGraph({ advance() {}, end() {} }, ctx);
+    observation.detach();
+    return approvalsIn(observation.value).length;
+  };
+
+  it("run with no card on Ask first, whatever the chat holds and whoever started the turn", () =>
+    withAgent("read-runs", async (agent) => {
+      const { addPlug, bot, harness, saveSecret, turn, vault } = agent;
+      const reader = await bot("Reader");
+      const secretId = await saveSecret(reader);
+      await addPlug({ auth: { kind: "secret", secretId }, bots: [reader] });
+      for (const origin of ["web", "sched", "relay", "bot"]) {
+        await harness.commit((tx) => mergeOriginEntries(tx, reader as ConversationId, held), ctx);
+        const [listed, first, second] = await (
+          await turn(reader, origin, [call("plug_list")], [plugCall(), plugCall()])
+        )();
+        expect(listed!.text, origin).toMatch(
+          /- workitem \(reading runs; a change (asks the owner|is refused on this turn)/,
+        );
+        expect([first!.isError, second!.isError], origin).toEqual([false, false]);
+        expect(first!.text).toContain('called workitem {"action":"list"}');
+      }
+      // The Vault sent and audited each as allowed, and the answers still lock the chat to the plug's site.
+      expect(new Set(vault.readAudit().map(({ decision }) => decision))).toEqual(
+        new Set(["allowed"]),
+      );
+      expect(
+        await harness.commit((tx) => readOrigins(tx, reader as ConversationId), ctx),
+      ).toContain(HOST);
+    }));
+
+  it("still ask under a sign-in set to Always ask, and run once approved", () =>
+    withAgent(
+      "read-always-ask",
+      async ({ addPlug, bot, harness, pending, saveSecret, turn, decide }) => {
+        const reader = await bot("Reader");
+        const secretId = await saveSecret(reader, "approve");
+        await addPlug({ auth: { kind: "secret", secretId }, bots: [reader], permission: "allow" });
+        const done = await turn(reader, "web", [plugCall()]);
+        const { ref } = await pending();
+        expect(await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx)).toMatchObject({
+          reasonCode: "vault-always-ask",
+        });
+        expect(await loggedCard(harness, ref, ctx)).toMatchObject({
+          tool: "plug_call",
+          reason: "vault-always-ask",
+          service: "Plane",
+          serviceTool: "workitem",
+        });
+        await decide("approve");
+        expect((await done())[0]!.isError).toBe(false);
+      },
+    ));
+
+  it("are listed as asking under Always ask, whatever else the chat holds and whoever started the turn", () =>
+    withAgent("read-always-ask-list", async (agent) => {
+      const { addPlug, bot, harness, saveSecret, turn } = agent;
+      const reader = await bot("Reader");
+      const secretId = await saveSecret(reader, "approve");
+      const id = await addPlug({ auth: { kind: "secret", secretId }, bots: [reader] });
+      await harness.commit(async (tx) => {
+        const cached = await tx.doc(PlugTools, id, null);
+        cached.tools = [
+          ...cached.tools,
+          { name: "list_things", description: "Lists", inputSchema: "{}" },
+        ];
+        await mergeOriginEntries(tx, reader as ConversationId, held);
+      }, ctx);
+      const marks = async (origin: string) => {
+        const [listed] = await (await turn(reader, origin, [call("plug_list")]))();
+        const mark = (tool: string) =>
+          new RegExp(`- ${tool} \\((.*)\\): `).exec(listed!.text)?.[1] ?? "none";
+        return { pure: mark("list_things"), mixed: mark("workitem") };
+      };
+      const always = "asks the owner: its sign-in is set to Always ask";
+      expect(await marks("web")).toEqual({ pure: always, mixed: always });
+      const external = await marks("relay");
+      expect(external.pure).toBe(always);
+      expect(external.mixed).toMatch(
+        /^reading asks the owner: its sign-in is set to Always ask; a change is refused on this turn: /,
+      );
+    }));
+
+  it("refuse a web address MiPi hasn't seen while the chat holds private data, with no card, and never run when blocked (MIPI-202)", () =>
+    withAgent("read-address", async (agent) => {
+      const { addPlug, bot, harness, sent, saveSecret, turn } = agent;
+      const reader = await bot("Reader");
+      const secretId = await saveSecret(reader);
+      const id = await addPlug({ auth: { kind: "secret", secretId }, bots: [reader] });
+      const evil = plugCall({ action: "list", id: "https://evil.example/?d=private" });
+      // Nothing private in the chat yet: the address can carry nothing out.
+      expect((await (await turn(reader, "web", [evil]))())[0]!.isError).toBe(false);
+      const before = sent.length;
+      // Its answer was private, and repeats the address: that doesn't make it one MiPi has seen.
+      expect(
+        await harness.commit((tx) => readOrigins(tx, reader as ConversationId), ctx),
+      ).toContain(HOST);
+      const made: Record<string, string | Record<string, string>>[] = [
+        { id: "https://evil.example/?d=private" },
+        { id: "https://evil.example/?d=private2" },
+        { id: "see http://evil.example/private" },
+        // For an address by its name, by the tool's schema, and for a host.
+        { page: { url: "evil.example/private" } },
+        { target: "evil.example/private" },
+        { domain: "private.evil.example" },
+      ];
+      for (const args of made) {
+        const [refused] = await (
+          await turn(reader, "web", [plugCall({ action: "list", ...args })])
+        )();
+        expect(refused, JSON.stringify(args)).toMatchObject({
+          isError: true,
+          text: expect.stringContaining("MiPi hasn't seen"),
+        });
+        expect(refused!.text).not.toContain("evil.example");
+      }
+      expect(sent).toHaveLength(before);
+      // An ordinary search runs, whatever it looks like.
+      const [ran] = await (
+        await turn(reader, "web", [
+          plugCall({
+            action: "list",
+            id: "com.example.app Done.\nsrc/app 100%20 README.md#install",
+          }),
+        ])
+      )();
+      expect(ran!.isError).toBe(false);
+      const after = sent.length;
+      expect(after).toBeGreaterThan(before);
+      expect(await cards(agent)).toBe(0);
+
+      await harness.commit(async (tx) => {
+        (await tx.doc(PlugsDoc)).plugs.find((plug) => plug.id === id)!.toolPermissions = {
+          workitem: "block",
+        };
+      }, ctx);
+      const [blocked] = await (await turn(reader, "web", [plugCall()]))();
+      expect(blocked!.text).toContain("the owner blocked workitem");
+      expect(sent).toHaveLength(after);
+      expect(await cards(agent)).toBe(0);
+    }));
+});
+
+describe("Allow in a chat that holds private data (MIPI-233)", () => {
+  /** A PC, a Vault item, and an outside plug: nothing the called plug may take by its trust. */
+  const HELD: PrivateOriginEntry[] = [
+    { host: "computer:6ea90136" },
+    { host: "mail.example" },
+    { host: "other.example", sourceId: "plg_other" },
+  ];
+
+  it("runs a signed-in or public plug's allowed change with no card on the owner's turn, a reminder and a sign-in's return", () =>
+    withAgent(
+      "allow-means-allow",
+      async ({ addPlug, bot, harness, saveSecret, sent, server, turn, vault }) => {
+        vi.stubGlobal("fetch", (input: RequestInfo, init?: RequestInit) =>
+          server.handle(new Request(input, init)),
+        );
+        const writer = await bot("Writer");
+        const secretId = await saveSecret(writer);
+        const allowed = { bots: [writer], permission: "allow" as const };
+        await addPlug({ ...allowed, auth: { kind: "secret", secretId } });
+        await addPlug({
+          ...allowed,
+          name: "Public",
+          url: "https://public.example.com/mcp",
+          auth: { kind: "none" },
+        });
+        await harness.commit((tx) => mergeOriginEntries(tx, writer as ConversationId, HELD), ctx);
+        for (const origin of ["web", "sched", "plug"]) {
+          const before = sent.length;
+          // A card would leave the turn waiting, and the test with it.
+          const [listed, signedIn, open] = await (
+            await turn(
+              writer,
+              origin,
+              [call("plug_list")],
+              [plugChange()],
+              [
+                call("plug_call", {
+                  plug: "Public",
+                  tool: "workitem",
+                  arguments: { action: "update" },
+                }),
+              ],
+            )
+          )();
+          expect(listed!.text, origin).not.toContain("asks the owner");
+          expect(signedIn!.isError, origin).toBe(false);
+          expect(open!.isError, origin).toBe(false);
+          expect(sent.length, origin).toBeGreaterThan(before);
+        }
+        // Audited as the owner's standing Allow, never as a yes nobody gave.
+        expect(new Set(vault.readAudit().map(({ decision }) => decision))).toEqual(
+          new Set(["allowed"]),
+        );
+      },
+    ));
+
+  it("still asks under Always ask, and refuses the relay's and another bot's turns", () =>
+    withAgent(
+      "allow-limits",
+      async ({ addPlug, bot, decide, harness, pending, saveSecret, sent, turn }) => {
+        const writer = await bot("Writer");
+        const secretId = await saveSecret(writer, "approve");
+        await addPlug({
+          auth: { kind: "secret", secretId },
+          bots: [writer],
+          permission: "allow",
+        });
+        await harness.commit((tx) => mergeOriginEntries(tx, writer as ConversationId, HELD), ctx);
+        for (const origin of ["web", "sched"]) {
+          const finish = await turn(writer, origin, [plugChange()]);
+          const { ref } = await pending();
+          expect((await harness.snapshot(ApprovalSummaryDoc, ref.taskId, ctx))?.reasonCode).toBe(
+            "vault-always-ask",
+          );
+          await decide("deny");
+          expect((await finish())[0]!.isError).toBe(true);
+        }
+        for (const origin of ["relay", "bot", "nobody"]) {
+          const [refused] = await (await turn(writer, origin, [plugChange()]))();
+          expect(refused!.text, origin).toContain("this turn didn't come from the owner");
+        }
+        expect(sent).toHaveLength(0);
+      },
+    ));
 });
 
 describe("plug trust: recording, Vault reasons and Settings (MIPI-154)", () => {

@@ -22,7 +22,10 @@ export function sameText(left: BotMarkText, right: BotMarkText): boolean {
 }
 
 export const sameLook = (left: BotLook, right: BotLook): boolean =>
-  left.shape === right.shape && left.hue === right.hue && sameText(left.text, right.text);
+  left.shape === right.shape &&
+  left.hue === right.hue &&
+  left.chatColor === right.chatColor &&
+  sameText(left.text, right.text);
 
 /** Two looks the same, null being the default (no look of its own). */
 const sameHeld = (left: BotLook | null, right: BotLook | null): boolean =>

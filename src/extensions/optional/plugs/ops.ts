@@ -12,7 +12,7 @@ import type { Vault } from "../../../agent/vault.ts";
 import type { AgentVault } from "../../../agent/vault-connector.ts";
 import { urlRefusal } from "../../../agent/vault-policy.ts";
 import { MIPI_VERSION } from "../../../version.ts";
-import { findAnswer, forgetSession, PROTOCOL_VERSIONS, publicPost, sessionKey } from "./mcp.ts";
+import { findAnswer, INITIALIZE_VERSION, publicPost, sessionKey } from "./mcp.ts";
 import { acceptedPermissions, forgetReviews } from "./review.ts";
 import {
   authorizeUrl,
@@ -27,6 +27,7 @@ import {
   type PendingWake,
   register,
 } from "./oauth.ts";
+import { forgetSession, speaksNewest } from "./sdk/mcp-client.ts";
 import {
   type CachedTool,
   keptTool,
@@ -156,6 +157,24 @@ export async function keepFirstTools(
   return { kind: "kept" };
 }
 
+/**
+ * Notes in the caller's commit that a call to `plug` spoke `version`, so that the next new handshake opens with it
+ * (MIPI-274): after a new sign-in, which forgets the version, or when the server moved on. Only when none is known or it is
+ * newer: a server that failed to say what it speaks once must not count as an older one from then on. Not when the plug's
+ * address or sign-in changed meanwhile.
+ */
+export async function noteVersion(tx: Tx, plug: PlugConfig, version: string): Promise<void> {
+  const current = (await tx.doc(PlugsDoc)).plugs.find(({ id }) => id === plug.id);
+  if (current === undefined || current.url !== plug.url) return;
+  if (JSON.stringify(plain(current).auth) !== JSON.stringify(plug.auth)) return;
+  const doc = await tx.doc(PlugTools, plug.id, null);
+  if (newerVersion(version, doc.protocolVersion)) doc.protocolVersion = version;
+}
+
+/** Whether `version` says more than what is `known`. Versions are dates, so a newer one sorts last. */
+export const newerVersion = (version: string, known: string | undefined): boolean =>
+  version !== "" && (known === undefined || version > known);
+
 export type SignInStart =
   | { readonly kind: "started"; readonly authorizeUrl: string }
   | {
@@ -259,6 +278,7 @@ export async function prepareSignIn(options: {
     ownHosts,
     (input, init) => fetch(input, init),
     discovered.tokenAuthMethods,
+    discovered.scope,
   );
   if (registered.kind === "refused") {
     // A registration that failed on the way (no answer, a 5xx) says nothing about the service: try again later.
@@ -398,7 +418,7 @@ export async function probeAuth(url: string, ownHosts: readonly string[]): Promi
       id,
       method: "initialize",
       params: {
-        protocolVersion: PROTOCOL_VERSIONS[0],
+        protocolVersion: INITIALIZE_VERSION,
         capabilities: {},
         clientInfo: { name: "MiPi", version: MIPI_VERSION },
       },
@@ -424,13 +444,17 @@ export async function probeAuth(url: string, ownHosts: readonly string[]): Promi
       ? { kind: "oauth", discovered: found.discovered }
       : { kind: "key", status: reply.status };
   }
+  // A server of MCP 2026-07-28 alone has no `initialize`, and may turn it away in any of the ways below.
+  const newer = () => speaksNewest(url, publicPost(url, ownHosts));
   if (reply.status === 404 || reply.status === 405) {
+    if (await newer()) return { kind: "public" };
     return {
       kind: "refused",
       reason: `${host} answered ${reply.status} to MCP's POST: check the address, or it may use the older HTTP+SSE transport, which MiPi doesn't support`,
     };
   }
   if (reply.status !== 200) {
+    if (reply.status < 500 && (await newer())) return { kind: "public" };
     return { kind: "refused", reason: `${host} answered ${reply.status}, not as an MCP server` };
   }
   const contentType = reply.headers.find(([name]) => name.toLowerCase() === "content-type")?.[1];
@@ -447,7 +471,7 @@ export async function probeAuth(url: string, ownHosts: readonly string[]): Promi
         reason: `${host} didn't answer as an MCP server${reply.cut ? " (its answer was too large)" : ""}`,
       };
     case "message":
-      return found.message["result"] === undefined
+      return found.message["result"] === undefined && !(await newer())
         ? { kind: "refused", reason: `${host} refused MCP's initialize` }
         : { kind: "public" };
     default: {
@@ -590,13 +614,13 @@ export async function updatePlugIn(
   if (next.url !== current.url || JSON.stringify(next.auth) !== JSON.stringify(current.auth)) {
     forgetSession(sessionKey(current));
     forgetReviews(id);
-  }
-  // Another server: its tools are not this one's.
-  if (next.url !== current.url) {
     const tools = await tx.doc(PlugTools, id, null);
-    tools.tools = [];
-    delete tools.fetchedAt;
     delete tools.protocolVersion;
+    // Another server: its tools are not this one's.
+    if (next.url !== current.url) {
+      tools.tools = [];
+      delete tools.fetchedAt;
+    }
   }
   return {
     kind: "saved",

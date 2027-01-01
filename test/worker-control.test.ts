@@ -3,6 +3,7 @@
  * a parent's Stop cancels and what it leaves queued, that a Redirect never loses its replacement or delivers the answer
  * it replaced, and that both finish once across a restart.
  */
+import { REPLY_ONLY } from "../src/agent/bot-tools.ts";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
@@ -22,13 +23,20 @@ import {
   type SubmissionId,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
+import { messageOrigin, sentTo } from "../src/lib/message-origin.ts";
 import { AnswerSettlement } from "../src/agent/answers.ts";
-import { BOT_REPLY_KIND } from "../src/agent/bot-hops.ts";
-import { admitBotInput, BotReplies, deliverBotReplies } from "../src/agent/bot-messages.ts";
+import { BOT_REPLY_KIND, BotWorkStarters } from "../src/agent/bot-hops.ts";
+import {
+  activeAssignmentIds,
+  activeAssignmentsFrom,
+  admitBotInput,
+  BotReplies,
+  deliverBotReplies,
+} from "../src/agent/bot-messages.ts";
 import { createBot, createCobot, ensureBots, liveBots, liveCobots } from "../src/agent/bots.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { archiveBot } from "../src/agent/archive.ts";
-import { approvalsIn, describeApproval, resolveApproval } from "../src/agent/approvals.ts";
+import { approvalsIn } from "../src/agent/approvals.ts";
 import { Bots } from "../src/agent/conversations.ts";
 import { settleWithdrawn, takeQueuedInputs } from "../src/agent/pi/durable.ts";
 import { mergeOriginEntries, readOriginEntries } from "../src/agent/egress-lock.ts";
@@ -39,6 +47,7 @@ import { Origins } from "../src/agent/origin.ts";
 import { Proactive, reconcileAnswers } from "../src/agent/proactive.ts";
 import { KeyedSerialQueue } from "../src/lib/serial.ts";
 import { RunControl, RunControlDoc } from "../src/agent/run-control.ts";
+import { SeenAddresses } from "../src/agent/seen-addresses.ts";
 import {
   beginOwnerStop,
   beginWorkerControl,
@@ -55,7 +64,12 @@ import { readWorkers, WorkerWatch } from "../src/agent/worker-status.ts";
 import { stampInput } from "../src/agent/stamp.ts";
 import { STOPPED_NOTE } from "../src/agent/stop-notes.ts";
 import { webDoor } from "../src/doors/web/index.ts";
-import { queuedInputs, WORK_CANCELLED_KIND, type WorkerSummary } from "../src/protocol.ts";
+import {
+  QUEUE_RESUMED_KIND,
+  queuedInputs,
+  WORK_CANCELLED_KIND,
+  type WorkerSummary,
+} from "../src/protocol.ts";
 
 const tool = (name: string, args: Record<string, string | boolean> = {}) =>
   fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
@@ -122,6 +136,162 @@ const workerPending = async (harness: Harness, workerId: number) =>
   (await harness.snapshot(Proactive, ctx))!.pending.filter(
     (input) => input.conversationId === workerId,
   );
+
+/** Who each tool call of a chat says its message went to, in order (MIPI-253). */
+const sentIn = async (harness: Harness, chat: Conversation) => {
+  const { items } = await (await harness.conversation(chat.id, ctx))!.entries(
+    { order: "ascending" },
+    200,
+    undefined,
+    ctx,
+  );
+  return items.flatMap(({ model }) => {
+    const message = model?.[0];
+    return message?.role === "toolResult" ? [sentTo(message.details)] : [];
+  });
+};
+
+describe("what a bot sent, as its own chat learns it (MIPI-253)", () => {
+  it("marks a steer and a cobot's first task, and nothing held, stale or failed", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const seen: string[] = [];
+    let assignment = "";
+    const { harness, main } = await open(async ({ messages }) => {
+      const text = lastText(messages);
+      seen.push(text);
+      if (text.includes("[bot:MiPi")) {
+        started.resolve();
+        await release.promise;
+        return say("Done.");
+      }
+      if (messages.at(-1)?.role === "toolResult") return say("Acknowledged.");
+      const made = { purpose: "Dig", profile: "empty" };
+      const steer = { name: "digger", text: "Deeper", mode: "steer" };
+      switch (JSON.parse(text)) {
+        case "make":
+          return tool("create_cobot", { name: "Digger", ...made, task: "Dig here" });
+        case "steer":
+          return tool("message_cobot", { ...steer, expectedAssignmentId: assignment });
+        case "stale":
+          return tool("message_cobot", { ...steer, expectedAssignmentId: "gone" });
+        case "nobody":
+          return tool("message_cobot", { name: "Nobody", text: "Hello" });
+        case "no task":
+          return tool("create_cobot", { name: "Idler", ...made });
+        case "held":
+          return tool("message_cobot", { name: "Digger", text: "Later" });
+        case "held task":
+          return tool("create_cobot", { name: "Waiter", ...made, task: "Wait" });
+        default:
+          return say("?");
+      }
+    });
+    try {
+      await send(main, "web:make", "make");
+      await started.promise;
+      assignment = (await harness.snapshot(Proactive, ctx))!.pending.find(
+        ({ assignmentId }) => assignmentId !== undefined,
+      )!.assignmentId!;
+      for (const content of ["steer", "stale", "nobody", "no task"]) {
+        await send(main, `web:${content.replace(" ", "-")}`, content);
+      }
+      await harness.commit(async (tx) => {
+        (await tx.doc(Proactive)).limit = 0;
+      }, ctx);
+      for (const content of ["held", "held task"]) {
+        await send(main, `web:${content.replace(" ", "-")}`, content);
+      }
+      // By its real name, however the bot wrote it.
+      const digger = { name: "Digger", conversationId: expect.any(Number) };
+      expect(await sentIn(harness, main)).toEqual([
+        digger,
+        digger,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      // For the chat alone: the model never reads it.
+      expect(seen.join()).not.toContain("sentTo");
+    } finally {
+      release.resolve();
+      await harness.close(ctx);
+    }
+  });
+
+  it.each([
+    ["paused", "The new work starts once bot work resumes."],
+    ["archived", "but the new work didn't start: Scout was archived first."],
+  ] as const)(
+    "doesn't mark a Redirect whose new work didn't go in: %s meanwhile",
+    async (why, says) => {
+      const started = Promise.withResolvers<void>();
+      let assignment = "";
+      let meanwhile = async () => {};
+      const { harness, main, profiles } = await open(async ({ messages }, options) => {
+        const text = lastText(messages);
+        if (text.includes("[bot:MiPi")) {
+          started.resolve();
+          // As the Redirect stops this work, before the new work goes in.
+          return untilAborted(options?.signal).catch(async (error: unknown) => {
+            await meanwhile();
+            throw error;
+          });
+        }
+        if (messages.at(-1)?.role === "toolResult") return say("Acknowledged.");
+        return text === '"start"'
+          ? tool("message_bot", { name: "Scout", text: "Old work" })
+          : tool("message_bot", {
+              name: "Scout",
+              text: "New work",
+              mode: "redirect",
+              expectedAssignmentId: assignment,
+            });
+      });
+      try {
+        const id = await harness.commit(
+          (tx) =>
+            createBot(
+              tx,
+              {
+                kind: "bot",
+                name: "Scout",
+                purpose: "Notes",
+                profile: "empty",
+                createdBy: "owner",
+              },
+              profiles,
+            ),
+          ctx,
+        );
+        meanwhile = () =>
+          harness.commit(async (tx) => {
+            if (why === "paused") (await tx.doc(Spend)).paused = true;
+            else await archiveBot(tx, id, Date.now());
+          }, ctx);
+        await send(main, "web:start", "start");
+        await started.promise;
+        assignment = (await workerPending(harness, id))[0]!.assignmentId!;
+        const submission = await main.submit(
+          { type: "input", requestId: "web:redirect", content: "redirect" },
+          ctx,
+        );
+        await submission.wait(ctx);
+        await eventually(async () => (await sentIn(harness, main)).length === 2, "the Redirect");
+        expect(await sentIn(harness, main)).toEqual([
+          { name: "Scout", conversationId: id },
+          undefined,
+        ]);
+        const page = await main.entries({ order: "descending" }, 20, undefined, ctx);
+        expect(JSON.stringify(page.items)).toContain(says);
+      } finally {
+        await harness.close(ctx);
+      }
+    },
+  );
+});
 
 describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
   it.each(["bot", "cobot"] as const)(
@@ -370,6 +540,7 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
 
         await send(main, "web:redirect", "redirect");
         expect(results.at(-1)).toContain("Redirected Scout to the new work.");
+        expect(results.at(-1)).toContain(REPLY_ONLY);
         expect(results.at(-1)).not.toContain("Withdrew");
         expect(results.at(-1)).toContain(`Your other work there goes on: ${b!.assignmentId}.`);
         expect(await settled(harness, a!.submissionId)).toMatchObject({ reason: "aborted" });
@@ -393,6 +564,23 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
         await harness.waitForIdle(ctx);
         expect(delivered).toHaveLength(1);
         expect(delivered[0]).toContain("Replacement done.");
+        // Each message says who sent it, the Redirect's new work and the reply too (MIPI-253).
+        const sendersIn = async (id: number) => {
+          const chat = (await harness.conversation(id as ConversationId, ctx))!;
+          const { items } = await chat.entries({ order: "ascending" }, 100, undefined, ctx);
+          return items.flatMap(({ kind: entryKind, data }) => {
+            const origin = messageOrigin({ data, text: "" });
+            return origin === undefined ? [] : [[entryKind, origin.type, origin.parts[0]!.from]];
+          });
+        };
+        const work = ["pi.user", "work", { name: "MiPi", conversationId: main.id }];
+        expect(await sendersIn(workerId)).toEqual([work, work, work]);
+        expect(await sendersIn(main.id)).toEqual([
+          ["pi.user", "reply", { name: "Scout", conversationId: workerId }],
+        ]);
+        // MiPi's own chat learns from each call's result which messages went out: A, B, not the two refused, the Redirect.
+        const to = { name: "Scout", conversationId: workerId };
+        expect(await sentIn(harness, main)).toEqual([to, to, undefined, undefined, to]);
         answers.close();
       } finally {
         started.resolve();
@@ -575,6 +763,7 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
                 replacement: replacementOf("replacement-assignment", {
                   sender: "MiPi",
                   text: "replacement work",
+                  seenAddresses: ["seen-by-parent"],
                   hop: 1,
                   destination,
                 }),
@@ -602,6 +791,10 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
           ctx,
         );
         expect(replacement).toBeDefined();
+        // What the parent had seen comes along, also when a restart admits it.
+        expect((await reopened.snapshot(SeenAddresses, workerId, ctx))?.carried).toEqual([
+          ["seen-by-parent", expect.any(Number)],
+        ]);
         expect((await reopened.snapshot(WorkerControlDoc, ctx))!.records).toEqual([
           expect.objectContaining({ requestId, phase: "done", submission: replacement!.id }),
         ]);
@@ -955,10 +1148,10 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
     }
   });
 
-  it("asks before a Redirect when the chat read a page or holds private data, and carries both to the replacement", async () => {
+  it("redirects with no card when the run brought outside content, and carries the mark, who started it and the private-data hosts to the replacement", async () => {
     const started = Promise.withResolvers<void>();
     const results: string[] = [];
-    const { harness, main, profiles, extensions } = await open(async ({ messages }, options) => {
+    const { harness, main, profiles } = await open(async ({ messages }, options) => {
       const text = lastText(messages);
       if (text.includes("[bot:MiPi") && text.includes("assignment A")) {
         started.resolve();
@@ -969,7 +1162,6 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
         results.push(text);
         return say("Acknowledged.");
       }
-      if (text === '"taint"') return say("Read.");
       return tool("message_cobot", {
         name: "Scout",
         text: "replacement work",
@@ -991,8 +1183,7 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
       const worker = (await harness.conversation(workerId, ctx))!;
       const source = { host: "mail.example", sourceId: "plg_mail", shareGroup: "owner-service" };
       await harness.commit((tx) => mergeOriginEntries(tx, main.id, [source]), ctx);
-      await harness.commit((tx) => markInputUntrusted(tx, main.id, "web:taint"), ctx);
-      await send(main, "web:taint", "taint");
+      await harness.commit((tx) => markInputUntrusted(tx, main.id, "web:redirect"), ctx);
       const a = await harness.commit(
         (tx) =>
           admitBotInput(
@@ -1025,28 +1216,8 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
         { type: "input", requestId: "web:redirect", content: "redirect" },
         ctx,
       );
-      let asked = await pending();
-      for (let attempt = 0; attempt < 400 && asked.refs.length === 0; attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        asked = await pending();
-      }
-      expect(asked.refs).toHaveLength(1);
-      const card = await describeApproval(harness, asked.refs[0]!, extensions.tools, ctx);
-      expect(card?.summary).toContain(
-        'Redirect the cobot Scout: "replacement work" (replacing assignment A)',
-      );
-      expect(card?.summary).toContain("mail.example");
-      // Nothing is cancelled while the card waits.
-      expect((await harness.snapshot(LiveDoc, workerId, ctx))?.run?.inputs).toContain(a);
-      await resolveApproval(
-        harness,
-        asked.graph,
-        asked.refs[0]!.id,
-        { decision: "approve", decidedBy: "web" },
-        Date.now(),
-        ctx,
-      );
       expect((await submission.wait(ctx)).status).toBe("done");
+      expect((await pending()).refs).toEqual([]);
       expect(results.at(-1)).toContain("Redirected Scout to the new work.");
       expect(await settled(harness, a)).toMatchObject({ reason: "aborted" });
       const replacement = (await workerPending(harness, workerId)).find(
@@ -1057,6 +1228,10 @@ describe("worker Stop and Redirect (MIPI-157 PR 3)", () => {
       expect(await harness.commit((tx) => readOriginEntries(tx, workerId), ctx)).toEqual([source]);
       expect((await harness.snapshot(UntrustedMark, workerId, ctx))?.taintRequests).toContain(
         replacement.reminderId,
+      );
+      // Stored for the replacement, whose own run may use what the owner's work may (MIPI-246).
+      expect((await harness.snapshot(BotWorkStarters, ctx))?.[replacement.submissionId]).toBe(
+        "owner",
       );
       expect((await settled(harness, replacement.submissionId)).status).toBe("done");
     } finally {
@@ -2819,8 +2994,456 @@ describe.each(["bot", "cobot"] as const)("the owner's own Stop on a %s (MIPI-157
   });
 });
 
+describe("a bot that works for several parents (MIPI-177)", () => {
+  /**
+   * Scout, answering MiPi's assignment M and one of each `others` in one run: they waited together behind work that was
+   * stopped. Work that says "hang" goes on until it is aborted.
+   */
+  const shared = async (others: readonly string[] = ["Planner"], storage?: MemoryStorage) => {
+    const asked: string[][] = [];
+    const agent = await scout(
+      async ({ messages }, options) => {
+        asked.push(allText(messages));
+        const text = lastText(messages);
+        return text.includes("hang")
+          ? untilAborted(options?.signal)
+          : say(`Answer to ${text.slice(0, 60)}`);
+      },
+      storage,
+      "bot",
+    );
+    const { harness, profiles, worker, workerId } = agent;
+    const parents: Conversation[] = [];
+    for (const name of others) {
+      const id = await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            { kind: "bot", name, purpose: "Plans", profile: "empty", createdBy: "owner" },
+            profiles,
+          ),
+        ctx,
+      );
+      parents.push((await harness.conversation(id, ctx))!);
+    }
+    const from = (
+      parent: Conversation,
+      id: string,
+      text: string,
+      mode: "followUp" | "steer" = "followUp",
+    ) =>
+      harness.commit(
+        (tx) =>
+          admitBotInput(
+            tx,
+            worker,
+            {
+              requestId: `bot:${parent.id}:${text}`,
+              sender: "A bot",
+              text,
+              hop: 1,
+              destination: {
+                kind: BOT_REPLY_KIND,
+                conversationId: parent.id,
+                name: "Scout",
+                hop: 1,
+              },
+              mode,
+              assignmentId: id,
+              expectedAssignmentId: id,
+            },
+            Date.now(),
+          ),
+        ctx,
+      );
+    await agent.assign("first", "hang on first");
+    await eventually(async () => asked.length === 1, "the first work");
+    const mine = await agent.assign("M", "hang on railways");
+    const theirs: number[] = [];
+    for (const [at, parent] of parents.entries()) {
+      theirs.push(await from(parent, `P${at}`, `hang on kites ${at}`));
+    }
+    await agent.begin("stop-first", { expectedAssignmentId: "first" });
+    await agent.finish("stop-first");
+    await eventually(async () => asked.length === 2, "the shared run");
+    const live = async () => (await harness.snapshot(LiveDoc, workerId, ctx))?.run?.inputs;
+    expect(await live()).toEqual([mine, ...theirs]);
+    return { ...agent, asked, parents, from, mine, theirs, live };
+  };
+  const planner = ({ parents }: { parents: Conversation[] }) => parents[0]!;
+  /** Fails where the harness would restart: before or after the abort lands. */
+  const restarting = (harness: Harness, worker: Conversation, when: "before" | "after") =>
+    new Proxy(harness, {
+      get(target, key) {
+        if (key === "conversation") {
+          return async (id: ConversationId) =>
+            id !== worker.id
+              ? target.conversation(id, ctx)
+              : {
+                  id,
+                  admit: (...args: Parameters<Conversation["admit"]>) => worker.admit(...args),
+                  abort: async () => {
+                    if (when === "after") await worker.abort(ctx);
+                    throw new Error("Restarted.");
+                  },
+                };
+        }
+        const value: unknown = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+
+  it("shows each parent only its own work, and lets it steer or stop nothing else", async () => {
+    const agent = await shared();
+    const { harness, main, workerId, from, live } = agent;
+    try {
+      const before = await live();
+      const read = <T>(work: (tx: Parameters<typeof activeAssignmentIds>[0]) => Promise<T>) =>
+        harness.commit(work, ctx);
+      expect(await read((tx) => activeAssignmentsFrom(tx, workerId, main.id))).toEqual(["M"]);
+      expect(await read((tx) => activeAssignmentsFrom(tx, workerId, planner(agent).id))).toEqual([
+        "P0",
+      ]);
+      // The bot itself is on both.
+      expect(await read((tx) => activeAssignmentIds(tx, workerId))).toEqual(["M", "P0"]);
+      expect(
+        (await read((tx) => openAssignments(tx, workerId, planner(agent).id))).map(({ id }) => id),
+      ).toEqual(["P0"]);
+      await expect(from(planner(agent), "M", "do kites instead", "steer")).rejects.toThrow(
+        "already finished or changed",
+      );
+      await expect(agent.assign("P0", "do railways instead", "steer")).rejects.toThrow(
+        "already finished or changed",
+      );
+      for (const replacement of [undefined, "R"]) {
+        expect(await agent.begin("theirs", { expectedAssignmentId: "P0" }, replacement)).toEqual({
+          kind: "stale",
+        });
+      }
+      expect(await live()).toEqual(before);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it.each([undefined, "R"])(
+    "tells the other parent once when a run they share is ended, and doesn't start its work again (replacement: %s)",
+    async (replacement) => {
+      const agent = await shared();
+      const { harness, main, worker, from, theirs, asked } = agent;
+      try {
+        const other = planner(agent);
+        // Sent just before: a correction of the work that ends, and separate work, which goes on.
+        const steer = await from(other, "P0", "only red kites", "steer");
+        const later = await from(other, "P-later", "count boats");
+        const runs = asked.length;
+        await agent.begin("own", { expectedAssignmentId: "M" }, replacement);
+        const record = await agent.finish("own");
+        expect(record?.phase).toBe("done");
+        for (const id of [...theirs, steer]) {
+          expect(await settled(harness, id)).toMatchObject({
+            status: "unanswered",
+            reason: "aborted",
+          });
+        }
+        expect(await settled(harness, later)).toMatchObject({ status: "done" });
+        await harness.waitForIdle(ctx);
+        const [note, ...more] = await stopNotes(other);
+        expect(more).toEqual([]);
+        expect(note).toContain("Work you handed Scout ended before it was finished");
+        expect(note).toContain(`MiPi ${replacement === undefined ? "stopped" : "replaced"} that`);
+        expect(note).toContain("hang on kites 0");
+        expect(note).toContain("Your other work there goes on: P-later.");
+        // Never what the other parent's work was.
+        expect(note).not.toContain("railways");
+        // The one that stopped it hears of it from its tool.
+        expect(await stopNotes(main)).toEqual([]);
+        // The bot's model is told that both are off.
+        const forWorker = (await stopNotes(worker)).find((text) => text.includes("railways"));
+        expect(forWorker).toContain("hang on railways");
+        expect(forWorker).toContain("hang on kites 0");
+        expect(asked.slice(runs).flat().join()).not.toContain("only red kites");
+        await agent.reconcile();
+        expect((await agent.replies()).map(({ assignmentId }) => assignmentId)).not.toContain("P0");
+        await agent.finish("own");
+        expect(await stopNotes(other)).toHaveLength(1);
+      } finally {
+        await harness.close(ctx);
+      }
+    },
+  );
+
+  it("tells every other parent of a run that three share", async () => {
+    const agent = await shared(["Planner", "Writer"]);
+    try {
+      await agent.begin("own", { expectedAssignmentId: "M" });
+      await agent.finish("own");
+      const [planned, written] = await Promise.all(agent.parents.map(stopNotes));
+      expect(planned).toEqual([expect.stringContaining("hang on kites 0")]);
+      expect(planned![0]).not.toContain("kites 1");
+      expect(written).toEqual([expect.stringContaining("hang on kites 1")]);
+    } finally {
+      await agent.harness.close(ctx);
+    }
+  });
+
+  it("writes no note twice when it is cut off between two of them", async () => {
+    const agent = await shared(["Planner", "Writer"]);
+    const { harness, main } = agent;
+    try {
+      const [first, second] = agent.parents;
+      await agent.begin("own", { expectedAssignmentId: "M" });
+      const failing = new Proxy(harness, {
+        get(target, key) {
+          if (key === "conversation") {
+            return async (id: ConversationId) =>
+              id !== second!.id
+                ? target.conversation(id, ctx)
+                : { id, admit: () => Promise.reject(new Error("Cut off.")) };
+          }
+          const value: unknown = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      await expect(
+        finishWorkerControl(failing, `bot:${main.id}:own`, ctx, { queue }),
+      ).rejects.toThrow("Cut off.");
+      expect(await stopNotes(first!)).toHaveLength(1);
+      expect(await stopNotes(second!)).toEqual([]);
+      await control(harness).resume();
+      expect(await stopNotes(first!)).toHaveLength(1);
+      expect(await stopNotes(second!)).toHaveLength(1);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("tells the other parent too when the owner stops the bot from one parent's chat", async () => {
+    const agent = await shared();
+    const { harness, main, worker, from, theirs, asked } = agent;
+    try {
+      const other = planner(agent);
+      const mine = await agent.assign("M-later", "count trains");
+      const steer = await from(other, "P0", "only red kites", "steer");
+      const later = await from(other, "P-later", "count boats");
+      const runs = asked.length;
+      await control(harness).stopWorker(worker, main.id, "stop-1");
+      // All MiPi has there, and of the other's only what the run was on.
+      for (const id of [mine, steer, ...theirs]) {
+        expect(await settled(harness, id)).toMatchObject({ reason: "aborted" });
+      }
+      expect(await settled(harness, later)).toMatchObject({ status: "done" });
+      await harness.waitForIdle(ctx);
+      const [note, ...more] = await stopNotes(other);
+      expect(more).toEqual([]);
+      expect(note).toContain("The owner stopped work you handed Scout");
+      expect(note).toContain("hang on kites 0");
+      expect(note).toContain("Your other work there goes on: P-later.");
+      expect(note).not.toContain("railways");
+      expect(await stopNotes(main)).toHaveLength(1);
+      expect(
+        asked
+          .slice(runs)
+          .map((texts) => texts.at(-1))
+          .join(),
+      ).not.toContain("only red kites");
+      await agent.reconcile();
+      expect((await agent.replies()).map(({ assignmentId }) => assignmentId)).toEqual(["P-later"]);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it.each([undefined, "R"])(
+    "finishes the parent's own Stop or Redirect when the owner stops it from that chat meanwhile (replacement: %s)",
+    async (replacement) => {
+      const agent = await shared();
+      const { harness, main, worker, workerId, mine, theirs, live } = agent;
+      try {
+        const other = planner(agent);
+        const unread = await typed(worker, "Make it short");
+        // Stored by the parent's tool, which hasn't had its turn to abort the run yet.
+        await agent.begin("own", { expectedAssignmentId: "M" }, replacement);
+        const halts = async () => (await harness.snapshot(Halts, workerId, ctx))?.count ?? 0;
+        const before = await halts();
+        // Back only once the run has ended, with the owner's unread message, as any Stop of that run.
+        expect(await control(harness).stopWorker(worker, main.id, "stop-1")).toEqual([
+          "Make it short",
+        ]);
+        expect(await live()).toBeUndefined();
+        expect(await halts()).toBe(before + 1);
+        for (const id of [mine, unread.id, ...theirs]) {
+          expect(await settled(harness, id)).toMatchObject({ reason: "aborted" });
+        }
+        await agent.finish("own");
+        await harness.waitForIdle(ctx);
+        expect(await live()).toBeUndefined();
+        expect(await stopNotes(other)).toHaveLength(1);
+        expect(await agent.reconcile().then(agent.replies)).toEqual([]);
+      } finally {
+        await harness.close(ctx);
+      }
+    },
+  );
+
+  it("leaves the other parent's run alone when the owner stops work that only waits behind it", async () => {
+    const agent = await shared();
+    const { harness, worker, live } = agent;
+    try {
+      const other = planner(agent);
+      const before = await live();
+      const id = await agent.from(agent.main, "W", "count trains");
+      const third = await harness.commit(
+        (tx) =>
+          createBot(
+            tx,
+            { kind: "bot", name: "Writer", purpose: "Texts", profile: "empty", createdBy: "owner" },
+            agent.profiles,
+          ),
+        ctx,
+      );
+      const writer = (await harness.conversation(third, ctx))!;
+      const waiting = await agent.from(writer, "T", "count planes");
+      await control(harness).stopWorker(worker, writer.id, "stop-1");
+      expect(await settled(harness, waiting)).toMatchObject({ reason: "aborted" });
+      expect(await live()).toEqual(before);
+      expect(await stopNotes(other)).toEqual([]);
+      expect(
+        (await workerPending(harness, worker.id)).map((input) => input.submissionId),
+      ).toContain(id);
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it("says nothing to a parent that stopped its own part at the same time", async () => {
+    const agent = await shared();
+    const { harness, main, workerId } = agent;
+    try {
+      const other = planner(agent);
+      await agent.begin("own", { expectedAssignmentId: "M" });
+      const requestId = `bot:${other.id}:own`;
+      await harness.commit(
+        (tx) =>
+          beginWorkerControl(
+            tx,
+            { requestId, kind: "stop", parent: other.id, worker: workerId },
+            Date.now(),
+          ),
+        ctx,
+      );
+      await Promise.all([
+        agent.finish("own"),
+        finishWorkerControl(harness, requestId, ctx, { queue }),
+      ]);
+      expect(await agent.live()).toBeUndefined();
+      expect(await stopNotes(other)).toEqual([]);
+      expect(await stopNotes(main)).toEqual([]);
+      // Only the first of the two found the run: its note names the work of both, or the model would answer the other's.
+      const forWorker = (await stopNotes(agent.worker)).filter((text) => !text.includes("first"));
+      expect(forWorker).toHaveLength(1);
+      expect(forWorker[0]).toContain("hang on railways");
+      expect(forWorker[0]).toContain("hang on kites 0");
+    } finally {
+      await harness.close(ctx);
+    }
+  });
+
+  it.each(["before", "after"] as const)(
+    "tells the other parent once when a restart comes %s the abort",
+    async (when) => {
+      const agent = await shared(["Planner"], new ReopenableMemoryStorage());
+      const { harness, main, worker, theirs, asked } = agent;
+      const other = planner(agent).id;
+      await agent.begin("own", { expectedAssignmentId: "M" });
+      await expect(
+        finishWorkerControl(restarting(harness, worker, when), `bot:${main.id}:own`, ctx, {
+          queue,
+        }),
+      ).rejects.toThrow("Restarted.");
+      await harness.close(ctx);
+      const reopened = await Harness.open(agent.storage, agent.options, ctx);
+      try {
+        await control(reopened).resume();
+        await control(reopened).resume();
+        await reopened.waitForIdle(ctx);
+        expect(await settled(reopened, theirs[0]!)).toMatchObject({ reason: "aborted" });
+        expect(await stopNotes((await reopened.conversation(other, ctx))!)).toHaveLength(1);
+        expect(await stopNotes((await reopened.conversation(main.id, ctx))!)).toEqual([]);
+        expect(asked.length).toBeLessThanOrEqual(3);
+        // What it marked to outlast the abort is listed once, also when a restart had it marked again.
+        const kept = (await reopened.snapshot(WorkerControlDoc, ctx))!.records.at(-1)?.kept ?? [];
+        expect(new Set(kept).size).toBe(kept.length);
+      } finally {
+        await reopened.close(ctx);
+      }
+    },
+  );
+
+  it.each([undefined, "before", "after"] as const)(
+    "ends the owner's Stop for both parents before what waits starts, once (restart: %s the abort)",
+    async (when) => {
+      const agent = await shared(["Planner"], new ReopenableMemoryStorage());
+      const { harness, main, worker, workerId, asked } = agent;
+      const other = planner(agent).id;
+      const waiting = await agent.assign("W", "count boats");
+      const resumed = async (chat: Conversation) =>
+        (await chat.entries({}, 100, undefined, ctx)).items.filter(
+          ({ kind }) => kind === QUEUE_RESUMED_KIND,
+        ).length;
+      const before = await resumed(worker);
+      let current = harness;
+      try {
+        if (when === undefined) {
+          // The second parent's part is held up: what waits must not start meanwhile.
+          let early = false;
+          const slow = new Proxy(harness, {
+            get(target, key) {
+              if (key === "conversation") {
+                return async (id: ConversationId) => {
+                  if (id === other) {
+                    await new Promise((resolve) => setTimeout(resolve, 100));
+                    early ||= asked.some((texts) => texts.at(-1)?.includes("count boats"));
+                  }
+                  return target.conversation(id, ctx);
+                };
+              }
+              const value: unknown = Reflect.get(target, key, target);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          });
+          await control(slow).stop(worker, "stop-1");
+          expect(early).toBe(false);
+        } else {
+          await expect(
+            control(restarting(harness, worker, when)).stop(worker, "stop-1"),
+          ).rejects.toThrow("Restarted.");
+          await harness.close(ctx);
+          current = await Harness.open(agent.storage, agent.options, ctx);
+          await control(current).resume();
+        }
+        expect(await settled(current, waiting)).toMatchObject({ status: "done" });
+        await current.waitForIdle(ctx);
+        expect(await resumed((await current.conversation(workerId, ctx))!)).toBe(before + 1);
+        for (const [id, own, not] of [
+          [main.id, "railways", "kites"],
+          [other, "kites 0", "railways"],
+        ] as const) {
+          const notes = await stopNotes((await current.conversation(id, ctx))!);
+          expect(notes).toHaveLength(1);
+          expect(notes[0]).toContain("The owner stopped work you handed Scout");
+          expect(notes[0]).toContain(own);
+          expect(notes[0]).not.toContain(not);
+        }
+      } finally {
+        await current.close(ctx);
+      }
+    },
+  );
+});
+
 describe("what bots are doing for one another (MIPI-157 PR 4)", () => {
-  const list = (harness: Harness) => harness.commit(readWorkers, ctx);
+  const list = (harness: Harness) => harness.commit((tx) => readWorkers(tx), ctx);
 
   it("drops an archived bot at once, and keeps the task's words when only the Stop still has them (#228 review)", async () => {
     const run = hangsOn("railways");
@@ -2828,9 +3451,9 @@ describe("what bots are doing for one another (MIPI-157 PR 4)", () => {
     const { harness, workerId } = agent;
     const sent: (readonly WorkerSummary[])[] = [];
     const watch = new WorkerWatch({
-      read: () => list(harness),
+      read: async () => ({ workers: await list(harness), plans: [] }),
       watched: () => true,
-      onList: (workers) => sent.push(workers),
+      onList: ({ workers }) => sent.push(workers),
       report: (error) => {
         throw error;
       },
@@ -2941,12 +3564,12 @@ describe("what bots are doing for one another (MIPI-157 PR 4)", () => {
     let reads = 0;
     let watched = true;
     const watch = new WorkerWatch({
-      read: () => {
+      read: async () => {
         reads++;
-        return list(harness);
+        return { workers: await list(harness), plans: [] };
       },
       watched: () => watched,
-      onList: (workers) => sent.push(workers),
+      onList: ({ workers }) => sent.push(workers),
       report: (error) => {
         throw error;
       },
@@ -2988,9 +3611,9 @@ describe("what bots are doing for one another (MIPI-157 PR 4)", () => {
     const sent: (readonly WorkerSummary[])[] = [];
     let watched = true;
     const watch = new WorkerWatch({
-      read: () => list(harness),
+      read: async () => ({ workers: await list(harness), plans: [] }),
       watched: () => watched,
-      onList: (workers) => sent.push(workers),
+      onList: ({ workers }) => sent.push(workers),
       report: (error) => {
         throw error;
       },

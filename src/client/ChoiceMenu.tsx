@@ -16,6 +16,7 @@ import {
   nextEnabledIndex,
   repeatedKey,
 } from "./choice-menu.ts";
+import { useBotColors } from "./chat-colors.ts";
 import "./choice-menu.css";
 
 export interface ChoiceMenuProps {
@@ -67,6 +68,7 @@ export function ChoiceMenu({
   const field = useRef<HTMLInputElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const search = useRef({ query: "", time: 0 });
+  const botColors = useBotColors();
   const listId = useId();
   const optionId = (index: number) => `${listId}-option-${index}`;
   const [localValue, setLocalValue] = useState(defaultValue);
@@ -333,7 +335,7 @@ export function ChoiceMenu({
       )}
       {open
         ? createPortal(
-            <div className="choice-layer" data-choice-menu="true">
+            <div className="choice-layer" data-choice-menu="true" {...botColors}>
               <div className="choice-backdrop" onClick={() => dismiss(true)} />
               <div
                 ref={popup}

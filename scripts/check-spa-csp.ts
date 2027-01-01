@@ -16,6 +16,7 @@ assert.deepEqual(
     "style-src 'self'",
     "style-src-elem 'self'",
     "style-src-attr 'unsafe-inline'",
+    // Never another host: an image a bot writes into a message would carry data out with no one asked (MIPI-202).
     "img-src 'self' data:",
     "connect-src 'self' wss: ws:",
     "object-src 'none'",

@@ -18,7 +18,7 @@ import { Sheet } from "../src/client/Sheet.tsx";
 import { SideChatAlert } from "../src/client/SideChatAlert.tsx";
 import { Transcript } from "../src/client/Transcript.tsx";
 import type { PiSession } from "../src/client/usePiSession.ts";
-import type { ConversationSummary } from "../src/protocol.ts";
+import type { BotLook, ConversationSummary } from "../src/protocol.ts";
 import { cleanup, click, mount, press, type } from "./helpers/dom.tsx";
 import { modelOptionsFixture } from "./helpers/model-options.ts";
 
@@ -71,7 +71,7 @@ const session = (overrides: Partial<PiSession> = {}): PiSession =>
   ({
     status: "connected",
     marks: new Map(),
-    capabilities: new Set(["models.configure", "bot.personality", "bot.marks"]),
+    capabilities: new Set(["models.configure", "bot.personality", "bot.marks", "bot.avatars"]),
     activeConversationId: 2,
     activeConversation: snapshot,
     conversations: [bot, cobot],
@@ -79,6 +79,7 @@ const session = (overrides: Partial<PiSession> = {}): PiSession =>
     sending: [],
     stopping: new Set(),
     workers: [],
+    plans: new Map(),
     options: modelOptionsFixture,
     clearError: vi.fn(),
     setDraft: vi.fn(),
@@ -217,10 +218,11 @@ describe("native phone layers", () => {
         hasActivity
         activityCount={2}
         onActivity={vi.fn()}
+        onOpenComputers={vi.fn()}
         onClose={vi.fn()}
       />,
     );
-    expect(document.body.textContent).toContain("It can use");
+    expect(document.body.textContent).toContain("What it can do");
     expect(document.body.textContent).toContain("Find things");
     expect(button("Appearance")).toBeDefined();
     expect(button("Personality")).toBeDefined();
@@ -240,6 +242,63 @@ describe("native phone layers", () => {
     expect(document.querySelectorAll(".phone-sheet-layer")).toHaveLength(1);
   });
 
+  it("leads from what is off to Settings → Computers, once (MIPI-228)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ enabled: true, computers: [] })),
+    );
+    mockedSession.current = session({
+      holds: undefined,
+      approvals: [],
+      capabilities: new Set(["computers", "bot.toolGroups", "models.configure"]),
+    } as Partial<PiSession>);
+    rootMount(<ChatSession sessionId="set-up" />);
+    click(button("Bot details"));
+    click(button("Set up your computers"));
+    passes(300);
+    await act(async () => undefined);
+    const panel = document.querySelector("#settings-panel")!;
+    expect(panel.textContent).toContain("Computers");
+    // No code came with it: nothing is filled in, previewed or approved.
+    expect([...panel.querySelectorAll("input")].every((field) => field.value === "")).toBe(true);
+    expect(vi.mocked(fetch).mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(
+      true,
+    );
+    expect(document.querySelector(".phone-sheet")).toBeNull();
+  });
+
+  it("offers no Appearance to an agent with the earlier marks alone, and still draws the face (MIPI-225)", () => {
+    rootMount(
+      <BotSheet
+        session={session({ capabilities: new Set(["bot.marks"]) })}
+        summary={bot}
+        showSystem={false}
+        onShowSystem={vi.fn()}
+        hasActivity={false}
+        activityCount={0}
+        onActivity={vi.fn()}
+        onOpenComputers={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(button("Appearance")).toBeUndefined();
+    expect(document.querySelector(".bot-mark--face")?.getAttribute("data-mood")).toBe("idle");
+  });
+
+  it("sleeps, not listens, when a chat with a draft is archived under the cursor (MIPI-225)", () => {
+    mockedSession.current = session({ holds: undefined });
+    const ui = rootMount(<ChatSession sessionId="archived-draft" />);
+    const mood = () => ui.host.querySelector(".title-pill .bot-mark")?.getAttribute("data-mood");
+    act(() => document.querySelector<HTMLTextAreaElement>("#prompt")!.focus());
+    expect(mood()).toBe("listening");
+    mockedSession.current = session({
+      holds: undefined,
+      conversations: [{ ...bot, archivedAt: 1 }, cobot],
+    });
+    ui.rerender(<ChatSession sessionId="archived-draft" />);
+    expect(mood()).toBe("asleep");
+  });
+
   it("honours missing capabilities and disables disconnected choices", () => {
     const s = session({ status: "failed", capabilities: new Set() });
     rootMount(
@@ -251,6 +310,7 @@ describe("native phone layers", () => {
         hasActivity={false}
         activityCount={0}
         onActivity={vi.fn()}
+        onOpenComputers={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -265,12 +325,50 @@ describe("native phone layers", () => {
     ).toBe(true);
   });
 
+  it("answers the card of a bot at work for the open chat, by that card's id (MIPI-174)", () => {
+    const decideApproval = vi.fn(async () => ({ ok: true as const }));
+    mockedSession.current = session({
+      capabilities: new Set(["approvals", "workers"]),
+      workers: [
+        {
+          conversationId: 3,
+          parentId: 2,
+          task: "File it",
+          more: 0,
+          activity: { kind: "approval" },
+        },
+      ],
+      approvals: [
+        {
+          id: "77",
+          conversationId: 3,
+          tool: "plug_call",
+          summary: "Create an issue",
+          reason: "r",
+          arguments: "{}",
+        },
+      ],
+      decideApproval,
+    });
+    rootMount(<ChatSession sessionId="test" />);
+    click(button("Deny", document.querySelector(".approval-cards--chat")!));
+    expect(decideApproval).toHaveBeenCalledOnce();
+    expect(decideApproval.mock.calls[0]?.slice(0, 2)).toEqual(["77", "deny"]);
+  });
+
   it("keeps the phone approval and hold indicators and archived restore", () => {
-    const header = (s: PiSession, summary: ConversationSummary, activity = new Map()) => (
+    const header = (
+      s: PiSession,
+      summary: ConversationSummary,
+      activity = new Map(),
+      { approvalHere = false, typing = false } = {},
+    ) => (
       <ChatHeader
         session={s}
         activeSummary={summary}
         activity={activity}
+        approvalHere={approvalHere}
+        typing={typing}
         approvalElsewhere
         drawerOpen={false}
         space="chat"
@@ -287,6 +385,7 @@ describe("native phone layers", () => {
         onShowSystem={vi.fn()}
         onToggleActivity={vi.fn()}
         onPickSpace={vi.fn()}
+        onOpenComputers={vi.fn()}
       />
     );
     const ui = rootMount(header(session(), bot));
@@ -295,7 +394,48 @@ describe("native phone layers", () => {
     expect(button("Bots and settings, approval waiting")).toBeDefined();
     expect(ui.host.querySelector("details.bot-profile")).toBeNull();
     ui.rerender(header(session(), bot, new Map([[2, "running"]])));
-    expect(ui.host.querySelector(".conversation-state")?.textContent).toBe("Working");
+    // Only what the owner must know is a word on screen; a screen reader hears the rest (MIPI-228).
+    const word = () => ui.host.querySelector(".conversation-state")?.textContent;
+    expect(word()).toBe("Paused");
+    const awake = { holds: undefined };
+    ui.rerender(header(session(awake), bot, new Map([[2, "running"]])));
+    expect(word()).toBeUndefined();
+    expect(ui.host.querySelector('.title-pill [role="status"]')?.textContent).toBe("Working");
+    ui.rerender(header(session(awake), bot, new Map(), { approvalHere: true }));
+    expect(word()).toBe("Needs you");
+    // A cobot has no face to show that it works, so its header says it.
+    ui.rerender(header(session(awake), cobot, new Map([[3, "running"]])));
+    expect(word()).toBe("Working");
+    ui.rerender(header(session({ ...awake, status: "connecting" }), bot));
+    expect(word()).toBe("Connecting");
+    ui.rerender(header(session(), bot, new Map([[2, "running"]])));
+    // The face says the same, and what only the open chat knows (MIPI-225).
+    const mood = () => ui.host.querySelector(".title-pill .bot-mark")?.getAttribute("data-mood");
+    expect(mood()).toBe("working");
+    const started = session({
+      activeConversation: { ...snapshot, live: { active: true, text: "" } },
+    } as Partial<PiSession>);
+    ui.rerender(header(started, bot, new Map([[2, "running"]])));
+    expect(mood()).toBe("thinking");
+    ui.rerender(header(started, bot, new Map([[2, "running"]]), { approvalHere: true }));
+    expect(mood()).toBe("needs-you");
+    ui.rerender(header(session(), bot));
+    expect(mood()).toBe("asleep");
+    ui.rerender(header(session({ holds: { held: "spend-cap" } as PiSession["holds"] }), bot));
+    expect(mood()).toBe("idle");
+    ui.rerender(header(session(), bot, new Map(), { typing: true }));
+    expect(mood()).toBe("listening");
+    // Another bot has a face of its own, not the last one's still moving; a cobot or a side chat has none.
+    const mark = () => ui.host.querySelector(".title-pill .bot-mark");
+    const scout = mark();
+    ui.rerender(header(session(), bot));
+    expect(mark()).toBe(scout);
+    ui.rerender(header(session(), { ...bot, id: 9, name: "Money" }));
+    expect(mark()).not.toBe(scout);
+    ui.rerender(header(session(), cobot));
+    expect(mark()).toBeNull();
+    ui.rerender(header(session(), { id: 8, kind: "chat", name: "Gift ideas" }));
+    expect(mark()).toBeNull();
     const archived = { ...bot, archivedAt: 1 };
     ui.rerender(header(session(), archived));
     expect(ui.host.textContent).toContain("Archived: read-only");
@@ -307,6 +447,7 @@ describe("native phone layers", () => {
       <NewBotForm
         profiles={["default"]}
         options={modelOptionsFixture}
+        firstLook={undefined}
         disabled={false}
         onCreate={async () => true}
         onCreated={vi.fn()}
@@ -322,6 +463,7 @@ describe("native phone layers", () => {
         activity={new Map()}
         unread={new Set()}
         needsApproval={new Set()}
+        paused={false}
         onPick={vi.fn()}
         onClose={close}
       />,
@@ -494,6 +636,7 @@ describe("native phone layers", () => {
         hasActivity={false}
         activityCount={0}
         onActivity={vi.fn()}
+        onOpenComputers={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -538,6 +681,7 @@ describe("native phone layers", () => {
       <NewBotForm
         profiles={["default"]}
         options={modelOptionsFixture}
+        firstLook={undefined}
         disabled={false}
         onCreate={async () => true}
         onCreated={vi.fn()}
@@ -763,6 +907,7 @@ describe("native phone layers", () => {
         hasActivity={false}
         activityCount={0}
         onActivity={vi.fn()}
+        onOpenComputers={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -1092,16 +1237,42 @@ describe("making a new bot on a phone", () => {
     onCreate: Parameters<typeof NewBotForm>[0]["onCreate"],
     onCreated: () => void,
     onCancel: () => void,
+    firstLook?: BotLook,
   ) => (
     <NewBotForm
       profiles={["default"]}
       options={modelOptionsFixture}
+      firstLook={firstLook}
       disabled={false}
       onCreate={onCreate}
       onCreated={onCreated}
       onCancel={onCancel}
     />
   );
+
+  it("sends the look picked with the bot, and offers none to an agent that can't keep it (MIPI-225)", async () => {
+    const first: BotLook = { shape: "dome", hue: 201, text: { kind: "initial" } };
+    const create = vi.fn().mockResolvedValue(true);
+    rootMount(form(create, vi.fn(), vi.fn(), first));
+    // Faces only: Legacy is in Appearance.
+    expect(document.querySelectorAll(".look-shapes button")).toHaveLength(8);
+    click(button("Crest"));
+    click(button("Clay"));
+    fill();
+    await submit();
+    expect(create.mock.calls[0]![0]).toEqual({
+      name: "Planner",
+      purpose: "Plan my week",
+      profile: "default",
+      look: { shape: "crest", hue: 17, text: { kind: "initial" } },
+    });
+    cleanup();
+    rootMount(form(create, vi.fn(), vi.fn()));
+    expect(document.querySelector(".look-shapes")).toBeNull();
+    fill();
+    await submit();
+    expect(create.mock.calls[1]![0]).not.toHaveProperty("look");
+  });
 
   it("makes it once while the sheet slides away, and never as a cancel", async () => {
     const create = vi.fn().mockResolvedValue(true);

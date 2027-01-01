@@ -31,6 +31,7 @@ vi.mock("../src/client/usePiSession.ts", () => ({
     sending: [],
     stopping: new Set(),
     workers: [],
+    plans: new Map(),
     capabilities: new Set([
       "activity",
       "approvals",
@@ -116,7 +117,11 @@ it("lists the main bot by its own name first, then purpose bots with their dots,
     expect(html).toMatch(
       />Groceries<\/span>.*?<ul class="bot-cobots" aria-label="Groceries&#x27;s cobots"><li>.*?>Dinner<\/span>/,
     );
-    expect(html).toMatch(/<h2 id="side-chats-heading">Side chats<\/h2>.*>Notes<\/span>/);
+    // A side chat has the chat icon where a bot has its mark; a cobot has neither (MIPI-230).
+    expect(html).toMatch(
+      /<h2 id="side-chats-heading">Side chats<\/h2>.*class="bot-link"[^>]*><svg[^>]*>.*?<\/svg><span class="bot-name">Notes<\/span>/,
+    );
+    expect(html).toMatch(/class="bot-link"[^>]*><span class="bot-name">Dinner<\/span>/);
     expect(html.indexOf(">Dinner<")).toBeLessThan(html.indexOf("Side chats</h2>"));
     expect(html).not.toContain("Helpers");
     expect(html).not.toContain("helper-chats");
@@ -197,7 +202,7 @@ it("puts the cobot approval above the composer and marks it and its parent", () 
   open.waiting = true;
   try {
     const html = renderToStaticMarkup(createElement(ChatSession, { sessionId: "test" }));
-    expect(html.match(/aria-label="Needs your approval"/g)).toHaveLength(2);
+    expect(html.match(/class="bot-needs-you">Needs you</g)).toHaveLength(2);
     expect(html).toMatch(
       /<ul class="bot-cobots"[^>]*><li><a[^>]*aria-current="page"[^>]*>.*?Dinner/,
     );
@@ -219,20 +224,17 @@ it("draws Settings as a gear with a hub and a continuous toothed outline", () =>
   expect(html).toMatch(/<path d="M10[.]3 2[.]5h3[.]4.*z"/);
 });
 
-it("marks MiPi with its logo and any other bot with its initial, in an ink that reads on its colour (COD-274)", () => {
-  const main = renderToStaticMarkup(
-    <BotMark summary={{ id: 4, kind: "main", name: "Mia" }} activity={undefined} />,
-  );
-  expect(main).toContain('class="mi-glyph"');
-  expect(main).not.toContain(">M<");
-
-  const bot = (id: number, name: string | undefined) =>
-    renderToStaticMarkup(<BotMark summary={{ id, kind: "bot", name }} activity={undefined} />);
-  expect(bot(6, "groceries")).toMatch(/>G<\/span><\/span>$/);
-  expect(bot(6, " Ünder")).toMatch(/>Ü<\/span><\/span>$/);
-  expect(bot(6, "👩‍🍳 Cook")).toContain(">👩‍🍳<");
-  expect(bot(6, undefined)).toMatch(/"><\/span><\/span>$/);
-  // Hue 63 (yellow) takes a dark ink of its own hue; hue 201 (blue) keeps white.
-  expect(bot(19, "yolk")).toContain("--bot-ink:hsl(63 90% 18%)");
-  expect(bot(13, "sky")).toContain("--bot-ink:#fff");
+it("marks a Legacy bot with its initial, whatever it starts with (COD-274)", () => {
+  const bot = (name: string | undefined) =>
+    renderToStaticMarkup(
+      <BotMark
+        summary={{ id: 6, kind: "bot", name }}
+        activity={undefined}
+        look={{ shape: "squircle", hue: 201, text: { kind: "initial" } }}
+      />,
+    );
+  expect(bot("groceries")).toMatch(/>G<\/span><\/span>$/);
+  expect(bot(" Ünder")).toMatch(/>Ü<\/span><\/span>$/);
+  expect(bot("👩‍🍳 Cook")).toContain(">👩‍🍳<");
+  expect(bot(undefined)).toMatch(/"><\/span><\/span>$/);
 });

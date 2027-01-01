@@ -15,8 +15,10 @@
  *   `PushSummary`, never a message's text, and is never a place a message is sent. `tellOwner` notifies alongside the
  *   doors it sends to, when the notice carries a summary.
  */
+import type { StartedBy } from "./bot-hops.ts";
 import type { PrivateOriginEntry } from "./egress-lock.ts";
 import type { Tx } from "./pi/durable.ts";
+import type { CarriedChange } from "./run-changes.ts";
 
 export type DeliveryDestination = {
   readonly kind: string;
@@ -32,6 +34,10 @@ export type DeliveryMessage = {
   readonly proactive?: { readonly sourceId: string };
   /** Highest hop of the turn that answered, for bot follow-ups. */
   readonly botHop?: number;
+  /** Who started the work the bot's answer, or a notice about it, is for (MIPI-246). Absent: nobody the owner's. */
+  readonly startedBy?: StartedBy;
+  /** What the answering bot changed for a reminder (MIPI-246), for the asking bot's chat to tell the owner. */
+  readonly changes?: readonly CarriedChange[];
   readonly ownerReply?: DeliveryDestination;
   /**
    * A bot's answer to another bot (MIPI-119): the replying bot's chat could still see untrusted content, and the hosts
@@ -41,6 +47,8 @@ export type DeliveryMessage = {
   readonly privateOrigins?: readonly string[];
   /** The same hosts with where each came from (MIPI-154), so shareable data stays shareable. */
   readonly privateOriginSources?: readonly PrivateOriginEntry[];
+  /** The addresses in the answer that the replying bot's chat had seen, as hashes (MIPI-202, `seen-addresses.ts`). */
+  readonly seenAddresses?: readonly string[];
   /**
    * A worker's answer to the parent that assigned it (MIPI-157): who answered, which assignment, and the epoch it was
    * admitted under, so a Stop or Redirect after it still drops the answer before the parent sees it.

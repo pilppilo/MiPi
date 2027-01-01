@@ -1,9 +1,14 @@
-// From the repo root with Docker running: node test/sandbox-image-smoke.mjs
+// From the repo root with Docker running: node test/sandbox-image-smoke.mjs [--image <local image>]
+// With --image it tests that ready image and leaves it in place (scripts/sandbox-image.ts pushes it next, MIPI-232).
 // Exercise the image without inheriting HOME or other image variables on exec.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { parseArgs } from "node:util";
 
-const image = "mipi-browser-test:" + randomUUID();
+const { values } = parseArgs({ options: { image: { type: "string" } } });
+const ready = values.image;
+if (ready === "") throw new Error("--image needs the name of a local image");
+const image = ready ?? "mipi-browser-test:" + randomUUID();
 const containers = [];
 const docker = (args, input) =>
   execFileSync("docker", args, { input, timeout: 60000, maxBuffer: 52 * 1024 * 1024 });
@@ -111,18 +116,20 @@ function boot() {
   docker(["exec", id, "test", "!", "-f", "/tmp/mipi-chromium.pid"]);
   return id;
 }
-execFileSync(
-  "docker",
-  [
-    "build",
-    "--platform",
-    "linux/amd64",
-    "-t",
-    image,
-    "src/extensions/optional/cloudflare-sandbox/image",
-  ],
-  { stdio: "inherit" },
-);
+if (ready === undefined) {
+  execFileSync(
+    "docker",
+    [
+      "build",
+      "--platform",
+      "linux/amd64",
+      "-t",
+      image,
+      "src/extensions/optional/cloudflare-sandbox/image",
+    ],
+    { stdio: "inherit" },
+  );
+}
 try {
   // A stop before Chromium launched has nothing new to save: prepare exits 3 so the Worker keeps the backup quietly.
   const early = boot();
@@ -148,5 +155,5 @@ try {
   docker(["exec", next, "test", "-f", "/home/browser/profile/smoke-marker"]);
 } finally {
   if (containers.length) docker(["rm", "-f", ...containers]);
-  docker(["image", "rm", image]);
+  if (ready === undefined) docker(["image", "rm", image]);
 }

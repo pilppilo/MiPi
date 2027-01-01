@@ -1,41 +1,89 @@
-# MiPi
+<p align="center">
+  <img src="public/icons/mipi-dip-192.png" width="76" alt="">
+</p>
 
-MiPi is a personal assistant that is always on and belongs to one person. You talk to it from a web page or from Telegram, and it remembers your conversations, keeps track of what matters to you, and reminds you when you ask.
+<h1 align="center">MiPi</h1>
 
-MiPi runs in your own Cloudflare account, so your conversations stay with you and the assistant is available whenever you are.
+<p align="center">
+  <strong>A personal AI assistant you run in your own Cloudflare account.</strong><br>
+  Give each project a bot of its own. Pick up the conversation on your phone.
+</p>
 
-> MiPi is in early alpha. It is used every day by its owner, but expect rough edges and changes between releases.
+<p align="center">
+  <a href="#get-started">Get started</a> ·
+  <a href="#our-principles">Our principles</a> ·
+  <a href="#guides">Guides</a> ·
+  <a href="CHANGELOG.md">What's new</a>
+</p>
 
-## What MiPi can do
+![Trail Guide plans a Saturday walk on desktop and helps pack for it on mobile.](docs/images/mipi.png)
 
-- **Pick up where you left off.** The web app always opens your conversation, on any device, so you can start on your phone and carry on at your desk.
-- **Remind you and do things later.** Ask for a reminder or a repeating task in plain words, such as "remind me to call the dentist tomorrow at 9" or "every Monday, ask me for my weekly goals". Times use your own time zone.
-- **Remember what you tell it to.** Ask it to keep a preference or a fact about you, and it carries that into every later conversation. If it read a web page in that turn, it asks you to approve first, on the web, so a page can't put words in your memory.
-- **Let a bot bring in help.** MiPi or one of your purpose bots can start cobots, workers of its own with their own purpose, and hand them work. They show under their bot, and you can archive them at any time. Your own side chats stay separate and never use the Vault.
-- **Search the web.** With a free search key set (Exa, Tavily, TinyFish, or your own SearXNG), MiPi looks up current facts and official addresses, and moves to another search service when one runs out. [Web search](docs/web-search.md).
-- **Alert your devices.** With Web Push set up, a reminder, an approval waiting for you or a cap being reached shows as a notification on your phone or computer while MiPi isn't open, naming only the bot, never what it said. [Notifications](docs/web-push.md).
-- **Look back.** Ask what you decided about something last month, and it searches your past conversations for the answer.
-- **Use bot secrets on approved sites.** Grant a bot access to an API key or token in Settings → Vault so it can make requests within the rules you set. Requests that change data ask you first, unless they are a plug tool you set to Allow. [Using bot secrets](docs/vault.md).
-- **Connect remote services.** Add a service's MCP address in Settings → Plugs, such as Plane, and choose which bots may use it. A plug can sign in with a Vault secret, and you set each of its tools to Allow, Ask first or Block, as with connectors in Claude. [Plugs](docs/plugs.md).
+<p align="center">
+  <a href="docs/images/desktop.png">Desktop</a> ·
+  <a href="docs/images/mobile.png">Mobile</a> ·
+  <em>Sample conversations with fictional bots</em>
+</p>
 
-MiPi only does what it has been given tools for. It can't reach your files or run programs on your computer unless you set that up:
+## One assistant, a bot for each job
 
-- **A cloud sandbox** (planned) will let bots you choose run commands and keep files in an isolated container in your own Cloudflare account, never on your computer. It will need the Workers Paid plan.
-- **Your own computers** (Linux and Windows) can be reached if you install a small helper on them and pair it with MiPi. This is optional, and off for every bot until you turn it on. The helper connects out to MiPi, so nothing on your computer is opened to the internet. Its file tools only work in the project folders you choose. It can read there for bots you allow; before it writes or runs anything, it asks you, and your yes lasts 15 minutes or an hour in that one conversation. Reminders and other assistants can never use it. A command it runs has your full permissions on that computer, so only allow bots and folders you trust.
+Give **Trail Guide** your favorite walks, keep recipes with **Kitchen Table**, and let **Book Club** remember where you left off. Each bot has its own conversation and memory. MiPi keeps running when you close the app.
 
-If you used the old passphrase vault, move or download those items from [Settings → Vault](docs/vault.md#move-your-old-personal-items).
+- **“What did we decide last time?”** Search past conversations or ask a bot to remember a preference for next time.
+- **“Remind me Friday evening.”** Set a one-time reminder or a recurring check-in in your time zone. Get a [notification](docs/web-push.md) when it’s time.
+- **“Find a shorter trail near the lake.”** Turn on [web search](docs/web-search.md) or connect a service through [Plugs](docs/plugs.md). You decide which bots can use it.
 
-## Ways to talk to MiPi
+Use the web app on desktop or mobile, message your bot on [Telegram](docs/telegram.md), or connect another assistant through the [relay](docs/relay.md). They all reach the same MiPi.
 
-| Way in       | What it is                                                                                                    |
-| ------------ | ------------------------------------------------------------------------------------------------------------- |
-| **Web app**  | The main chat page. You sign in with your email, and it opens straight back into your conversation.           |
-| **Telegram** | A private bot that answers only you. Press **Start**, then just write.                                        |
-| **Relay**    | A private connection that lets another assistant of yours, such as PiDu, send MiPi a message and get a reply. |
+## Get started
 
-All three lead to the same assistant, with the same memory and reminders.
+**Early alpha.** Setup currently takes a Cloudflare account, a GitHub account and an OpenCode Go API key. The core assistant can run on Cloudflare’s free plan. Model usage is separate.
 
-### Telegram commands
+1. **Host MiPi.** Follow the [deployment guide](docs/deployment.md) to configure your Worker, model provider and backups.
+2. **Protect your sign-in.** Follow the [Cloudflare Access guide](docs/cloudflare-access.md) to restrict access to your account.
+3. **Start a conversation.** Open your Worker’s address and ask MiPi to remember something useful. Create a purpose bot when you want a separate conversation and memory for a project.
+
+## Our principles
+
+**Your software. Your infrastructure. Your identity. Your data.**
+
+If the original developers walked away tomorrow, you should still be able to run MiPi, maintain it and take your data with you.
+
+- **Your identity belongs to you.** You should never need a central MiPi account or have to give the project’s developers your name or email address.
+- **Privacy by default.** No hidden telemetry. Running MiPi should give its developers no access to your installation, credentials or conversations.
+- **Connections are your choice.** You decide which services to enable, what each bot can use and when it must ask first.
+- **You can take MiPi with you.** We design for portable data and settings. You can [back up and restore your assistant](docs/deployment.md), read the source, and [modify and share your own version](LICENSE).
+
+**Where your messages go.** MiPi stores your conversations in your Cloudflare account. To answer you, it sends messages and relevant context to your model provider. Services you connect also receive the data needed for the requests you make through them.
+
+## Guides
+
+| I want to…                            | Start here                                                                                    |
+| ------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Talk to MiPi from another app         | [Telegram](docs/telegram.md) · [Relay](docs/relay.md)                                         |
+| Get alerts on my phone                | [Web Push](docs/web-push.md)                                                                  |
+| Connect a service or search the web   | [Plugs and MCP](docs/plugs.md) · [Web search](docs/web-search.md)                             |
+| Control how bots use credentials      | [Vault](docs/vault.md) · [Move older Vault items](docs/vault.md#move-your-old-personal-items) |
+| Give a bot access to a project folder | [Pair a Windows or Linux computer](docs/computers.md)                                         |
+| Update, back up or restore MiPi       | [Deployment and operations](docs/deployment.md)                                               |
+
+<details>
+<summary><strong>How do I control access and spending?</strong></summary>
+
+Use **Settings → Vault** to choose which bots can use a credential and review its history. Side chats never use the Vault. In **Settings → Plugs**, choose Allow, Ask first or Block for each tool. A bot can also delegate part of a task to a helper that appears under it in the sidebar.
+
+In **Settings → Usage**, set a daily limit for background work. When MiPi estimates that it has reached the limit, reminders and other background tasks pause for the day. You can still send messages.
+
+</details>
+
+<details>
+<summary><strong>What can a bot do on my computer?</strong></summary>
+
+Computer access starts off. You pair the computer, choose project folders and enable access for each bot. File tools stay within those folders. Writing files or running commands requires your approval for 15 minutes or an hour in that conversation. **Commands run with your full account permissions** and can reach beyond the selected folders.
+
+</details>
+
+<details>
+<summary><strong>Telegram commands</strong></summary>
 
 | Command       | What it does                                         |
 | ------------- | ---------------------------------------------------- |
@@ -48,35 +96,34 @@ All three lead to the same assistant, with the same memory and reminders.
 | `/usage`      | Point to Settings → Usage in the web app             |
 | `/version`    | Show which version of MiPi is running                |
 
-## Your data and privacy
-
-- **Logins and secrets stay in the Vault.** Add them in Settings → Vault, choose which bots may use each one and when, and see each item's audit history. [Using the Vault](docs/vault.md).
-- **Only you can use it.** The web app is behind a sign-in, and the Telegram bot answers only the accounts you allow. Messages from anyone else, or from a group, get no reply.
-- **Backed up before every update.** Each update first saves a copy of your assistant's data. If a backup cannot be made, the update stops.
-- **A daily spending limit.** Work you didn't ask for at that moment, such as reminders and background memory, stops for the day once MiPi's own estimate of what it spent reaches the limit you set in Settings → Usage. Your own messages still go through. You can also pause MiPi completely.
-- **Safe when something goes wrong.** If MiPi finds data it does not understand, it stops and says so instead of carrying on and risking damage. Updates can be rolled back, and a backup can be restored.
-- **Your own account.** MiPi runs on Cloudflare, and its answers come from the model provider OpenCode Go, so your messages go to that provider.
-
-## Getting set up
-
-MiPi is built to be run by one person for themselves. Setting it up takes a Cloudflare account, a GitHub account and a few minutes in each, and these guides walk through it:
-
-1. [Deployment and operations](docs/deployment.md): where MiPi runs, how updates work, and how to back up, restore and roll back.
-2. [Cloudflare Access](docs/cloudflare-access.md): put the sign-in in front of MiPi.
-3. [Telegram](docs/telegram.md): create your private bot.
-4. [The PiDu relay](docs/relay.md): connect another assistant (optional).
-5. [Your computers](docs/computers.md): pair your own Linux or Windows PC from Settings → Computers (optional).
+</details>
 
 ## For developers
 
-Working on the code is covered in [Development](docs/development.md). Coding agents follow [`AGENTS.md`](AGENTS.md). MiPi is built on [Pi Durable](https://www.npmjs.com/package/@earendil-works/pi-durable), which is experimental, and every place MiPi works around it is recorded in the [Pi Durable ledger](docs/pi-durable-ledger.md). The history of changes is in [`CHANGELOG.md`](CHANGELOG.md).
+[Development](docs/development.md) · [Architecture](docs/architecture.md) · [Agent instructions](AGENTS.md) · [Pi Durable ledger](docs/pi-durable-ledger.md)
 
-## Licence
+MiPi builds on [Pi Durable](https://www.npmjs.com/package/@earendil-works/pi-durable). The ledger tracks where MiPi depends on experimental behavior and what to review when upgrading.
 
-MiPi is released under the [MIT License](LICENSE).
+<details>
+<summary><strong>Database compatibility for contributors</strong></summary>
 
-**Fixture databases (from `0.1.0-beta.1`).** From beta on, data a release stored must open on every later build. `test/fixtures/db/` holds one export per release that changed stored data, and `test/fixtures.test.ts` restores each into a fresh agent through the admin API on every `pnpm test`, checking that it opens and that its lessons, relay answers, channel bindings and repeating reminder still work. After `pnpm bump` for such a release, run `pnpm fixture:capture`: it seeds an agent with every kind of data the build writes (`test/fixture-capture.test.ts`), writes `test/fixtures/db/<version>.json`, and refuses to overwrite one that exists. Commit the file with the release.
+From beta on, data a release stored must open on every later build. `test/fixtures/db/` holds one export per release that changed stored data, and `test/fixtures.test.ts` restores each into a fresh agent through the admin API on every `pnpm test`, checking that it opens and that its lessons, relay answers, channel bindings and repeating reminder still work. After `pnpm bump` for such a release, run `pnpm fixture:capture`: it seeds an agent with every kind of data the build writes (`test/fixture-capture.test.ts`), writes `test/fixtures/db/<version>.json`, and refuses to overwrite one that exists. Commit the file with the release.
 
-## Credits
+</details>
+
+## License and credits
+
+MiPi is available under the [MIT License](LICENSE).
+
+<details>
+<summary><strong>Upstream projects and artwork</strong></summary>
 
 Seeded from [`earendil-works/pi-durable-cloudflare`](https://github.com/earendil-works/pi-durable-cloudflare) @ `b68bf92` (MIT, `LICENSES/pi-durable-cloudflare.txt`). Some code is adapted from [`TannerMidd/pi-pocket`](https://github.com/TannerMidd/pi-pocket) @ `2f060f2` (MIT, `LICENSES/pi-pocket.txt`); those files say so in their first line.
+
+Plans follow two todo tools: the repair of a list sent as text is adapted from [`@juicesharp/rpiv-todo`](https://www.npmjs.com/package/@juicesharp/rpiv-todo/v/2.16.0) 2.16.0 (MIT, `LICENSES/rpiv-todo.txt`), and the whole-list design, its statuses and its count line from [`anomalyco/opencode`](https://github.com/anomalyco/opencode) @ `371df75` (MIT, `LICENSES/opencode.txt`).
+
+Part of the development bench (`bench/verdict.ts`) is adapted from Roam in [`earendil-works/pi`](https://github.com/earendil-works/pi) @ `6549fef` (MIT, `LICENSES/pi.txt`).
+
+The "MiPi" lettering in the logo is outlined from [Onest](https://github.com/googlefonts/onest) (SIL Open Font License 1.1). No font file is included.
+
+</details>

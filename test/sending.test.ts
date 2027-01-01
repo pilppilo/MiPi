@@ -6,6 +6,7 @@ import {
   stillSending,
 } from "../src/client/session/sending.ts";
 import type { ConversationSnapshot } from "../src/client/session/session-state.ts";
+import { messageOrigin } from "../src/lib/message-origin.ts";
 import type { QueuedInput } from "../src/protocol.ts";
 
 const chat = (
@@ -45,6 +46,29 @@ const shown = (snapshot: ConversationSnapshot, sending: readonly SendingMessage[
   );
 
 describe("messages on their way (MIPI-129)", () => {
+  it("stay when another sender says the same words, placed or queued (MIPI-253)", () => {
+    const origin = messageOrigin({ speaker: "bot:Scout", text: "ok" })!;
+    const empty = chat([[3, "hi"]]);
+    const sending = [sent("a", "ok", empty)];
+    const both = chat(
+      [
+        [3, "hi"],
+        [4, "ok"],
+      ],
+      [[9, "ok"]],
+      true,
+    );
+    const theirs: ConversationSnapshot = {
+      ...both,
+      entries: both.entries.map((one) => (one.id === 4 ? { ...one, origin } : one)),
+      queued: both.queued.map((one) => ({ ...one, origin })),
+    };
+    expect(stillSending(sending, theirs)).toBe(sending);
+    expect(shown(theirs, sending)).toEqual(["a", 9]);
+    // The owner's own copy still takes it.
+    expect(stillSending(sending, both)).toEqual([]);
+  });
+
   const before = chat([[3, "yes"]]);
 
   it("go when their own entry arrives, not for the same words said earlier", () => {

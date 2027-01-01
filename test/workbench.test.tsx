@@ -4,7 +4,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { canStop, durationText, Workbench } from "../src/client/Workbench.tsx";
 import { tasksOfBot } from "../src/client/session/bots-list.ts";
-import type { ConversationSummary, TaskGraph } from "../src/protocol.ts";
+import type {
+  ConversationSummary,
+  PlanSummary,
+  TaskGraph,
+  WorkerSummary,
+} from "../src/protocol.ts";
 
 const conversations: ConversationSummary[] = [
   { id: 4, kind: "main", name: "MiPi" },
@@ -97,7 +102,7 @@ describe("Workbench", () => {
     // A cobot's or a helper's run says which, and has no steps of the open conversation.
     expect(running.match(/for a cobot/g)).toHaveLength(1);
     expect(running.match(/for a helper/g)).toHaveLength(1);
-    expect(running.match(/aria-label="Steps"/g)).toHaveLength(1);
+    expect(running.match(/aria-label="Activity"/g)).toHaveLength(1);
     expect(running).not.toMatch(/search_history|web_fetch|pi\.generation/);
   });
 
@@ -128,6 +133,98 @@ describe("Workbench", () => {
     expect(render(6)).not.toContain("Waiting on you");
   });
 
+  describe("plans (MIPI-174)", () => {
+    const plan = (content: string): PlanSummary => ({
+      entries: [
+        { id: "s1", content: "Find the pages", status: "completed" },
+        { id: "s2", content, status: "in_progress" },
+      ],
+      updatedAt: 1,
+    });
+    const worker = (
+      conversationId: number,
+      parentId: number,
+      overrides: Partial<WorkerSummary> = {},
+    ): WorkerSummary => ({
+      conversationId,
+      parentId,
+      task: "Compare them",
+      more: 0,
+      activity: { kind: "thinking" },
+      ...overrides,
+    });
+    const section = (html: string, id: string) =>
+      html.match(new RegExp(`aria-labelledby="workbench-${id}">(.*?)</section>`))?.[1] ?? "";
+
+    it("shows the bot's own plan with its steps, also when nothing runs", () => {
+      const html = render(4, { tools: [], plan: plan("Read them") });
+      expect(section(html, "plan")).toContain("Find the pages");
+      expect(section(html, "plan")).toContain("1 of 2");
+      expect(section(html, "plan")).toContain("Updated ");
+      expect(section(html, "plan")).not.toContain("worker-mark--working");
+      expect(html).toContain("Nothing running. MiPi is asleep.");
+      expect(section(render(4), "plan")).toBe("");
+    });
+
+    it("shows a purpose bot working for MiPi, with its plan, Open and Stop", () => {
+      const html = render(4, {
+        tools: [],
+        workers: [worker(9, 4, { plan: plan("Read them") })],
+        onStopWorker: () => {},
+      });
+      const working = section(html, "workers");
+      expect(working).toContain("Working for MiPi");
+      expect(working).toContain("<strong>Reader</strong> · Read them");
+      expect(working).toContain("Find the pages");
+      expect(working).toContain('aria-label="Open Reader"');
+      expect(working).toContain('aria-label="Stop Reader"');
+      // Something runs for it, so it doesn't say that nothing does.
+      expect(html).not.toContain("Nothing running");
+      // Offline, or in an archived chat, there is no Stop.
+      expect(section(render(4, { workers: [worker(9, 4)] }), "workers")).not.toContain("Stop");
+    });
+
+    it("shows the card of a purpose bot that needs a yes for this bot's work, and each card once", () => {
+      const asks = (conversationId: number) => ({
+        id: String(conversationId),
+        conversationId,
+        tool: "plug_call",
+        summary: `Asks ${conversationId}`,
+        reason: "r",
+        arguments: "{}",
+      });
+      const cards = (bot: number, workers: readonly WorkerSummary[]) =>
+        section(render(bot, { workers, approvals: [asks(7), asks(9)] }), "approvals");
+      const asking = cards(4, [worker(9, 4, { activity: { kind: "approval" } })]);
+      expect(asking).toContain("Reader wants to");
+      expect(asking).toContain("Asks 9");
+      expect(asking).not.toContain("for a cobot");
+      expect(asking).not.toContain("Asks 7");
+      // It asks for something else while MiPi's work waits there: none of MiPi's.
+      expect(cards(4, [worker(9, 4, { activity: { kind: "queued" } })])).toBe("");
+      // A cobot's card was here already.
+      const cobot = cards(6, [worker(7, 6, { activity: { kind: "approval" } })]);
+      expect(cobot.match(/class="approval-card"/g)).toHaveLength(1);
+    });
+
+    it("shows a cobot at work once, and keeps its reminder under Waiting", () => {
+      const html = render(6, { workers: [worker(7, 6)] });
+      expect(section(html, "workers")).toContain("<strong>Trips</strong> is thinking");
+      expect(section(html, "running")).not.toContain("for a cobot");
+      expect(section(html, "waiting")).toContain("for a cobot");
+    });
+
+    it("keeps what a cobot runs while this bot's work waits there", () => {
+      const html = render(6, { workers: [worker(7, 6, { activity: { kind: "queued" } })] });
+      expect(section(html, "workers")).toContain("<strong>Trips</strong> is waiting its turn");
+      expect(section(html, "running")).toContain("for a cobot");
+      // Only waiting: nothing is running for MiPi.
+      expect(
+        render(4, { workers: [worker(9, 4, { activity: { kind: "queued" } })], tools: [] }),
+      ).toContain("Nothing running");
+    });
+  });
+
   it("shows a masked Vault form for a missing secret", () => {
     const html = render(6, {
       approvals: [
@@ -156,12 +253,12 @@ describe("Workbench", () => {
     expect(html).toContain('autoComplete="off"');
     expect(html).toContain('value="api.example.com"');
     expect(html).toContain("Read the project list");
-    expect(html).toContain("Access is scoped to Planner.");
-    expect(html).toContain("Save &amp; continue");
+    expect(html).toContain("Only Planner can use it.");
+    expect(html).toContain("Save and continue");
     expect(html).toContain("Save locked");
-    expect(html).toContain(">Deny</button>");
-    expect(html).not.toContain(">Approve</button>");
-    expect(html).not.toContain("vault-warning");
+    expect(html).toContain(">Deny<");
+    expect(html).not.toContain(">Approve<");
+    expect(html).not.toContain("approval-warning");
   });
 
   it("warns on a secret card from a turn that read a page or didn't start with the owner (MIPI-116)", () => {
@@ -190,8 +287,8 @@ describe("Workbench", () => {
       });
     const tainted = card(true, false);
     expect(tainted).toContain("This chat read outside content");
-    // The chat, not the turn (MIPI-122): the bot sees the content until a fresh chat.
-    expect(tainted).toContain("the bot can still see it until a fresh chat");
+    // The chat, not the turn (MIPI-122): the bot still sees the content.
+    expect(tainted).toContain("the bot can still see it. A page can try to trick");
     // A warned card approves the one call, so it doesn't promise to remember the site.
     expect(tainted).not.toContain("counts as approving this site");
     expect(card(false, false)).toContain("counts as approving this site");
@@ -236,31 +333,33 @@ describe("Workbench", () => {
     expect(html).toContain('type="password"');
     expect(html).toContain('autoComplete="off"');
     // Unticked by default: nothing is saved unless the owner asks.
-    expect(html).toMatch(/<input type="checkbox" name="save"\/>Save to vault/);
+    expect(html).toMatch(/Save to Vault<\/span><input type="checkbox" name="save"\/>/);
     expect(html).toContain("for this task only, at most 20 minutes");
     expect(html).toContain("Each later read and every change asks you first.");
     // The methods a saved login keeps are on the card, writes named as asking every time.
     expect(html).toContain("It asks to use the login for GET, POST; POST always asks you first.");
     expect(html).toContain("Read my forum inbox");
     expect(html).toContain("Planner");
-    expect(html).toContain(">Sign in</button>");
-    expect(html).toContain(">Deny</button>");
-    expect(html).not.toContain(">Approve</button>");
+    expect(html).toContain(">Sign in<");
+    expect(html).toContain(">Deny<");
+    expect(html).not.toContain(">Approve<");
     expect(html).not.toContain("outside content");
     expect(html).not.toContain("didn&#x27;t start with a message from you");
     const warned = card(true, true, "xn--bcher-kva.example");
     expect(warned).toContain("This chat read outside content");
-    expect(warned).toContain("the bot can still see it until a fresh chat");
+    expect(warned).toContain("the bot can still see it. A page can try to trick");
     expect(warned).toContain("didn&#x27;t start with a message from you");
     expect(warned).toContain("international characters");
     expect(warned).toContain("signing in here approves no read");
     expect(warned).not.toContain("first read on this site");
     // A change the bot asked for can be unticked; a read can't.
-    expect(html).toContain("Changes it may ask for");
-    expect(html).toMatch(/<input type="checkbox" checked=""\/>POST/);
-    expect(html).not.toMatch(/<input type="checkbox"[^>]*\/>GET/);
+    expect(html).toContain("May ask to make changes");
+    expect(html).toMatch(
+      /May ask to make changes \(POST\)<\/span><input type="checkbox" checked=""\/>/,
+    );
+    expect(html).not.toContain("May ask to make changes (GET)");
     expect(card(false, false, "forum.example.com", ["GET"])).not.toContain(
-      "Changes it may ask for",
+      "May ask to make changes",
     );
     expect(html).toContain("sign in once with this login");
     expect(card(true, false)).toContain("sign in once with this login");

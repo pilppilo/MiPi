@@ -1,4 +1,4 @@
-import { awaitApproval, EXPIRED_TEXT } from "../../../agent/approvals.ts";
+import { ApprovalSummaryDoc, awaitApproval, EXPIRED_TEXT } from "../../../agent/approvals.ts";
 import type { Context } from "../../../agent/pi/context.ts";
 import type {
   ApprovalDescribeContext,
@@ -475,6 +475,10 @@ async function useSecret(call: SecretCall, tool: string, api: ToolExecutionApi, 
     case "failed":
       return toolText(`Vault request failed: ${result.reason}`, true);
     case "ask": {
+      const { reason } = result;
+      await api.commit(async (tx) => {
+        (await tx.doc(ApprovalSummaryDoc, api.taskId)).reasonCode = `vault-${reason}`;
+      }, context);
       const step = await awaitApproval(api, context);
       if (step.kind === "park") return step.park;
       throw new Error("The owner's approval could not be requested.");

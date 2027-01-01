@@ -74,6 +74,30 @@ jobs:
         if: steps.image.outputs.build != 'false'
         run: node test/sandbox-image-smoke.mjs
 
+  # MIPI-279: plugs through an upgrade to this commit and back, on mock services: no key, no network.
+  # Always on main; on a pull request only when it changes the Worker or the check.
+  plug-upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # This commit and the one before it: the two builds the check compares.
+          fetch-depth: 2
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Look for changes to the Worker
+        id: upgrade
+        run: node scripts/plug-upgrade-changed.ts
+      - if: steps.upgrade.outputs.run != 'false'
+        run: corepack enable
+      - if: steps.upgrade.outputs.run != 'false'
+        run: pnpm install --frozen-lockfile
+      - name: Check plugs through an upgrade and a rollback
+        if: steps.upgrade.outputs.run != 'false'
+        run: pnpm bench upgrade --base HEAD^1 --head HEAD ${{ steps.upgrade.outputs.flags }}
+
   # MIPI-153: the real pinned pi-env daemon against MiPi's relay constants, session client and ExecutionEnv.
   pi-env:
     runs-on: ubuntu-latest

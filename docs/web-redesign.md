@@ -39,9 +39,9 @@ Every PR in the redesign must preserve MiPi's enforced boundaries (`scripts/chec
 | Settings -> Models & Providers + composer thinking picker | `models.configure`                                                  | `SettingsPanel.tsx`, `SettingsModelsSection.tsx`, `Composer.tsx`   |
 | Settings -> Vault (+ optional providers)                  | `vault`                                                             | `SettingsPanel.tsx`, `SettingsVaultSection.tsx`                    |
 | Settings -> Diagnostics                                   | `diagnostics`                                                       | `SettingsPanel.tsx`, `DiagnosticsSection.tsx`                      |
-| Bot Look editor                                           | `bot.marks`                                                         | `LookEditor.tsx`, `ChatSession.tsx`                                |
+| Bot Look editor                                           | `bot.avatars`                                                       | `LookEditor.tsx`, `ChatSession.tsx`                                |
 | Stop & Steer controls (MIPI-71)                           | `run.control`                                                       | `Composer.tsx`, `Workbench.tsx`, `SessionClient`                   |
-| Strip of bots working for the open chat (MIPI-157)        | `workers`                                                           | `WorkerStatusBar.tsx`, `ChatSession.tsx`, `SessionClient`          |
+| Box of what works for the open chat (MIPI-157, MIPI-245)  | `workers`                                                           | `WorkerStatusBar.tsx`, `ChatSession.tsx`, `SessionClient`          |
 | Past message search (MIPI-132)                            | `history.search`                                                    | `Ctrl/Cmd+K` palette, `SessionClient`                              |
 | Web Push toggle (MIPI-134)                                | `web.push` _(proposed; advertised only when VAPID secrets are set)_ | Settings, `SessionClient`                                          |
 
@@ -131,28 +131,36 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 
 ### Colours (light / dark)
 
-| Token / Role                             | Light                              | Dark                               | Notes                                                                                                                              |
-| ---------------------------------------- | ---------------------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `--side` (flat sidebar)                  | `#f4f4f6`                          | `#161619`                          | Flat sidebar background                                                                                                            |
-| `--bg` (page / main surface)             | `#ffffff`                          | `#1d1d21`                          | Also `<meta name="theme-color">` (`#ffffff` / `#1d1d21`) and `manifest.webmanifest` `background_color` / `theme_color` (`#ffffff`) |
-| `--ink` (primary text)                   | `#1a1a1f`                          | `#ececf0`                          | Body and headings                                                                                                                  |
-| `--muted` (secondary text)               | `#65646e`                          | `#a2a1ab`                          | Labels, metadata, timestamps                                                                                                       |
-| `--line` (hairline border)               | `#e6e5ea`                          | `#303036`                          | Dividers, borders                                                                                                                  |
-| `--soft` (owner bubble)                  | `#f1f0f4`                          | `#27272c`                          | Owner message bubble; assistant replies have no bubble                                                                             |
-| `--sel` (hover / selected row)           | `#e7e6ec`                          | `#2e2e34`                          | Active and hovered sidebar/menu rows                                                                                               |
-| `--accent` (focus ring, activity dots)   | `#4a41c4`                          | `#8078ee`                          | Focus outlines and activity indicators                                                                                             |
-| `--accent-fill` (primary action buttons) | `#4a41c4`                          | `#5b50e8`                          | **Correction 1:** white on `#8078ee` is 3.6:1; `#5b50e8` gives 5.6:1 in dark for Send, Stop, and Allow (`#ffffff` ink)             |
-| `--link`                                 | `#4a41c4` (hover `#332b9e`)        | `#a9a2ff`                          | **Correction 2:** `#4a41c4` on `#1d1d21` is 2.3:1; keep baseline `#a9a2ff` in dark                                                 |
-| `--warn` (approval card surface)         | `#fdf6e7`                          | `#2b261a`                          | Approval cards                                                                                                                     |
-| `--warnline` (approval card border)      | `#ead9ac`                          | `#514526`                          | Approval card hairline                                                                                                             |
-| `--danger` (kept from baseline)          | `#b4261f`                          | `#ff8a80`                          | Not defined in artifact; retain baseline                                                                                           |
-| Connected dot                            | `#1a9a55`                          | `#1a9a55`                          | Same in light and dark                                                                                                             |
-| Bot marks                                | Existing `marks.tsx` / `bot.marks` | Existing `marks.tsx` / `bot.marks` | Artifact's `#4a41c4`, `#0f766e`, `#9a3412` are sample placeholders only                                                            |
+| Token / Role                             | Light                      | Dark                       | Notes                                                                                                                                                              |
+| ---------------------------------------- | -------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--side` (flat sidebar)                  | `#f4f4f6`                  | `#161619`                  | Flat sidebar background                                                                                                                                            |
+| `--bg` (page / main surface)             | `#ffffff`                  | `#1d1d21`                  | Also `<meta name="theme-color">` (`#ffffff` / `#1d1d21`) and, for the phone's dark `#151517`, `manifest.webmanifest` `background_color` / `theme_color` (MIPI-230) |
+| `--ink` (primary text)                   | `#1a1a1f`                  | `#ececf0`                  | Body and headings                                                                                                                                                  |
+| `--muted` (secondary text)               | `#65646e`                  | `#a2a1ab`                  | Labels, metadata, timestamps                                                                                                                                       |
+| `--line` (hairline border)               | `#e6e5ea`                  | `#303036`                  | Dividers, borders                                                                                                                                                  |
+| `--soft` (soft fill)                     | `#f1f0f4`                  | `#27272c`                  | Buttons and chips. The owner's messages are `--bot-bubble` since MIPI-226                                                                                          |
+| `--sel` (hover / selected row)           | `#e7e6ec`                  | `#2e2e34`                  | Active and hovered sidebar/menu rows                                                                                                                               |
+| `--accent` (focus ring, activity dots)   | `--bot-text-on-light`      | `--bot-action`             | Focus outlines and activity indicators, from the bot's color (MIPI-226, below)                                                                                     |
+| `--accent-fill` (primary action buttons) | `--bot-action`             | `--bot-action`             | Send, Stop and Allow, with `--bot-ink` on them                                                                                                                     |
+| `--link`                                 | `--accent`                 | `--accent`                 | Hover is mixed 30% towards `--ink`                                                                                                                                 |
+| `--danger` (kept from baseline)          | `#b4261f`                  | `#ff8a80`                  | Not defined in artifact; retain baseline                                                                                                                           |
+| Connected dot                            | `#1a9a55`                  | `#1a9a55`                  | Same in light and dark                                                                                                                                             |
+| Bot marks                                | `bot-colors.ts` (MIPI-225) | `bot-colors.ts` (MIPI-225) | Artifact's `#4a41c4`, `#0f766e`, `#9a3412` are sample placeholders only                                                                                            |
+
+**A chat's color (MIPI-226).** Four variables, `--bot-bubble`, `--bot-action`, `--bot-ink` and `--bot-text-on-light`, come from a hue (`bot-colors.ts`), and `styles.css` makes the accents from them. `chat-colors.ts` puts them on the page in MiPi's color (jade until the session loads) and on the open chat in its bot's:
+
+- A cobot's chat, and a helper's, follow the bot they work for. A side chat has MiPi's color.
+- The owner can give a purpose bot's chat MiPi's color instead (Appearance → Chat color, `chatColor: "mipi"` on its look). The mark keeps its own.
+- What a chat draws on `document.body` (a sheet, a menu, a held message) doesn't inherit from it: spread `useBotColors()` on its outermost element.
+- `--bot-action` is too faint on a light page for text or the only mark of a control: use `--accent` there.
 
 ### Typography
 
 - **Body (`--font`):** `"Inter Variable"`, bundled via `@fontsource-variable/inter` (**Correction 3:** Google Fonts is blocked by CSP `default-src 'self'`), weight `400`, `15px / 1.6` (phone `15px / 1.55`); emphasis `500` and `600`.
-- **Names (`--font-names`):** `"Manrope Variable"` (`@fontsource-variable/manrope`): wordmark `700` `18px`; header name `600` `15px` (phone `16px`); empty state `600` `22px`; bot marks `700` `11px`.
+- **Names (`--font-names`):** `"Manrope Variable"` (`@fontsource-variable/manrope`): header name `600` `15px` (phone `16px`); empty state `600` `22px`; bot marks `700` `11px`.
+- **Wordmark (MIPI-231):** `MiPiWordmark` in `marks.tsx`, "MiPi" as SVG outlines (Onest 650), so it loads no font. It stands alone at the top of the menu, `20px` high (phone `26px`), on the line where the icons and headings start: the Dip there is MiPi's own bot.
+- **Mark (MIPI-227):** `MiPiMark`, the jade Dip, at `40px` in Settings and as the app's icons. It stays the jade Dip whatever look MiPi's bot has.
+- **App icons (MIPI-227):** the Dip on mint, `public/icons/mipi-dip-*.png`. A changed icon needs a new file name, because Chrome only looks again when the manifest's `icons` entry changes. On Android, Chrome paints an installed app's window (seen behind a moving keyboard), navigation bar and splash with the manifest's two fixed colors, which can't follow the theme, so they are the dark ones (MIPI-230). `mipi.svg` is the browser tab's, and `mipi-dip-badge-96.png` the white silhouette Android shows in the status bar.
 - **Monospace (`--mono`, kept from baseline):** `ui-monospace, "SF Mono", Menlo, Consolas, monospace`.
 - **UI scale:** `13px` for header status, tool rows, and composer pickers; `12px` for section labels, `Draft` tag, connection status, and shortcut hints.
 - **Touch inputs (Correction 5):** `16px` text in composer and palette inputs on touch devices so iOS does not zoom on focus.
@@ -160,7 +168,7 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 ### Layout geometry
 
 - **Wide / narrow breakpoint (kept from baseline `WIDE_LAYOUT`):** `44rem`.
-- **Sidebar:** `248px` wide, `12px` padding, collapses to `0`. Rows `34px` high (bot rows `36px` in prototype), `10px` side padding, `10px` gap. Bot mark `22px`, app mark `26px`, both `6px` radius. **Correction 6:** keep **Settings** in the sidebar footer (where Desktop artboard puts it); the theme switch goes inside Settings in MIPI-130.
+- **Sidebar:** `248px` wide, `12px` padding, collapses to `0`. Rows `34px` high (bot rows `36px` in prototype), `10px` side padding, `10px` gap. Bot mark `24px` (MIPI-225), a Legacy one `20px`. Two lines (MIPI-230): the wordmark, avatars, headings and icons' strokes (not their boxes) start on the first, every name on the second (`56px` from the edge). Cobot rows `28px`, branched from the avatar's middle. On a phone: rows `42px`, cobots `36px`, bot mark `28px`, names at `63px`. **Correction 6:** keep **Settings** in the sidebar footer (where Desktop artboard puts it); the theme switch goes inside Settings in MIPI-130.
 - **Header:** `52px` high (`56px` on phone). Activity panel `260px` wide.
 - **Reading column & composer:** `max-width: 720px`, `24px` side gutters (`16px` on phone). Gap between turns `20px` (`16px` on phone), within a turn `10px`.
 - **Messages:** owner bubble max `80%` wide, `10px 16px` padding; assistant replies have no bubble.
@@ -170,7 +178,7 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 
 ### Radii and shadows
 
-- **Radii:** `6px` marks; `8px` buttons, rows, tool detail; `9px` Send/Stop; `10px` picker menu; `12px` approval card; `14px` palette; `16px` composer and owner bubble.
+- **Radii:** `6px` marks; `8px` buttons, rows, tool detail; `9px` Send/Stop; `10px` picker menu; `14px` approval card and bar of working bots; `14px` palette; `16px` composer and owner bubble.
 - **Shadows:** composer `0 4px 16px rgb(0 0 0 / 6%)`; picker menu `0 10px 30px rgb(0 0 0 / 18%)`; palette `0 20px 60px rgb(0 0 0 / 30%)`.
 
 ### Motion
@@ -186,7 +194,10 @@ Exported from artifact `713ZJSkQph9kE8Ami9xYTY` (source `1796779742-c1bb`), inco
 
 ### Built without a drawing (MIPI-129)
 
-- **Strip of working bots (MIPI-157, `workers`):** above the composer, beside "Using the browser". One row for each bot working for the open chat (a purpose bot first of all, or a bot's own cobot): a dot (green working, amber waiting for the owner, grey queued), the bot's name and its task on one line, and below it what it is doing now: the tool's plain name, "Thinking", "Waiting for approval", "Queued" or "Stopping…", with "· 2 more" for the chat's other tasks there. **Open** goes to the bot's chat, and Back returns. **Stop** ends everything this chat gave the bot, and the bot stays available. If the task only waits while the bot does something else, only the task goes. The strip never shows what a bot does for anyone else, and it goes when the work does.
+- **Bar of working bots (MIPI-157, MIPI-228, `workers`):** a flat box above the message box and as wide, `14px` corners and one thin edge, a `52px` row for each bot working for the open chat (a purpose bot first of all, or a bot's own cobot). Its mark: a ring that turns while it works, a still amber dot while it waits for the owner, a gray ring in the queue. First line: the bot's name and what it is doing now, from the tool it runs (`names.ts`: "is reading web pages", else "is using" and the tool's name), or "is thinking", "is waiting its turn", "needs your yes", "is stopping". Second line: its task, with "· 2 more" for the chat's other tasks there. **Open** goes to the bot's chat, and Back returns. The square stops everything this chat gave the bot, and the bot stays available. If the task only waits while the bot does something else, only the task goes. The bar never shows what a bot does for anyone else, and it goes when the work does. **Plans (MIPI-174, `plans`):** a row whose bot has a plan names the step it is on instead ("Research · Compare noise levels") and starts its second line with the count ("2 of 5"; a dropped step doesn't count). Waiting, stopping and "needs your yes" still come first. The row's text opens and closes the list, at the current step; the row stays in sight while a long list scrolls. The open chat's own plan is a row above the bots', with no Open or Stop: a finished one says "Plan done" with a check while the answer is written. A plan is there only while the work it was made for goes on (MIPI-282, below).
+- **Approval cards (MIPI-228):** one flat frame for all five (`ApprovalCardParts.tsx`): `14px` corners, thin lines, a row for each fact, the buttons last. A warning is a row with an amber triangle at full strength, never small print. A reason is a warning unless its code is on the short list of routine ones (`ApprovalCard.tsx`), so a new code warns. A PC's card gives its folders a row of their own and warns with the rest of its reason. It can't show the first command: it approves a stretch of time, so the agent never sends one. The key card's seldom changed fields are under More; a port or a path shows beside the site too. Site addresses are whole, in monospace, and wrap.
+- **What a bot can do (MIPI-228):** `BotCapabilities.tsx`, a box closed at first with a one-line summary. Open, a row for each group of `names.ts` the bot has a tool of, then "Other tools" for any in no group. Tapping a row names its tools. The last line says what is off for the bot (its computers) and opens the setting. A bot with no tools "Only chats".
+- **Status words (MIPI-228):** in the menu and beside the open bot's name only "Needs you" is a word, and "Paused" beside the name. Work and unread messages are dots in the menu, one a row, the most pressing. A cobot or a side chat has no face, so its header also says "Working" or "Waiting". A screen reader still hears each state. Connection problems stay as words.
 - **Stop on a bot that works for another (MIPI-157):** the bot's own chat and the Workbench stop what it is doing now; what waits there runs next. Either way, unread messages go back to that bot's draft, and the chat that handed out the work is told.
 - **Just Send (MIPI-157, replaces the composer's queue rows, Queue for later and Send now):** one Send, with no modes. A message sent while a reply runs shows in the chat at once, below the reply, and the agent reads it soon.
   - **Waiting messages** (`pendingRows` in `sending.ts`) stand in the order they will be read: the owner's, what is still on its way, then what waits for the run's end (reminders, the relay, bots). A photo keeps this tab's own pictures until it is an entry; other tabs show `[Image]` until then.
@@ -236,7 +247,7 @@ Every row, pill and switch shows a visible `:focus-visible` ring (`2px --accent`
 | Meter       | track `--line`; fill `#3478f6`, from `80%` `#f5a524` | same      | Usage windows, `6px` high, radius `3px` |
 | Waiting dot | `#c98a00`                                            | `#e0a100` | Approval cards and "Waiting on you"     |
 
-`--warn` and `--warnline` go away: an approval card is a `--group` card with the waiting dot. The drawings use slightly different greys for `--muted`; the token table above wins. The old token names that Settings and Workbench still use (aliased in `styles.css`) are removed in MIPI-130.
+`--warn` and `--warnline` go away: an approval card is a `--card` with `--card-edge` around it and `--card-line` between its rows (MIPI-228). The drawings use slightly different greys for `--muted`; the token table above wins. The old token names that Settings and Workbench still use (aliased in `styles.css`) are removed in MIPI-130.
 
 #### Desktop Settings
 
@@ -264,7 +275,7 @@ Every row, pill and switch shows a visible `:focus-visible` ring (`2px --accent`
   - **New login and login pages:** Site, Username, Password; a separate group for Name with the footnote "One name per account…". "Who may use it": Bots ›, Ask me, Expires.
   - **Connect Bitwarden page:** Email, Password (the master password, "stays in this browser"). "API key": Client ID, Client secret, with a footnote saying where to find them. The server is chosen per lane (`BITWARDEN_IDENTITY_URL` / `BITWARDEN_API_URL`), never in the app.
   - Every field today's forms have stays. One that isn't drawn goes on a drill-in page in the same row style, never into a boxed form.
-- **Usage** (`usage`): a one-line summary in a group ("Under today's cap: …"). One group per allowance window: name and "N% used", meter, "Resets …". A provider without usage says why in a group. "Today" rows (Spend, Reminders & bot work, On hold). "Daily caps" rows (round cap, spend cap; "50 rounds · default"), each opening its edit page with Save, **No cap** for spend, and **Reset to default** (`usage.configure`, MIPI-180). "Model usage" as a table inside a group (header `13px` `--muted`, cells divided by `--line`). Refresh is a pill on desktop, a round button on the phone.
+- **Usage** (`usage`): a one-line summary in a group ("Under today's cap: …"). One group per allowance window: name and "N% used", meter, "Resets …". A provider without usage says why in a group. "Today" rows (Spend, Bot work, On hold). "Daily caps" rows (round cap, spend cap; "100 rounds · default"), each opening its edit page with Save, **No cap** for spend, and **Reset to default** (`usage.configure`, MIPI-180). "Model usage" as a table inside a group (header `13px` `--muted`, cells divided by `--line`). Refresh is a pill on desktop, a round button on the phone.
 - **Diagnostics** (`diagnostics`): Pause and Ask MiPi (primary) pills by the title. A segmented severity filter, the source filter as a choice, and a live status ("Live · 2 warnings · 0 errors"). Events in a table inside a group: time (warning times in the waiting colour), a plain-words event with its code in mono beneath, source. On the phone: two-line rows, time as the value.
 - **Archived:** two-line rows (name; kind and date, or "restore <bot> first"), each with a Restore pill. The pill is disabled when the bot must come back first. A tap on the row opens it read-only.
 
@@ -272,15 +283,24 @@ Every row, pill and switch shows a visible `:focus-visible` ring (`2px --accent`
 
 - Same language. Captions as above ("Waiting on you", "Running now", "Waiting", "Other bots").
 - **Running cards:** `--group`, radius `14px`, padding `14px 16px`: a pulsing dot, the task name and duration, steps below it (done ✓, running, queued). **Stop** is a pill on the right (`--bg` on the group; `44px` on touch). It appears only with `run.control`. It sends `conversation.stop` for that card's conversation, so a side chat's card stops the side chat. The card then shows "Stopping…" in place of the pill until the run ends, also when Stop was pressed in the chat or in another tab (MIPI-178, `session/stopping.ts`). Waiting tasks have no Stop.
+- **Plan** and **Working for <bot>** (MIPI-174), above "Running now": the rows of the box above the message box (`WorkerStatusBar`, `onPage`) at their full height, with the lists open. The first is the open bot's own plan, for as long as the box shows it. The second is the bots working for it; its Stop is `worker.stop`, which ends only what the bot does for this one. A cobot at work there isn't in "Running now" too; one whose work only waits still is, since it may be running something else. "Waiting" always keeps everything. The tool calls under a running card are its activity, not its plan.
 - **Waiting:** one group of rows (icon, name, when it wakes). **Other bots:** two-column tiles, `--group`, radius `14px`.
+
+#### The box above the message box (MIPI-245)
+
+One slim row for everything at work (`WorkerBox`): `36px`, or `44px` on touch, with the mark, who does what, the step count and "+2" for the rest. A tap opens the rows, with Open and Stop; the list of a single plan opens with them. The chat's own plan alone opens to its steps right under the slim row. Who gets the row: a bot that needs a yes, the chat's own plan if it needs one, a bot at work, the chat's own plan with steps left, a bot that waits its turn, a plan with none left. **When the chat's own plan shows is the agent's to say (MIPI-282), and the same everywhere:** while the work it was written for goes on, which is the run that wrote it, the bots that run handed something to, and the run that reads their answers. Then it goes, finished or not, from the box and the Workbench alike. A message about something else, a reminder or another bot's work never brings it back; when the bot takes the old steps up again, it writes the plan anew.
 
 #### Approval card (chat and Workbench)
 
+A chat shows its own cards, then those of the bots working for it, while their row says "needs your yes" (`workerApprovals`, MIPI-174). They share one list below the box with the bots. The Workbench shows the same cards under "Waiting on you".
+
 A `--group` card, radius `16px`. Top: the waiting dot, "<Bot> wants to <action>" (`15px` `600`) and the expiry on the right. Then the content quoted (`16px`) and the reason (`13px` `--muted`). Under a divider: a "Details" row › (the arguments; the value names the tool and the chat), and a borderless note row ("Add a note for <Bot> (optional)"). Then **Deny** and **Approve** pills on the right (`32px`; on a phone, full-width halves at `44px`).
 
-#### Look panel (`bot.marks`)
+#### Look panel (`bot.avatars`, MIPI-225)
 
-A popover from the bot's name in the header: `380px`, `--bg`, radius `18px`, shadow `0 0 0 1px --line, 0 16px 40px rgb(0 0 0 / 16%)`, padding `16px`. At the top: the mark at `56px`, the name, "How <Bot> looks everywhere", and a round Shuffle button (`36px`). One group: **Shape** (the four real shapes as `34px` buttons: squircle, circle, rounded, hexagon; the chosen one ringed in `--accent-fill`); **Letters** (choice: first letter, two letters, none, "Two letters or an emoji…"); **Colour** (five swatches, `24px`, chosen one ringed, and the hue slider below). Footer: "Each pick saves at once." and a "Reset to default" link. No Save button.
+On a phone, Bot settings → **Appearance**; on a wide screen, the **Look** tab of the popover from the bot's name in the header (`380px`, `--bg`, radius `18px`, shadow `0 0 0 1px --line, 0 16px 40px rgb(0 0 0 / 16%)`, padding `16px`). From the top: the mark, `96px` wide, with a Shuffle button; a **Face** or **Legacy** switch; that style's shapes, four to a row; for Legacy its letters (first letter, none, or a field for two letters or an emoji); eight colors; and a slider for any other hue. Every button is `44px` high at least, and what is picked is ringed in `--ink`. Footer: "Each pick saves at once." and a "Reset to default" link. No Save button.
+
+**Bot marks.** A bot's mark is a **face** (dip, dome, peak, slope, crown, tabs, crest, flat) with moods, or a **Legacy** mark (squircle, circle, rounded, hexagon) with letters or an emoji. The shape alone says which. Both take their colors from the hue (`bot-colors.ts`). `resolveAvatarMood` (`avatar-mood.ts`) is the one place that picks a mood, and `face-motion.ts` draws every face from one frame loop. In an open chat only the header has one.
 
 #### Behaviour settled before the build
 
@@ -305,7 +325,7 @@ Decided during the build, where the drawings or this section left a choice:
 - **Pages within an edit page** (each a history entry that never asks on its own): a secret's Bots, Sites (with its approved sites), "How it's sent" (header, HTTP methods, paths, port) and Audit; a new secret's "More options" (expiry, methods, paths, port); a login's Bots, Approved sites, "How the site signs in" (every sign-in field, methods, paths, port and the note) and Audit; a provider's Connection, Available models and each model's page. They stay mounted, so the form still reads every field.
 - **Ask me** reads On first use, Every time, Only for changes, or No bot may use it; the list rows keep the long names.
 - **A provider's key** shows "In the Vault" or "Set for this lane" with Replace; with no key, the field itself.
-- **Look panel**: five swatches; the four emoji picks give way to "Two letters or an emoji…", which opens a field.
+- **Look panel**: redrawn on MIPI-225 (see "Look panel" above).
 - **Workbench**: a card's time counts from when the screen first saw the task (the graph carries no start time).
 - **Not rebuilt into rows**: the personal-vault move box and the login and missing-secret cards in chat take the new look (group fill, soft fields, pills) by style alone.
 
@@ -324,9 +344,9 @@ Below `44rem` only. Desktop keeps its layout, components and look.
 - **Pages in a tall sheet:** the second slides in from the right while the first steps back 28%; a swipe right takes it back.
 - **Message box:** one line at rest (`54px`, radius `27px`): + and the placeholder. Focused, or holding text, pictures or an error, it opens to two lines with the model pill under the text. Send shows only when there is something to send; Stop while a reply runs; both when both apply (the running-composer rule above still holds). Pressing its buttons keeps the keyboard up. The + stays pressable on a model that can't read images and then says so.
 - **Model pill and sheet:** one pill with the model's name, then its effort in `--muted`; no effort for a model with one level. It opens a `fit` sheet: models grouped by provider, each with its context size and whether it reads images, a tick on the chosen one, and Thinking pinned below as a slider with one stop per level the model takes. Each pick saves at once and the sheet stays open. Without `models.configure` the sheet has no slider.
-- **Header:** no bar and no border. Menu, the bot's mark and name, and the space button float over the transcript, which fades out under them. "Asleep" isn't shown; Working, Waiting, Archived and connection problems are.
+- **Header:** no bar and no border. Menu, the bot's mark and name, and the space button float over the transcript, which fades out under them. Only "Needs you", "Paused" and connection problems are words (MIPI-228).
 - **Drawer:** the chat slides aside with rounded corners and follows the finger from anywhere but the first `16px`, which is Safari's own back swipe. Settings, Search and New sit in a row at the bottom; New offers Side chat or Bot. The connection shows only when it isn't connected.
-- **Bot settings:** pressing the name opens a `tall` sheet in place of the details panel: purpose, Model, Toolkit, Context, Personality, Appearance, Activity, Show system entries, and Archive, which asks in a small sheet. Everything in `ConversationDetails.tsx` keeps a home here, the "It can use" list included. A cobot or side chat has Rename instead of Personality and Appearance.
+- **Bot settings:** pressing the name opens a `tall` sheet in place of the details panel: purpose, Model, Toolkit, Context, Personality, Appearance, Activity, Show system entries, and Archive, which asks in a small sheet. Everything in `ConversationDetails.tsx` keeps a home here, "What it can do" included. A cobot or side chat has Rename instead of Personality and Appearance.
 - **Held message:** holding one for `380ms` lifts it over the blurred chat with Copy and Quote in reply. Only the last reply shows its actions in the transcript.
 - **Menus** (`ChoiceMenu`): pop out of their control with the tick on the left; same keys and roles as today.
 - **New side chat** asks its name in an alert. **New bot**, **search** and **Settings** use the same sheets and rows; search gets a ✕.
@@ -358,7 +378,7 @@ Below `44rem` only. Desktop keeps its layout, components and look.
 - **Nothing that slid in just vanishes.** `Sheet` gives its content a `close(then)`, and the bot settings pages (`.phone-pages`) move together, under the finger and on their own.
 - **Phone pages of their own** (`BotSheetPages.tsx`, `SideChatAlert.tsx`) for Personality, Context, Toolkit and New side chat. Context keeps an explicit Save: numbers saved on leaving a field would be lost to a swipe back.
 - **Hover styles need a mouse** (`@media (hover: hover)`), or a tap leaves them lit on a touch screen.
-- **Differs from the mockup:** the drawer has no Chat row (every bot below opens in Chat), "It can use" stays, and the model page keeps "Use the agent's model and effort".
+- **Differs from the mockup:** the drawer has no Chat row (every bot below opens in Chat), what a bot can do stays, and the model page keeps "Use the agent's model and effort".
 
 #### Colours of the phone look (light / dark)
 
@@ -370,7 +390,7 @@ Below `44rem` only. Desktop keeps its layout, components and look.
 | `--soft` (bubble) / `--sel`      | `#f1f1f4` / `#e6e6ea` | `#26262a` / `#323237` |
 | `--sheet` / `--group` on a sheet | `#f2f2f5` / `#ffffff` | `#1b1b1e` / `#28282c` |
 
-The violet accents, `--danger` and the warning colours stay as they are, used for what acts. `--bg` differs from desktop's in the dark, so `THEME_COLORS` and the theme-color metas must answer for the screen shown. Text is `17px`, in the device's own font first (`-apple-system`), then Inter; names keep Manrope.
+The accents (MIPI-226), `--danger` and the warning colours stay as they are, used for what acts. `--bg` differs from desktop's in the dark, so `THEME_COLORS` and the theme-color metas must answer for the screen shown. Text is `17px`, in the device's own font first (`-apple-system`), then Inter; names keep Manrope.
 
 #### Motion
 

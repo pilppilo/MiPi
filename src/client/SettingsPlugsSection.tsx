@@ -61,12 +61,13 @@ const TRUST_CHOICES: readonly { value: PlugTrust; label: string; detail: string 
     value: "outside",
     label: "Outside",
     detail:
-      "A third party: what it says stays with it, and nothing from this chat goes to it unasked",
+      "A third party: what it says is private to it, and an Ask first card warns before other data goes to it",
   },
   {
     value: "mine",
     label: "My service",
-    detail: "Yours, like your GitHub or Linear: data may move between your services, never outside",
+    detail:
+      "Yours, like your GitHub or Linear: data may move between your services without a warning",
   },
   {
     value: "public",
@@ -133,12 +134,12 @@ export function trustNote(
     suggested === undefined || suggested === trust
       ? ""
       : ` For this service, MiPi suggests ${trustLabel(suggested)}.`;
-  return `My service lets data the chat read from one of your services go to another without asking, never to an outside service, the web or the browser. Vault logins and secrets stay with their own site.${hint}`;
+  return `Data trust decides what an Ask first card warns about, and what a turn the relay started may send. A tool you set to Allow runs on your own turns and reminders whatever you choose here. Vault logins and secrets stay with their own site.${hint}`;
 }
 
 const TOOL_CHOICES: readonly { value: ToolPermission; label: string; detail: string }[] = [
-  { value: "allow", label: "Allow", detail: "Runs without asking" },
-  { value: "ask", label: "Ask first", detail: "Waits for your approval" },
+  { value: "allow", label: "Allow", detail: "Changes run without asking" },
+  { value: "ask", label: "Ask first", detail: "Reading runs; changes wait for you" },
   { value: "block", label: "Block", detail: "Never runs" },
 ];
 
@@ -1106,8 +1107,11 @@ function PlugForm({
           />
         </Group>
         <Footnote>
-          For tools without a setting of their own, including any the service adds later. Even an
-          allowed tool asks you before private data in the chat would go somewhere it may not.
+          For tools without a setting of their own, including any the service adds later. A call
+          that only reads never waits for you, unless you block the tool. An allowed tool runs
+          without asking on your own turns and reminders, also when the chat holds private data. If
+          a web page or a service tricks the bot, that tool could change something or send that data
+          out. Choose Ask first for a tool you're unsure about.
         </Footnote>
 
         <Group caption="Data trust">
@@ -1140,8 +1144,8 @@ function PlugForm({
           <section aria-label="Confirm data trust">
             <Notice tone="danger" role="alert">
               {shownTrust === "mine" && trustOf(trustBefore ?? {}) !== "mine"
-                ? `Set ${name || "this plug"} as your service? What your other services say may then go to it without asking.`
-                : `Let ${name || "this plug"}'s new tools run without asking? It's set as your service, so data from your other services may go to them.`}
+                ? `Set ${name || "this plug"} as your service? Ask first cards then stop warning when data from your other services goes to it, and work from the relay may ask to send that data instead of being refused.`
+                : `Let ${name || "this plug"}'s new tools run without asking? On your own turns and reminders, anything private in the chat may then go to them, also what the bot read on your computer.`}
             </Notice>
             <Group
               caption="Runs without asking"

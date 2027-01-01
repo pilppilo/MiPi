@@ -17,7 +17,13 @@ import type {
   TransportEvent,
   TransportRequest,
 } from "../src/client/session/transport.ts";
-import type { ApprovalSummary, DiagEvent, DiagHealth } from "../src/protocol.ts";
+import {
+  type ApprovalSummary,
+  type BotLook,
+  type DiagEvent,
+  type DiagHealth,
+  parseServerEventEnvelope,
+} from "../src/protocol.ts";
 
 /** One fake connection: what the client sent, and a way to play the agent's side. */
 class FakeTransport implements Transport {
@@ -267,6 +273,22 @@ describe("the session client's connection", () => {
     // A close the transport reports after it carries no reconnect.
     transport.emit({ type: "close", code: 1000, reason: "" });
     expect(client.getState().session.status).toBe("connected");
+  });
+
+  it("sends a new bot's look only to an agent that keeps one (MIPI-225)", () => {
+    const { client, transport } = setup();
+    const look: BotLook = { shape: "crest", hue: 17, text: { kind: "initial" } };
+    const bot = { name: "Travel", purpose: "Plan trips.", profile: "default" };
+    transport.connected();
+    transport.receive(snapshot([...ALL, "bot.marks", "bot.avatars"]));
+    void client.createBot({ ...bot, look });
+    expect(transport.sent.at(-1)).toMatchObject({ type: "bot.create", ...bot, look });
+    // An older agent answers after a reconnect, with New bot still open.
+    transport.drop();
+    transport.receive(snapshot([...ALL, "bot.marks"]));
+    void client.createBot({ ...bot, name: "Money", look });
+    expect(transport.sent.at(-1)).toMatchObject({ type: "bot.create", name: "Money" });
+    expect(transport.sent.at(-1)).not.toHaveProperty("look");
   });
 
   it("routes only the creation request's refusal to the form and preserves an unclaimed error", async () => {
@@ -1211,6 +1233,43 @@ describe("drafts and instant send (MIPI-129)", () => {
       expect(made.client.getState().workers).toEqual([]);
     });
 
+    it("keeps the plans that come with the work, and lets them go with it (MIPI-174)", () => {
+      const made = working();
+      made.transport.receive(snapshot([...CONTROL, "workers", "plans"]));
+      expect(made.client.getState().plans.size).toBe(0);
+      const plan = {
+        entries: [{ id: "s1", content: "Read", status: "in_progress" }],
+        updatedAt: 5,
+      };
+      made.transport.receive({
+        type: "workers.list",
+        workers: [{ ...row("thinking"), plan }],
+        plans: [{ conversationId: 1, ...plan }],
+      });
+      expect(made.client.getState().workers[0]?.plan).toEqual(plan);
+      expect(made.client.getState().plans.get(1)).toEqual(plan);
+      made.transport.receive({ type: "workers.list", workers: [row("thinking")] });
+      expect(made.client.getState().plans.size).toBe(0);
+      expect(made.client.getState().workers).toHaveLength(1);
+      // An agent that no longer says it has plans: what was kept goes at once, and what still comes is left out.
+      const full = {
+        type: "workers.list",
+        workers: [{ ...row("thinking"), plan }],
+        plans: [{ conversationId: 1, ...plan }],
+      };
+      const none = () => {
+        const { plans, workers } = made.client.getState();
+        expect(plans.size).toBe(0);
+        expect(workers).toEqual([row("thinking")]);
+      };
+      made.transport.receive(full);
+      expect(made.client.getState().plans.size).toBe(1);
+      made.transport.receive(snapshot([...CONTROL, "workers"]));
+      none();
+      made.transport.receive(full);
+      none();
+    });
+
     it("reads an activity a newer agent added as plain work", () => {
       expect(working("dreaming").client.getState().workers[0]?.activity).toEqual({
         kind: "thinking",
@@ -1844,6 +1903,22 @@ describe("message search and jumping to a message (MIPI-132)", () => {
     transport.receive(answer(first!["requestId"] as string, "bik"));
     await expect(newer).resolves.toMatchObject({ kind: "done", answer: { query: "bike" } });
     await expect(older).resolves.toEqual({ kind: "superseded" });
+  });
+
+  it.each([
+    ["a blank name", { name: " " }],
+    ["an id of 0", { name: "Scout", conversationId: 0 }],
+    ["a negative id", { name: "Scout", conversationId: -1 }],
+  ])("refuses a found message whose sender has %s (MIPI-253)", (_, sender) => {
+    const hit = { conversationId: 1, entryId: 5, role: "user", snippet: "bike" };
+    const frame = (from: object) =>
+      JSON.stringify(
+        answer("s", "bike", [{ ...hit, matchStart: 0, matchLength: 4, sender: from }]),
+      );
+    expect(() =>
+      parseServerEventEnvelope(frame({ name: "Scout", conversationId: 7 })),
+    ).not.toThrow();
+    expect(() => parseServerEventEnvelope(frame(sender))).toThrow("Search sender");
   });
 
   it("settles a search on a close", async () => {

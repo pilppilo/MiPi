@@ -28,7 +28,7 @@ import { type SecretCaller, Vault } from "../src/agent/vault.ts";
 import type { OAuthPolicy } from "../src/lib/vault.ts";
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { plugsExtension } from "../src/extensions/optional/plugs/index.ts";
-import { forgetSession } from "../src/extensions/optional/plugs/mcp.ts";
+import { forgetSession } from "../src/extensions/optional/plugs/sdk/mcp-client.ts";
 import { directoryEntryFor } from "../src/extensions/optional/plugs/directory.ts";
 import {
   challengeParameter,
@@ -421,6 +421,40 @@ describe("the Vault's OAuth sign-ins", () => {
       expect(server.refreshes).toEqual([REFRESH]);
       expect(server.seen.filter(({ url }) => url === MCP)).toHaveLength(2);
     }));
+
+  it("says that a request goes out only once the token is renewed, and takes it back on a 401 (MIPI-236)", () => {
+    const now = 1_000_000;
+    return withVault(
+      "watch",
+      async (vault, server) => {
+        const told: string[] = [];
+        const watch = {
+          sending: async () => void told.push("sending"),
+          turnedAway: async () => void told.push("turned away"),
+        };
+        const id = await connect(vault, {
+          accessToken: ACCESS,
+          refreshToken: REFRESH,
+          expiresAt: now + 30_000,
+        });
+        let release!: () => void;
+        server.holdTokens(new Promise<void>((resolve) => (release = resolve)));
+        const due = vault.fetchWithSecret(call(id), caller(7), { watch });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        // Cut off here, nothing had gone to the service.
+        expect(told).toEqual([]);
+        release();
+        expect(await due).toMatchObject({ kind: "response", status: 200 });
+        expect(told.splice(0)).toEqual(["sending"]);
+        server.revoke();
+        expect(await vault.fetchWithSecret(call(id), caller(7), { watch })).toMatchObject({
+          status: 200,
+        });
+        expect(told).toEqual(["sending", "turned away", "sending"]);
+      },
+      { now: () => now },
+    );
+  });
 
   it("renews once for calls that find the token gone together", () =>
     withVault("serial", async (vault, server) => {
@@ -1379,6 +1413,7 @@ describe("Settings → Plugs over OAuth", () => {
         const tools = await tx.doc(PlugTools, id, null);
         tools.tools = [{ name: "zones", description: "Zones", inputSchema: '{"type":"object"}' }];
         tools.fetchedAt = 1;
+        tools.protocolVersion = "2025-06-18";
       }, ctx);
       await run();
       expect(results[0]).toContain("isn't signed in");
@@ -1387,25 +1422,54 @@ describe("Settings → Plugs over OAuth", () => {
       await dispatch(
         request(`/api/plugs/oauth/callback?code=the-code&state=${encodeURIComponent(state)}`),
       );
+      const version = (set?: string) =>
+        harness.commit(async (tx) => {
+          const tools = await tx.doc(PlugTools, id, null);
+          if (set !== undefined) tools.protocolVersion = set;
+          return tools.protocolVersion;
+        }, ctx);
+      // The new sign-in may reach another server: what the old one spoke is forgotten (MIPI-274).
+      expect(await version()).toBeUndefined();
+      forgetSession(`${id} ${MCP}`);
+      await run();
+      expect(results[1]).toContain("ok");
+      // The first call after it says again what the server speaks.
+      expect(await version()).toBe("2025-06-18");
       forgetSession(`${id} ${MCP}`);
       const before = server.seen.length;
       await run();
-      expect(results[1]).toContain("ok");
+      expect(results[2]).toContain("ok");
       const calls = server.seen.slice(before).filter(({ url }) => url === MCP);
-      expect(calls.length).toBeGreaterThan(0);
+      // As after an eviction: what is stored says that it is an older server.
+      expect(calls.map(({ body }) => (JSON.parse(body) as Rpc).method)).toEqual([
+        "initialize",
+        "notifications/initialized",
+        "tools/call",
+      ]);
       expect(
         calls.every(({ headers }) => headers.get("Authorization") === `Bearer ${ACCESS}`),
       ).toBe(true);
 
+      // A server that seems to have gone back a version once isn't taken for an older one from then on.
+      await version("2026-07-28");
+      forgetSession(`${id} ${MCP}`);
+      await run();
+      expect(results[3]).toContain("ok");
+      expect(await version()).toBe("2026-07-28");
+
       // The bot never sees the sign-in among its secrets, and can't use it with secret_request.
       await run("vault_list", {});
-      expect(results[2]).toBe("[]");
+      expect(results[4]).toBe("[]");
       const secretId = await harness.commit(async (tx) => {
         const one = (await tx.doc(PlugsDoc)).plugs[0]!;
         return one.auth.kind === "oauth" ? one.auth.secretId : undefined;
       }, ctx);
       await run("secret_request", { secretId: secretId!, url: MCP, method: "POST", body: "{}" });
-      expect(results[3]).toContain("connected OAuth sign-in");
+      expect(results[5]).toContain("connected OAuth sign-in");
+
+      // Signed out: forgotten too.
+      await dispatch(request(`/api/plugs/${id}/oauth/disconnect`, "POST", {}));
+      expect(await version()).toBeUndefined();
     }));
 });
 

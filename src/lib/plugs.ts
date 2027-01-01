@@ -32,7 +32,8 @@ export type PlugOAuthStatus = {
 
 /**
  * What a call to one tool does, as in Claude's MCP settings: run without asking, ask the owner each time, or never
- * run. Even an allowed call asks while the chat holds private data from another site (the egress lock, MIPI-119).
+ * run. An allowed call runs on the owner's own turns and reminders, whatever private data the chat holds (MIPI-233); on a
+ * turn the relay started, the private-data lock can still hold or refuse it.
  */
 export type ToolPermission = "allow" | "ask" | "block";
 /** A plug's default, for every tool it has no setting for (one the service adds later too). */
@@ -41,8 +42,8 @@ export type PlugPermission = "ask" | "allow";
 /**
  * Where a plug's answers stand against the private-data lock (MIPI-154). `outside`: a third party; what it says is
  * locked to it. `mine`: one of the owner's own services; what it says may go to the owner's other services set to
- * `mine`, never outside. `public`: public results only; what it says isn't private data at all. Every plug is treated
- * as outside for sending: data the chat holds never goes to an `outside` or `public` plug without the owner's yes.
+ * `mine`. `public`: public results only; what it says isn't private data at all. It decides turns the relay or another
+ * bot started, and why an Ask first card asks; a tool the owner set to Allow runs on their own turns either way (MIPI-233).
  */
 export type PlugTrust = "outside" | "mine" | "public";
 export const PLUG_TRUSTS: readonly PlugTrust[] = ["outside", "mine", "public"];
@@ -208,6 +209,11 @@ export type PlugDirectoryEntry = {
    * when the owner trusts the plug or lets new tools run, and when a refresh brings one in.
    */
   readonly publicWriteTools?: readonly string[];
+  /**
+   * Its tools, or values of a tool's `action` or `method`, that only read although their names don't say so (MIPI-199).
+   * MiPi's own list: a service's read-only label never counts.
+   */
+  readonly readTools?: readonly string[];
 };
 
 /** The directory entry a plug's address belongs to: the same host. */

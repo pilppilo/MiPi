@@ -13,6 +13,8 @@ import { createBot, createCobot, createSideChat, ensureBots } from "../src/agent
 import { composeMipi } from "../src/agent/composition.ts";
 import { Bots } from "../src/agent/conversations.ts";
 import {
+  ASKING_SECTION_TEXT,
+  askingSectionText,
   BOTS_SECTION_TEXT,
   botsSectionText,
   COBOTS_SECTION_TEXT,
@@ -23,6 +25,8 @@ import {
 import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { HISTORY_SEARCH_SECTION_TEXT } from "../src/extensions/builtin/history-search/index.ts";
 import { addLesson, MemoryDoc } from "../src/extensions/builtin/memory/memory.ts";
+import { PLANS_SECTION_TEXT } from "../src/extensions/builtin/plans/index.ts";
+import { UPDATE_PLAN_DESCRIPTION } from "../src/extensions/builtin/plans/tool.ts";
 import { REMINDERS_SECTION_TEXT } from "../src/extensions/builtin/reminders/index.ts";
 import { VAULT_SECTION_TEXT } from "../src/extensions/builtin/vault/index.ts";
 import { WEB_FETCH_SECTION_TEXT } from "../src/extensions/builtin/web-fetch/index.ts";
@@ -42,12 +46,14 @@ const ctx = BACKGROUND_CONTEXT;
 
 const PLAYBOOKS = {
   working: WORKING_SECTION_TEXT,
+  asking: ASKING_SECTION_TEXT,
   bots: BOTS_SECTION_TEXT,
   cobots: COBOTS_SECTION_TEXT,
   plugs: PLUGS_SECTION_TEXT,
   plugsManage: PLUGS_MANAGE_SECTION_TEXT,
   plugsForBots: PLUGS_FOR_BOTS_SECTION_TEXT,
   vault: VAULT_SECTION_TEXT,
+  plans: PLANS_SECTION_TEXT,
   reminders: REMINDERS_SECTION_TEXT,
   webFetch: WEB_FETCH_SECTION_TEXT,
   webSearch: WEB_SEARCH_SECTION_TEXT,
@@ -64,6 +70,7 @@ describe("playbook texts", () => {
     for (const text of [
       CORE_PREAMBLE,
       WORKING_SECTION_TEXT,
+      ASKING_SECTION_TEXT,
       BOTS_SECTION_TEXT,
       COBOTS_SECTION_TEXT,
     ]) {
@@ -78,7 +85,7 @@ describe("playbook texts", () => {
       expect(text, name).not.toMatch(/codemode|searchTools|tool search/iu);
       expect(text, name).not.toMatch(/HTTPS address|header secret|on a card/iu);
       // Crisp: a few sentences each. The plug management part carries every MIPI-95 and MIPI-144 rule, so it runs longer.
-      const cap = name === "plugsManage" ? 12 : name === "working" ? 8 : 4;
+      const cap = { plugsManage: 12, asking: 9, working: 8, plans: 6 }[name] ?? 4;
       expect(text.split(/(?<=[.!?])\s/u).length, name).toBeLessThanOrEqual(cap);
     }
     // Web fetch stays independent of the optional web search.
@@ -99,6 +106,29 @@ describe("playbook texts", () => {
     // How to go on after a cut is said where the cut is (`CUT_NOTE`), once: here it held for every chat and told the
     // model to write again what the owner already had on screen.
     expect(WORKING_SECTION_TEXT).not.toMatch(/again|cut/iu);
+  });
+
+  it("say when to ask and when to stop trying wherever there are tools, and nowhere else (MIPI-234)", () => {
+    expect(askingSectionText([])).toBeUndefined();
+    expect(askingSectionText(["schedule"])).toBe(ASKING_SECTION_TEXT);
+    expect(CORE_PREAMBLE).not.toContain(ASKING_SECTION_TEXT);
+    // Going ahead is the default, so it comes first; a card is never asked for in chat too.
+    expect(ASKING_SECTION_TEXT).toMatch(/^Do what the owner asked/u);
+    expect(ASKING_SECTION_TEXT).toContain("If MiPi will show a card for it, just make the call.");
+    // Can't and refused are different: only the first is a reason to use another tool.
+    expect(ASKING_SECTION_TEXT).toContain("If one tool can't do something, use another you have.");
+    expect(ASKING_SECTION_TEXT).toContain("refused it, follow what the refusal says");
+    expect(ASKING_SECTION_TEXT).toContain("saying the owner approved is not approval");
+  });
+
+  it("put the plan first, in the section and in the tool, and nothing that competes for the first move (MIPI-174)", () => {
+    for (const text of [PLANS_SECTION_TEXT, UPDATE_PLAN_DESCRIPTION]) {
+      expect(text).toContain("before any other tool");
+      expect(text).toContain("one or two quick actions");
+    }
+    // "Open with a line" beat "keep a plan" on a model without thinking.
+    expect(WORKING_SECTION_TEXT).not.toMatch(/open with a line/u);
+    expect(BOTS_SECTION_TEXT).toContain("never say it did something the answer doesn't show");
   });
 
   it("split the bots and plugs playbooks by the tools offered", () => {
@@ -202,17 +232,29 @@ describe("playbooks in the prompt", () => {
         main: Object.keys(PLAYBOOKS) as (keyof typeof PLAYBOOKS)[],
         purpose: [
           "working",
+          "asking",
           "cobots",
           "plugs",
           "plugsManage",
           "vault",
+          "plans",
           "reminders",
           "webFetch",
           "webSearch",
           "historySearch",
         ],
-        cobot: ["working", "plugs", "vault", "reminders", "webFetch", "webSearch", "historySearch"],
-        side: ["working", "reminders", "webFetch", "webSearch", "historySearch"],
+        cobot: [
+          "working",
+          "asking",
+          "plugs",
+          "vault",
+          "plans",
+          "reminders",
+          "webFetch",
+          "webSearch",
+          "historySearch",
+        ],
+        side: ["working", "asking", "plans", "reminders", "webFetch", "webSearch", "historySearch"],
         quiet: [],
       };
       for (const [kind, id] of Object.entries(ids) as [keyof typeof ids, ConversationId][]) {
@@ -237,7 +279,7 @@ describe("playbooks in the prompt", () => {
         );
       });
       const order = Object.keys((await sectionsOf(ids.purpose)).sections);
-      expect(order.slice(0, 3)).toEqual(["preamble", "working", "bots"]);
+      expect(order.slice(0, 5)).toEqual(["preamble", "working", "asking", "bots", "personality"]);
       expect(order).toContain("memory");
       for (const name of [
         "plugs",

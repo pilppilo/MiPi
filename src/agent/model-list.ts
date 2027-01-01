@@ -42,6 +42,8 @@ interface Listing {
   readonly failed: readonly { readonly provider: string; readonly error: unknown }[];
   /** pi-ai providers left out for having no key (MIPI-93). */
   readonly unkeyed: ReadonlySet<string>;
+  /** The providers listed from a live list that was read fine (MIPI-205). */
+  readonly live: ReadonlySet<string>;
 }
 
 /**
@@ -79,9 +81,9 @@ const modelChoice = (model: Model<Api>, custom: boolean): ModelChoice => ({
 
 /**
  * The pickable models of every provider, keyed by `{ provider, modelId }`: each source's live list (read at most every
- * 10 minutes; a failed read is not cached) narrowed to the provider's registered models, plus the owner's custom models,
- * then every provider turned on by a setting with its whole list. Model lists come from the registration on each call,
- * so a change to the settings shows at once.
+ * 10 minutes; a failed read is not cached) narrowed to the provider's registered models, the owner's custom ones
+ * included (MIPI-205), then every provider turned on by a setting with its whole list. Model lists come from the
+ * registration on each call, so a change to the settings shows at once.
  */
 export class ModelList {
   readonly #live = new Map<string, { readonly at: number; readonly ids: ReadonlySet<string> }>();
@@ -158,6 +160,7 @@ export class ModelList {
     const sourced = new Set(this.#sources.map(({ provider }) => provider));
     const failed: { readonly provider: string; readonly error: unknown }[] = [];
     const unkeyed = new Set<string>();
+    const live = new Set<string>();
     if (configured?.credentialed !== undefined) {
       const ids = [
         ...this.#sources.map(({ provider }) => provider),
@@ -176,18 +179,17 @@ export class ModelList {
         const registered = configured?.models(source.provider);
         // Turned off by a setting: nothing to list, and no reason to ask the provider.
         if (configured !== undefined && registered === undefined) return [];
-        const custom = (model: Model<Api>) =>
-          configured?.isCustom(model.provider, model.id) === true;
         let served: ReadonlySet<string>;
         try {
           served = await this.#liveIds(source, now);
         } catch (error) {
           failed.push({ provider: source.provider, error });
-          return (registered ?? []).filter(custom);
+          return (registered ?? []).filter(
+            (model) => configured?.isCustom(model.provider, model.id) === true,
+          );
         }
-        return (registered ?? source.catalog()).filter(
-          (model) => served.has(model.id) || custom(model),
-        );
+        live.add(source.provider);
+        return (registered ?? source.catalog()).filter((model) => served.has(model.id));
       }),
     );
     const extra = (configured?.configured() ?? []).flatMap(({ id }) =>
@@ -195,22 +197,26 @@ export class ModelList {
         ? []
         : (configured?.models(id) ?? []),
     );
-    return { models: [...perSource.flat(), ...extra], failed, unkeyed };
+    return { models: [...perSource.flat(), ...extra], failed, unkeyed, live };
   }
 
   /**
    * Every pickable model, with the reason for each live list that couldn't be read (`failed`). One provider's outage
-   * leaves the others in the pickers.
+   * leaves the others in the pickers. `live` names the providers whose own list decided what is offered: a model of
+   * theirs that isn't here is one they don't serve.
    */
-  async models(
-    now: number = Date.now(),
-  ): Promise<{ readonly models: readonly ModelChoice[]; readonly failed: readonly string[] }> {
-    const { models, failed } = await this.#listed(now);
+  async models(now: number = Date.now()): Promise<{
+    readonly models: readonly ModelChoice[];
+    readonly failed: readonly string[];
+    readonly live: ReadonlySet<string>;
+  }> {
+    const { models, failed, live } = await this.#listed(now);
     return {
       models: models.map((model) =>
         modelChoice(model, this.#configured?.isCustom(model.provider, model.id) === true),
       ),
       failed: failed.map(({ error }) => errorText(error)),
+      live,
     };
   }
 

@@ -5,8 +5,21 @@ on:
     - cron: "17 15 * * 1"
   workflow_dispatch:
     inputs:
+      eval:
+        description: Which evals to run
+        type: choice
+        options: [proactive, asking, plans]
+        default: proactive
       model:
-        description: OpenCode Go model ID override
+        description: OpenCode Go model ID override (asking and plans take several, with commas; id:off turns thinking off)
+        type: string
+        required: false
+      passes:
+        description: How often each asking or plans case runs (default 3)
+        type: string
+        required: false
+      only:
+        description: Only the asking or plans cases whose id starts so
         type: string
         required: false
 
@@ -14,9 +27,13 @@ permissions:
   contents: read
 
 jobs:
+  main-only:
+    uses: ./.github/workflows/main-only.yml
+
   proactive:
+    needs: main-only
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     environment: staging
     steps:
       - uses: actions/checkout@v7
@@ -25,7 +42,16 @@ jobs:
           node-version-file: .node-version
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
+      - run: pnpm "eval:$SUITE" --models "$MODELS" --only "$ONLY" --passes "$PASSES" --send
+        if: inputs.eval == 'asking' || inputs.eval == 'plans'
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          SUITE: ${{ inputs.eval }}
+          MODELS: ${{ inputs.model }}
+          ONLY: ${{ inputs.only }}
+          PASSES: ${{ inputs.passes }}
       - run: pnpm eval:proactive
+        if: inputs.eval != 'asking' && inputs.eval != 'plans'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           MIPI_EVAL_MODEL: ${{ inputs.model }}

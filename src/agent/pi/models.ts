@@ -906,7 +906,7 @@ export class ProviderRuntime {
   readonly #defaultOn: ReadonlySet<string>;
   /** Providers this runtime touched last time, to undo the ones a new configuration no longer names. */
   #touched = new Set<string>();
-  /** `provider/id` of every custom model in effect. */
+  /** `provider/id` of every custom model in effect: not one whose ID the provider's offered catalog has. */
   #custom = new Set<string>();
   /** `provider/id` of the custom models no price is known for (`customCost`). */
   #unpriced = new Set<string>();
@@ -951,8 +951,8 @@ export class ProviderRuntime {
     }
     const adjust = (shippedModel: Model<Api>): Model<Api> => {
       const key = shippedModel.provider + "/" + shippedModel.id;
-      // A provider offering its whole catalog lists a custom model's catalog row too, once pi-ai ships one, and that
-      // row answers: the price the owner typed goes on it as well (MIPI-189).
+      // A catalog row the provider offers answers for a custom model with its ID, which `withModels` leaves out
+      // (MIPI-205): the price the owner typed goes on that row (MIPI-189).
       const cost = typed.get(key);
       const model = cost === undefined ? shippedModel : { ...shippedModel, cost };
       const override = overrides.get(key);
@@ -1012,6 +1012,9 @@ export class ProviderRuntime {
           builtin?.baseUrl !== undefined,
         ),
       );
+      // A custom model the catalog's row answers for is offered as the catalog's (MIPI-205).
+      for (const model of shipped.getModels())
+        if (chosen === undefined || chosen.includes(model.id)) custom.delete(id + "/" + model.id);
       if (builtin?.baseUrl !== undefined) endpoints.set(id, builtin.baseUrl);
       if (setting !== undefined && !this.#defaultOn.has(id)) {
         configured.push({ id, name: provider.name });
@@ -1087,7 +1090,7 @@ export class ProviderRuntime {
     }
   }
 
-  /** Whether the owner inserted this model (`source: "custom"`). */
+  /** Whether this model is one the owner inserted (`source: "custom"`), not a catalog row with the same ID. */
   isCustom(provider: string, id: string): boolean {
     return this.#custom.has(provider + "/" + id);
   }
@@ -1140,8 +1143,10 @@ export class ProviderRuntime {
 
 // pi-ledger L16: a copy of pi-ai's provider object with other model lists.
 /**
- * `base` with `added` models after its own, and every model passed through `adjust`. pi-ai's providers are plain
- * objects of closures (`createProvider`), so a copy with other model lists streams the same way.
+ * `base` with `added` models after its own, and every model passed through `adjust`. One row per ID (MIPI-205): where a
+ * catalog row is offered, an added model with its ID is left out, since the catalog's has pi-ai's request flags and
+ * thinking map. pi-ai's providers are plain objects of closures (`createProvider`), so a copy with other model lists
+ * streams the same way.
  */
 function withModels(
   base: Provider,
@@ -1150,7 +1155,8 @@ function withModels(
   chosen?: ReadonlySet<string>,
 ): Provider {
   const catalog = base.getModels().filter((model) => chosen === undefined || chosen.has(model.id));
-  const chat = [...catalog.map(adjust), ...added];
+  const offered = new Set(catalog.map(({ id }) => id));
+  const chat = [...catalog.map(adjust), ...added.filter(({ id }) => !offered.has(id))];
   const others = (base.getAllModels?.() ?? []).filter(
     (model) => model.type !== undefined && model.type !== "chat",
   );

@@ -12,7 +12,7 @@ Where MiPi runs, how it deploys, and how to back up, restore and roll back. The 
 
 Each lane has its own Durable Object storage. Every deploy backs up the target's agent first (a 30-day workflow artifact); if the backup can't be taken (a wrong token, a failing Worker), the deploy stops. Only a lane with no agent yet (404) deploys without one.
 
-Secrets: `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as repository secrets; `OPENCODE_API_KEY`, `MIPI_SPIKE_TOKEN` and `ADMIN_TOKEN` (24+ random characters) per lane in the GitHub Environments `staging` and `production` (a repository secret of the same name is the fallback), and `MIPI_VAULT_KEY` per lane for the vault ([below](#the-vault-key)). To rotate a lane's `ADMIN_TOKEN`, set the new one and put the old one in `ADMIN_TOKEN_PREVIOUS` for one deploy, then delete it.
+Secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `OPENCODE_API_KEY`, `MIPI_SPIKE_TOKEN` and `ADMIN_TOKEN` (24+ random characters) per lane in the GitHub Environments `staging` and `production`, which accept only `main` (a repository secret of the same name is the fallback, but any branch's workflow can read it, so keep none of these there), and `MIPI_VAULT_KEY` per lane for the vault ([below](#the-vault-key)). To rotate a lane's `ADMIN_TOKEN`, set the new one and put the old one in `ADMIN_TOKEN_PREVIOUS` for one deploy, then delete it.
 
 - **The vault key.** Each lane has its own `MIPI_VAULT_KEY`; see [The vault key](#the-vault-key).
 
@@ -20,6 +20,17 @@ Secrets: `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as repository secret
 
 - **Rolling back:** Actions → **rollback** (target, release tag). It refuses to cross a one-way release unless forced. It also counts `main`'s unreleased one-way changesets when the lane reports `main`'s version, since staging runs `main` and a production deploy by hand can too, so rolling back to that version's own tag is refused as well. After a version bump it checks the release immediately after the deployed version too, since that release collected the changesets. A lane still on the clean release tag gets a needless refusal then: roll back with **force**. After a one-way release, the old build refuses the newer data until you restore a backup taken before the upgrade: Actions → **restore** (the deploy run's ID and the backup's version). `restore` can also roll storage back to a point-in-time bookmark from the agent's status.
 - **Admin API** (`/api/admin/*`, Access service token when enabled, otherwise `Authorization: Bearer $ADMIN_TOKEN`): status, paged export, restore. `node scripts/deploy.ts` wraps it. Only the startup guard really protects the data: a rollback from the Cloudflare dashboard or `wrangler rollback` skips the workflow's one-way check, but never the guard.
+
+## The cloud browser's image
+
+Only staging has the cloud browser's container, so production deploys skip all of this. Its image (Chromium and fonts, `src/extensions/optional/cloudflare-sandbox/image/`) is stored in Cloudflare's registry as `mipi-staging-mipisandbox-browser`, which counts toward the account's 50 GB. [`scripts/sandbox-image.ts`](../scripts/sandbox-image.ts) manages it (MIPI-232):
+
+- **Stored once per change.** Each copy is tagged `h-<hash of the image's files>-<UTC time>`. A deploy whose files match a stored copy uses that copy by its digest, with no build and no upload. Only changed files are built and uploaded. `wrangler.jsonc` still names the Dockerfile; the script changes only the built config in `dist/`.
+- **Rebuilt weekly.** Unchanged files would never bring Chromium's security updates, so the **deploy** workflow rebuilds the image on Sundays at 10:17 UTC, smoke-tests it, uploads it, and deploys it with the newest `main` commit whose `check` passed. Like a merge, that replaces a rolled-back staging. If the rebuild fails, staging stays as it is. To rebuild by hand: Actions → **deploy** → target `staging`, tick **Rebuild the cloud browser image**. Do that too if a Sunday run shows as canceled: GitHub keeps only one deploy waiting, and a newer one takes its place.
+- **Cleaned up after each healthy deploy.** The deployed copy and the newest others stay, five in all. A failed cleanup is a warning, and the next deploy tries again. Copies tagged `wrangler-…`, from before this script, are never deleted by it. A rollback from the Cloudflare dashboard may not work once that version's image is gone; use the **rollback** workflow, which finds or builds the release's own image.
+- **Time limits.** Looking up a copy may take 1 minute, a build 5, the smoke test 5, an upload 10 and `wrangler deploy` 10. A step that runs over fails the deploy with an error that names it. Run the workflow again once Cloudflare is faster.
+
+To see what is stored: `pnpm exec wrangler containers images list`.
 
 ## The vault key
 
@@ -130,12 +141,12 @@ MiPi estimates what it spends from each conversation's recorded usage, at pi-ai'
 | Setting                | Where                                              | What it does                                                                                                                                                                                                                                                                             |
 | ---------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `MIPI_DAILY_SPEND_CAP` | `wrangler.jsonc` (`1`), or an Environment variable | Dollars per Chicago day for work nobody asked for at that moment: reminders, the memory pass, model-written titles. At the cap they wait until midnight, a one-time Telegram reminder goes out as plain text, and one notice says so. Your own messages still go through. `off`: no cap. |
-| `MIPI_DAILY_RUN_CAP`   | `wrangler.jsonc` (`50`)                            | Model rounds per Chicago day for reminders and bot work: each model step of a reminder, or of work one bot hands another, counts as one. `0` pauses them and the memory pass. Your own chat never counts.                                                                                |
+| `MIPI_DAILY_RUN_CAP`   | `wrangler.jsonc` (`100`)                           | Model rounds per Chicago day for bot work: each model step of work one bot hands another counts as one, and so does reading its answer. `0` pauses bot work. Reminders and your own chat never count and are never held by it.                                                           |
 | `MIPI_PAUSED`          | `wrangler.jsonc` (`0`), or an Environment variable | `1` holds every model call. The web and Telegram answer "MiPi is paused", the relay answers 503 `Paused`, and reminders are held as at the cap. Anything other than on or off pauses.                                                                                                    |
 | `OPENCODE_USAGE_KEY`   | Environment secret, optional                       | An OpenCode key with usage permission, when the model key has none. Without any key, the readout shows MiPi's estimate only.                                                                                                                                                             |
 | `OPENCODE_ORG_ID`      | Environment variable, optional                     | The OpenCode workspace id, if Go's usage endpoint asks for one.                                                                                                                                                                                                                          |
 
-To pause a lane: GitHub → **Settings → Environments →** the lane **→ Add variable** `MIPI_PAUSED` = `1`, then Actions → **deploy** for that lane. To resume, set it to `0` (or delete it) and deploy again. Setting a variable in the Cloudflare dashboard works too, but the next deploy replaces it. The run cap (`MIPI_DAILY_RUN_CAP`) still applies beside the spend cap.
+To pause a lane: GitHub → **Settings → Environments →** the lane **→ Add variable** `MIPI_PAUSED` = `1`, then Actions → **deploy** for that lane. To resume, set it to `0` (or delete it) and deploy again. Setting a variable in the Cloudflare dashboard works too, but the next deploy replaces it. The run cap (`MIPI_DAILY_RUN_CAP`) still applies to bot work beside the spend cap. For reminders, the pause and the spend cap are the only daily limits.
 
 `MIPI_DAILY_RUN_CAP` and `MIPI_DAILY_SPEND_CAP` are the lane's starting defaults. You can change either cap in the web app, in **Settings → Usage → Daily caps**, with no deploy: your own value then stands over restarts, deploys and midnight until you choose **Reset to default**, and **No cap** turns the spend cap off. It is stored with the agent's data, so each lane has its own and a backup carries it. While you have your own value, changing the variable does nothing on that lane.
 
@@ -147,11 +158,11 @@ MiPi requests `GET https://opencode.ai/zen/go/v1/usage` with a five-second timeo
 
 The response has a `usage` object with `rolling`, `weekly`, and `monthly` windows. Each window has `status` (`ok` or `rate-limited`), numeric `percent`, and a date string in `resetsAt`. A 401 means the key lacks usage permission. A 403 means the key has no Go plan. Those responses, other HTTP failures, timeouts, and invalid responses make the provider readout unavailable. MiPi still shows its own spend estimate and chat continues. Admin status reads cached provider figures without making a provider call.
 
-Run [`spike-probe.yml`](../.github/workflows/spike-probe.yml) manually to check the live endpoint URLs and response shape from outside the Worker.
+Run [`spike-probe.yml`](../.github/workflows/spike-probe.yml) manually from `main` (it uses the `production` Environment) to check the live endpoint URLs and response shape from outside the Worker.
 
 ## Diagnostic events
 
-The agent keeps its last 1,000 diagnostic events (hops, holds and faults, never message text) in its own SQLite, outside backups. Debug events have their own 200 of those rows, so frequent ones can't push out warnings and errors. Read them with the admin credentials:
+The agent keeps its last 1,000 diagnostic events (hops, holds and faults, never message text) in its own SQLite, outside backups. Debug events have their own 200 of those rows, so frequent ones can't push out warnings and errors. Approval cards (`approval.requested`) keep another 500 rows of their own. Read them with the admin credentials:
 
 ```
 GET /api/admin/events?after=<id>&source=<source>&level=warn,error&limit=<1-500>
@@ -159,10 +170,23 @@ GET /api/admin/events?after=<id>&source=<source>&level=warn,error&limit=<1-500>
 
 Every parameter is optional; `limit` defaults to 100. The answer is `{ events, health }`, oldest event first. It works whatever the agent's state, refused or in maintenance included, and writes nothing. A request the Worker refuses before it reaches the agent (a wrong webhook secret, relay token or admin token, a cross-site WebSocket) is never stored. It goes to Cloudflare's logs as a `"source":"worker"` event.
 
+Each approval card shown is one `approval.requested` event with `source=gate`. Its `detail` says which tool asked (`tool`) and why (`reason`), and for a plug call also the plug (`service`) and its tool (`serviceTool`). It never holds the call's arguments, the card's words or an address. A few of the reasons:
+
+- `private-data`: the chat holds private data.
+- `outside-content`: the bot read outside content: in this turn on your own turns and reminders, or anywhere in the chat on a turn from the relay.
+- `always-asks`: the tool asks every time.
+- `no-grant`: a computer has no time allowed yet.
+- `browser-off`: the browser has to be turned on first.
+- `vault-…`: the Vault's own reason, such as `vault-first-use`.
+- `tool-ask-first`: a plug's tool is set to Ask first.
+
+To count cards, start at `after=0&source=gate&limit=500`, then set `after` to the last event's `id` and repeat until nothing comes back. Without `after`, a read returns only the newest events.
+
 ## Scheduled checks
 
+- [`deploy.yml`](../.github/workflows/deploy.yml) rebuilds the cloud browser's image on Sundays at 10:17 UTC and deploys staging with it ([above](#the-cloud-browsers-image)).
 - [`heartbeat.yml`](../.github/workflows/heartbeat.yml) checks both deployed lanes daily at 14:17 UTC. It flags recent lost alarms, unhealthy agent state, and overdue schedules without a hold. When a check fails, the report also lists the agent's last 10 warnings and errors from the diagnostic log. If those can't be read, the report says so in one line and the check still fails for its own reason.
-- [`evals.yml`](../.github/workflows/evals.yml) checks proactive replies against OpenCode Go on Mondays at 15:17 UTC using staging credentials and mocked fetch results.
+- [`evals.yml`](../.github/workflows/evals.yml) checks proactive replies against OpenCode Go on Mondays at 15:17 UTC using staging credentials and mocked fetch results. Started by hand with **asking**, it runs `pnpm eval:asking` instead: whether a bot asks, goes ahead and stops when it should (`evals/asking/`, made-up tools and data). Run that when a bot's model changes. **plans** runs `pnpm eval:plans`: whether a bot plans a longer job before it starts and leaves short ones alone (`evals/plans/`, with MiPi's whole prompt and every tool). Run that when a bot's model or the planning instructions change.
 - [`canary.yml`](../.github/workflows/canary.yml) exercises the latest Pi Durable release on Mondays at 16:17 UTC. It runs the upgrade, checks, and tests in the runner. If a candidate fails, it creates or updates one open GitHub issue for that version. Use **Run workflow** to check a specific version or leave the input blank to check npm's latest. A version that isn't published on npm stops the run before the upgrade and opens no issue.
 
 ## Upgrading Pi Durable

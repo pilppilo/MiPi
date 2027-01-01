@@ -1,5 +1,6 @@
 export const ALARM_LOST_WINDOW_MS = 26 * 60 * 60_000;
 
+/** `run-cap` only comes from a build before MIPI-213, where the run cap still held reminders. */
 const HOLDS = new Set(["paused", "spend-cap", "provider-limit", "run-cap"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {

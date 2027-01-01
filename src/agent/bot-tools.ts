@@ -1,12 +1,13 @@
+import { type MessageSender, sentDetails } from "../lib/message-origin.ts";
 import { MAX_BOT_PURPOSE_CHARACTERS, MAX_PROMPT_CHARACTERS } from "../protocol.ts";
 import { waitsForApproval } from "./approvals.ts";
 import { archiveBot, archivedWith, isArchived } from "./archive.ts";
 import { BOT_HOP_LIMIT, BOT_REPLY_KIND, maxBotHop } from "./bot-hops.ts";
 import {
-  activeAssignmentIds,
+  activeAssignmentsFrom,
   admitBotInput,
   AssignmentChanged,
-  inheritedBotReply,
+  reminderReplyTo,
 } from "./bot-messages.ts";
 import {
   BOT_NAME_MAX,
@@ -20,9 +21,10 @@ import {
   liveBots,
   liveCobots,
 } from "./bots.ts";
+import { handingOut } from "./chat-work.ts";
 import { connectorsOf } from "./connectors.ts";
 import { bindChannel, ConversationMeta } from "./conversations.ts";
-import { measureToday, proactiveHold } from "./gates.ts";
+import { botWorkHold, measureToday, tellHeld } from "./gates.ts";
 import {
   ConversationIdle,
   defineDoc,
@@ -36,9 +38,11 @@ import {
 import { type Context } from "./pi/context.ts";
 import { bool, obj, oneOf, opt, str } from "./pi/schema.ts";
 import { isProfileName, PICKABLE_PROFILES, type Profiles } from "./profiles.ts";
-import { contextTouched, untrustedToolNames } from "./untrusted.ts";
+import { outsideContentCounts } from "./untrusted.ts";
 import { mergeOriginEntries, originsToCarry, readOriginEntries } from "./egress-lock.ts";
-import { clipForCard, UNTRUSTED_GATE_REASON, untrustedGate } from "./untrusted-gate.ts";
+import { addressSourcesOf, seenToCarry } from "./seen-addresses.ts";
+import { startedBy } from "./origin.ts";
+import { clipForCard, handoffGate, type UntrustedGate } from "./untrusted-gate.ts";
 import {
   beginWorkerControl,
   finishWorkerControl,
@@ -54,7 +58,11 @@ import {
 } from "./worker-control.ts";
 
 const nameField = str({ minLength: 1, maxLength: BOT_NAME_MAX });
-const result = (text: string) => ({ output: [{ type: "text" as const, text }] });
+/** `to`: where the call's message was admitted. The chat shows it from this; the model gets only the text. */
+const result = (text: string, to?: MessageSender) => ({
+  output: [{ type: "text" as const, text }],
+  ...(to === undefined ? {} : { details: sentDetails(to) }),
+});
 
 /**
  * The tool's receipt for one call: what it made (`id`) or sent work to (`id`, or `sent` once a cobot made by the same
@@ -88,14 +96,22 @@ const BotToolReceipt = defineDoc<BotToolReceiptState>({
   checkpointWhen: () => true,
 });
 
+/**
+ * An owner-only turn, a reminder's not included, whose own run read nothing from outside (MIPI-224). Work the owner
+ * started live counts as theirs, a marked answer or message as outside content (MIPI-246). What the chat read
+ * in an earlier turn doesn't count, so asking again always works.
+ */
 async function requireOwner(tx: Tx, api: ToolExecutionApi): Promise<void> {
   const inputs = await connectorsOf(api.registry).origins.runInputs(tx, api.conversationId);
-  if (
-    inputs.length === 0 ||
-    inputs.some(({ authority }) => authority !== "owner") ||
-    (await contextTouched(tx, api.conversationId, untrustedToolNames(api.registry)))
-  ) {
-    throw new Error("This action requires an owner-only turn with no external tool content.");
+  if (inputs.length === 0 || inputs.some(({ authority }) => authority !== "owner")) {
+    throw new Error(
+      "This action requires an owner-only turn. Ask the owner to send it as a message of their own.",
+    );
+  }
+  if (await outsideContentCounts(tx, api.registry, api.conversationId, inputs)) {
+    throw new Error(
+      "Not done: this turn read outside content, such as a web page, a search or a plug's answer. Once you have finished this answer, the owner can ask for it again in a new message, and it will work.",
+    );
   }
 }
 
@@ -228,9 +244,10 @@ export async function bindBotDoor(
 
 /** What `sendBotWork` did: admitted the work, or found bot work held today by a gate (spend, pause). */
 type SentWork =
-  | { readonly kind: "sent"; readonly assignmentId?: string }
+  | { readonly kind: "sent"; readonly to: MessageSender; readonly assignmentId?: string }
   | {
       readonly kind: "redirected";
+      readonly to: MessageSender;
       readonly assignmentId?: string;
       readonly stopped?: BotToolReceiptState["stopped"];
       /** MiPi is paused: the replacement starts once it isn't. */
@@ -372,6 +389,14 @@ function targetRefusal(mode: WorkerMessage["mode"], given: string | undefined) {
 const assignmentLabel = (id: string | undefined) =>
   id === undefined ? "" : ` Assignment ID: ${id}.`;
 
+/**
+ * Said where work is handed over, close to where it matters: a bot told to do something in a certain way was reported to
+ * have done it so, when its reply only held the result (MIPI-174).
+ */
+export const REPLY_ONLY =
+  " You will see only that reply, not how it worked: if the reply doesn't say it did something you asked for, such as " +
+  "keeping a plan, don't tell the owner that it did.";
+
 function messageWorkResult(sent: SentWork, name: string, mode: WorkerMessage["mode"]) {
   switch (sent.kind) {
     case "held":
@@ -382,7 +407,8 @@ function messageWorkResult(sent: SentWork, name: string, mode: WorkerMessage["mo
       return result(refusalText(sent.refusal, name));
     case "sent":
       return result(
-        `${mode === "steer" ? `Steered ${name}'s work` : `Sent work to ${name}`}. Its reply will follow.${assignmentLabel(sent.assignmentId)}`,
+        `${mode === "steer" ? `Steered ${name}'s work` : `Sent work to ${name}`}. Its reply will follow.${REPLY_ONLY}${assignmentLabel(sent.assignmentId)}`,
+        sent.to,
       );
     case "redirected":
       if (sent.skipped !== undefined) {
@@ -393,7 +419,9 @@ function messageWorkResult(sent: SentWork, name: string, mode: WorkerMessage["mo
       return result(
         `Redirected ${name} to the new work.${cancelledLabel(sent.stopped)} Answers to the cancelled work won't arrive. ${
           sent.waiting ? "The new work starts once bot work resumes." : "Its reply will follow."
-        }${assignmentLabel(sent.assignmentId)}`,
+        }${REPLY_ONLY}${assignmentLabel(sent.assignmentId)}`,
+        // Paused, it isn't admitted yet and may still be dropped: the other chat shows it if it starts.
+        sent.waiting ? undefined : sent.to,
       );
     default: {
       const _: never = sent;
@@ -418,7 +446,7 @@ function skipText({ why, reason }: NonNullable<BotToolReceiptState["skipped"]>, 
   }
 }
 
-/** Recheck before asking for approval, after the untrusted gate's egress refusal. */
+/** Checked in the gate's commit, after a turn that isn't the owner's is refused. */
 async function staleTarget(
   tx: Tx,
   target: ConversationId | undefined,
@@ -431,7 +459,7 @@ async function staleTarget(
   switch (mode) {
     case "steer":
       return assignmentId === undefined ||
-        !(await activeAssignmentIds(tx, target)).includes(assignmentId)
+        !(await activeAssignmentsFrom(tx, target, api.conversationId)).includes(assignmentId)
         ? result(staleAssignment)
         : undefined;
     case "redirect": {
@@ -467,9 +495,10 @@ async function openWorkLines(
 
 /**
  * Hands `text` to the bot or cobot `to` as work (MIPI-136 widened it from `message_bot`): admitted there with its hop,
- * its answer expected back here as a follow-up (`BOT_REPLY_KIND`), and the egress lock going with it (MIPI-119): the
- * target holds the hosts this chat holds private data from, and with `tainted` counts the text as untrusted when this
- * chat can still see outside content. Once per call (`isSent`); the caller runs the untrusted-turn gate first. Says
+ * its answer expected back here as a follow-up (`BOT_REPLY_KIND`), and what this turn is going with it: who started it
+ * (MIPI-246), so the target follows the rules it would if they had asked it themselves; the hosts this chat holds private
+ * data from (MIPI-119); and whether this turn read outside content, which the target then counts as its own. Once per
+ * call (`isSent`); the caller runs `handoffGate` first. Says
  * `held` when a gate (spend, pause) holds bot work today, after recording it.
  */
 async function sendBotWork(
@@ -486,25 +515,27 @@ async function sendBotWork(
     readonly sender: (tx: Tx) => Promise<string>;
     readonly isSent: (receipt: BotToolReceiptState) => boolean;
     readonly markSent: (receipt: BotToolReceiptState, to: ConversationId) => void;
-    readonly tainted: boolean;
     /** The tool, for the hold's diagnostic. */
     readonly at: string;
   },
 ): Promise<SentWork> {
   const to = await api.conversation(work.to, context);
   if (to === undefined) throw new Error(work.gone);
-  const { origins, diag } = connectorsOf(api.registry);
+  const { delivery, origins, diag } = connectorsOf(api.registry);
   // pi-ledger L12: store the target admission, its hop and the pending reply atomically.
   const requestId = workRequestId(api);
   const redirect = work.mode === "redirect";
   const now = api.now();
   await api.commit((tx) => measureToday(tx, now), context);
-  // A hold ends the commit without a write; it is recorded and refused after the commit returns.
+  // A hold admits nothing: the commit only tells the owner once a day that the run cap is reached. It is recorded and
+  // refused after the commit returns.
   const outcome = await api
     .commit(async (tx): Promise<SentWork> => {
       const receipt = await tx.doc(BotToolReceipt, api.taskId);
+      const receiver = await tx.doc(ConversationMeta, to.id);
       const sent = (): SentWork => ({
         kind: "sent",
+        to: { name: receiver.name ?? "", conversationId: to.id },
         ...(receipt.assignmentId === undefined ? {} : { assignmentId: receipt.assignmentId }),
       });
       if (work.isSent(receipt)) return sent();
@@ -513,28 +544,29 @@ async function sendBotWork(
         return sent();
       }
       const sender = await work.sender(tx);
-      const receiver = await tx.doc(ConversationMeta, to.id);
       if (receiver.name === undefined || (await isArchived(tx, to.id))) throw new Error(work.gone);
       const inputs = await origins.runInputs(tx, api.conversationId);
       const hop = 1 + (await maxBotHop(tx, inputs));
       if (hop > BOT_HOP_LIMIT) throw new Error(`The bot message hop limit is ${BOT_HOP_LIMIT}.`);
-      const hold = await proactiveHold(tx, now);
-      if (hold !== undefined) return { kind: "held", gate: hold };
-      const tainted =
-        work.tainted &&
-        (await contextTouched(
-          tx,
-          api.conversationId,
-          untrustedToolNames(api.registry),
-          api.callId,
-        ));
+      const ownerReply =
+        (await origins.replyTo(tx, api.conversationId)) ??
+        (await reminderReplyTo(tx, delivery, inputs));
+      const hold = await botWorkHold(tx, now);
+      if (hold !== undefined) {
+        if (hold === "run-cap") await tellHeld(tx, delivery, hold, ownerReply, now);
+        return { kind: "held", gate: hold };
+      }
+      // On the owner's work only what this run read (MIPI-224): a page from an earlier turn marks no bot.
+      const tainted = await outsideContentCounts(tx, api.registry, api.conversationId, inputs);
+      const starter = startedBy(inputs);
+      const noteHanded = await handingOut(tx, api.conversationId, work.expectedAssignmentId);
       const assignmentId = work.mode === "steer" ? work.expectedAssignmentId : crypto.randomUUID();
       const input = {
         sender,
         text: work.text,
         hop,
-        ownerReply:
-          (await origins.replyTo(tx, api.conversationId)) ?? (await inheritedBotReply(tx, inputs)),
+        ownerReply,
+        ...(starter === undefined ? {} : { startedBy: starter }),
         destination: {
           kind: BOT_REPLY_KIND,
           conversationId: api.conversationId,
@@ -543,6 +575,8 @@ async function sendBotWork(
         },
         // The egress lock goes with the text (MIPI-119): the target holds what this chat holds.
         ...(await originsToCarry(tx, api.conversationId)),
+        // Only addresses this chat has seen: one the bot made up stays unseen there too (MIPI-202).
+        ...(await seenToCarry(tx, api.conversationId, addressSourcesOf(api.registry), work.text)),
         ...(tainted ? { tainted: true } : {}),
       };
       if (redirect) {
@@ -577,7 +611,10 @@ async function sendBotWork(
         );
       }
       work.markSent(receipt, to.id);
-      if (assignmentId !== undefined) receipt.assignmentId = assignmentId;
+      if (assignmentId !== undefined) {
+        receipt.assignmentId = assignmentId;
+        await noteHanded(assignmentId, to.id);
+      }
       return sent();
     }, context)
     .catch((error: unknown): SentWork => {
@@ -604,6 +641,7 @@ async function sendBotWork(
     }, context);
     return {
       kind: "redirected",
+      to: outcome.to,
       ...(outcome.assignmentId === undefined ? {} : { assignmentId: outcome.assignmentId }),
       ...(stopped === undefined ? {} : { stopped }),
       waiting: record !== undefined && record.phase !== "done",
@@ -733,23 +771,34 @@ async function cobotParentName(tx: Tx, id: ConversationId): Promise<string> {
   return meta.name;
 }
 
-/** The cobot tools' card line (MIPI-120): what a page would be asking for, in full. */
-const cobotSummary = (args: Readonly<Record<string, unknown>>, verb: string): string =>
-  `${verb} ${clipForCard(String(args["name"] ?? ""))}: ${JSON.stringify(clipForCard(String(args["text"] ?? args["task"] ?? args["purpose"] ?? "")))}`;
-
-/** A steer or redirect also names the assignment the owner is being asked to amend or replace. */
-const messageSummary = (args: Readonly<Record<string, unknown>>, to: "bot" | "cobot"): string => {
-  const whom = to === "cobot" ? " the cobot" : "";
-  const assignment = clipForCard(String(args["expectedAssignmentId"] ?? "").trim());
-  switch (args["mode"]) {
-    case "steer":
-      return `${cobotSummary(args, `Steer${whom}`)} (assignment ${assignment})`;
-    case "redirect":
-      return `${cobotSummary(args, `Redirect${whom}`)} (replacing assignment ${assignment})`;
-    default:
-      return cobotSummary(args, `Message${whom}`);
+/**
+ * Whom a message goes to, once the turn may hand work on (`handoffGate`). The target is looked up only after a turn that
+ * isn't the owner's is refused, in the same commit, so such a turn learns nothing of which bots there are.
+ */
+async function handOver(
+  api: ToolExecutionApi,
+  context: Context,
+  message: {
+    /** A replay of a message already sent: it goes on to its receipt. */
+    readonly sent: boolean;
+    readonly findTarget: (tx: Tx) => Promise<ConversationId>;
+    readonly stale: (
+      tx: Tx,
+      target: ConversationId,
+    ) => Promise<ReturnType<typeof result> | undefined>;
+  },
+): Promise<
+  | { readonly kind: "go"; readonly target: ConversationId }
+  | Extract<UntrustedGate, { readonly kind: "return" }>
+> {
+  if (!message.sent) {
+    const gate = await handoffGate(api, context, async (tx) =>
+      message.stale(tx, await message.findTarget(tx)),
+    );
+    if (gate.kind === "return") return gate;
   }
-};
+  return { kind: "go", target: await api.commit((tx) => message.findTarget(tx), context) };
+}
 
 export function botTools(profiles: () => Profiles): readonly ToolRegistration[] {
   return [
@@ -838,18 +887,10 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "message_bot",
       description:
-        "Send work to a purpose bot, or use an assignment's ID to steer it while it runs, or to redirect it. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context (until the chat is reset), the owner is asked to confirm first.",
+        "Send work to a purpose bot, or use an assignment's ID to steer it while it runs, or to redirect it. Its answer will arrive later as a follow-up.",
       parameters: messageParameters,
       replay: "safe",
-      // MIPI-120: a turn that read outside content asks before handing work on, so a
-      // page can't pass its instructions to another bot, which would carry them out in a conversation of its own.
-      approval: {
-        kind: "self",
-        describe: (args) => ({
-          summary: messageSummary(args, "bot"),
-          reason: UNTRUSTED_GATE_REASON,
-        }),
-      },
+      // MIPI-246: handing work to the owner's own bot never asks. What the turn read marks the work (`sendBotWork`).
       execute: async (args, api, context) => {
         const { name, text, mode, expectedAssignmentId } = args as WorkerMessage;
         const targetAssignment = expectedAssignmentId?.trim() || undefined;
@@ -861,49 +902,23 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           context,
         );
         // The bot to send to, refused when there is none or it is this one.
-        const resolveTarget = async () => {
-          const found = await api.commit(async (tx) => {
-            await mainName(tx, api.conversationId);
-            const receipt = await tx.doc(BotToolReceipt, api.taskId);
-            return receipt.id ?? (await findLiveBot(tx, name))?.id;
-          }, context);
+        const findTarget = async (tx: Tx): Promise<ConversationId> => {
+          await mainName(tx, api.conversationId);
+          const receipt = await tx.doc(BotToolReceipt, api.taskId);
+          const found = receipt.id ?? (await findLiveBot(tx, name))?.id;
           if (found === undefined) throw new Error(`There is no live bot named ${name}.`);
           if (found === api.conversationId) throw new Error("MiPi cannot message itself.");
-          return found;
+          return found as ConversationId;
         };
-        // A replay of a message already sent goes on to its receipt without asking again. A fresh call is checked
-        // before it asks, so the owner never approves one that can only fail; a wake reads the answer first.
-        // A fresh call that went straight through uses the target it just checked; an approved one, or a replay, looks
-        // it up again, since the bot may have gone while the card waited (MIPI-120 review).
-        const checked = !sent && api.wake === undefined ? await resolveTarget() : undefined;
-        if (!sent) {
-          const gate = await untrustedGate(api, context, {
-            external: "allow",
-            arguments: args,
-            stopBeforeAsking: (tx) =>
-              staleTarget(
-                tx,
-                checked as ConversationId | undefined,
-                name,
-                api,
-                mode,
-                targetAssignment,
-              ),
-            summary: async () =>
-              mode === "steer" || mode === "redirect"
-                ? messageSummary(
-                    { name, text, mode, expectedAssignmentId: targetAssignment },
-                    "bot",
-                  )
-                : undefined,
-            baseSummary: () =>
-              messageSummary({ name, text, mode, expectedAssignmentId: targetAssignment }, "bot"),
-          });
-          if (gate.kind === "return") return gate.value;
-        }
-        const target = checked ?? (await resolveTarget());
+        const handed = await handOver(api, context, {
+          sent,
+          findTarget,
+          stale: (tx, target) => staleTarget(tx, target, name, api, mode, targetAssignment),
+        });
+        if (handed.kind === "return") return handed.value;
+        const { target } = handed;
         const sentNow = await sendBotWork(api, context, {
-          to: target as ConversationId,
+          to: target,
           gone: `The bot ${name} is no longer active.`,
           text,
           mode,
@@ -913,8 +928,6 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           markSent: (receipt, id) => {
             receipt.id = id;
           },
-          // As before MIPI-136: the owner approved this exact text when the chat could see a page.
-          tainted: false,
           at: "message_bot",
         });
         return messageWorkResult(sentNow, name, mode);
@@ -992,7 +1005,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
       description:
         "Make a cobot: a worker of your own with a name, a purpose (its fixed instructions) and a profile (" +
         PICKABLE_PROFILES.join(" or ") +
-        `). It works for you, with your vault access, until you archive it. Give it a task to start it now; its answer arrives later as a follow-up. At most ${COBOT_LIMIT} live cobots, each with its own name. While outside content this chat read, such as a web page, is still in its context, the owner is asked to confirm first.`,
+        `). It works for you, with your vault access, until you archive it. Give it a task to start it now; its answer arrives later as a follow-up. At most ${COBOT_LIMIT} live cobots, each with its own name.`,
       parameters: obj({
         name: nameField,
         purpose: str({ minLength: 1, maxLength: MAX_BOT_PURPOSE_CHARACTERS }),
@@ -1006,15 +1019,7 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
         ),
       }),
       replay: "safe",
-      // MIPI-136: no owner-only turn (a reminder run may make one), but a turn that read outside content asks first,
-      // as `message_bot` does (MIPI-120): a page can't make a worker that holds this bot's vault access.
-      approval: {
-        kind: "self",
-        describe: (args) => ({
-          summary: cobotSummary(args, "Make the cobot"),
-          reason: UNTRUSTED_GATE_REASON,
-        }),
-      },
+      // MIPI-136: no owner-only turn (a reminder run may make one). As `message_bot`, it never asks (MIPI-246).
       execute: async (args, api, context) => {
         const { name, purpose, profile, task } = args as {
           name: string;
@@ -1042,18 +1047,12 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
             throw new Error(`The bot message hop limit is ${BOT_HOP_LIMIT}.`);
         };
         if (made === undefined) {
-          // A fresh call is checked before it asks, so the owner never approves one that can only fail.
-          if (api.wake === undefined) {
-            await api.commit(async (tx) => {
-              const checked = await cobotRefusal(tx, api.conversationId, name);
-              if (checked.kind === "refused") throw new Error(checked.reason);
-              await hopRefusal(tx);
-            }, context);
-          }
-          const gate = await untrustedGate(api, context, {
-            external: "allow",
-            arguments: args,
-            baseSummary: () => cobotSummary({ name, text: task ?? purpose }, "Make the cobot"),
+          // Checked only once the turn may hand work on, so any other learns nothing of which cobots there are.
+          const gate = await handoffGate(api, context, async (tx) => {
+            const checked = await cobotRefusal(tx, api.conversationId, name);
+            if (checked.kind === "refused") throw new Error(checked.reason);
+            await hopRefusal(tx);
+            return undefined;
           });
           if (gate.kind === "return") return gate.value;
         }
@@ -1093,7 +1092,6 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           markSent: (receipt) => {
             receipt.sent = true;
           },
-          tainted: true,
           at: "create_cobot",
         });
         switch (sent.kind) {
@@ -1103,7 +1101,8 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
             );
           case "sent":
             return result(
-              `Made the cobot ${name} and sent it the task. Its reply will follow.${assignmentLabel(sent.assignmentId)}`,
+              `Made the cobot ${name} and sent it the task. Its reply will follow.${REPLY_ONLY}${assignmentLabel(sent.assignmentId)}`,
+              sent.to,
             );
           case "stale":
           case "refused":
@@ -1119,16 +1118,9 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
     {
       name: "message_cobot",
       description:
-        "Send work to one of your live cobots by name, or use an assignment's ID to steer it while it runs, or to redirect it. Its answer will arrive later as a follow-up. While outside content this chat read, such as a web page, is still in its context, the owner is asked to confirm first.",
+        "Send work to one of your live cobots by name, or use an assignment's ID to steer it while it runs, or to redirect it. Its answer will arrive later as a follow-up.",
       parameters: messageParameters,
       replay: "safe",
-      approval: {
-        kind: "self",
-        describe: (args) => ({
-          summary: messageSummary(args, "cobot"),
-          reason: UNTRUSTED_GATE_REASON,
-        }),
-      },
       execute: async (args, api, context) => {
         const { name, text, mode, expectedAssignmentId } = args as WorkerMessage;
         const targetAssignment = expectedAssignmentId?.trim() || undefined;
@@ -1140,32 +1132,19 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           context,
         );
         // The caller's own live cobot of that name: never another bot's, never a side chat.
-        const resolveTarget = async () =>
-          api.commit(async (tx) => {
-            const parentName = await cobotParentName(tx, api.conversationId);
-            const receipt = await tx.doc(BotToolReceipt, api.taskId);
-            if (receipt.id !== undefined) return receipt.id as ConversationId;
-            return foundCobot(await findLiveCobot(tx, api.conversationId, name), parentName, name);
-          }, context);
-        const checked = !sent && api.wake === undefined ? await resolveTarget() : undefined;
-        if (!sent) {
-          const gate = await untrustedGate(api, context, {
-            external: "allow",
-            arguments: args,
-            stopBeforeAsking: (tx) => staleTarget(tx, checked, name, api, mode, targetAssignment),
-            summary: async () =>
-              mode === "steer" || mode === "redirect"
-                ? messageSummary(
-                    { name, text, mode, expectedAssignmentId: targetAssignment },
-                    "cobot",
-                  )
-                : undefined,
-            baseSummary: () =>
-              messageSummary({ name, text, mode, expectedAssignmentId: targetAssignment }, "cobot"),
-          });
-          if (gate.kind === "return") return gate.value;
-        }
-        const target = checked ?? (await resolveTarget());
+        const findTarget = async (tx: Tx): Promise<ConversationId> => {
+          const parentName = await cobotParentName(tx, api.conversationId);
+          const receipt = await tx.doc(BotToolReceipt, api.taskId);
+          if (receipt.id !== undefined) return receipt.id as ConversationId;
+          return foundCobot(await findLiveCobot(tx, api.conversationId, name), parentName, name);
+        };
+        const handed = await handOver(api, context, {
+          sent,
+          findTarget,
+          stale: (tx, target) => staleTarget(tx, target, name, api, mode, targetAssignment),
+        });
+        if (handed.kind === "return") return handed.value;
+        const { target } = handed;
         const sentNow = await sendBotWork(api, context, {
           to: target,
           gone: `The cobot ${name} is no longer active.`,
@@ -1177,7 +1156,6 @@ export function botTools(profiles: () => Profiles): readonly ToolRegistration[] 
           markSent: (receipt, id) => {
             receipt.id = id;
           },
-          tainted: true,
           at: "message_cobot",
         });
         return messageWorkResult(sentNow, name, mode);

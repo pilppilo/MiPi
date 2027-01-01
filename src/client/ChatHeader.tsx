@@ -1,15 +1,19 @@
 import { type Ref, type RefObject, useEffect, useState } from "react";
 import {
-  BOT_MARKS_CAPABILITY,
+  BOT_AVATARS_CAPABILITY,
   type ConversationSummary,
   type CoreCapability,
 } from "../protocol.ts";
+import { resolveAvatarMood } from "./avatar-mood.ts";
+import { computersOff } from "./BotCapabilities.tsx";
 import { BotSheet } from "./BotSheet.tsx";
+import { chatDoing } from "./chat-doing.ts";
 import { useMedia } from "./useMedia.ts";
 import { PHONE_LAYOUT } from "./marks.tsx";
 import { NameForm } from "./NameForm.tsx";
 import { ConversationDetails } from "./ConversationDetails.tsx";
 import { HoldAlerts } from "./HoldAlerts.tsx";
+import { mipiHue } from "./chat-colors.ts";
 import { LookEditor } from "./LookEditor.tsx";
 import { BotMark, botStatusLabel, MenuIcon, PanelIcon, SpaceIcon } from "./marks.tsx";
 import { conversationLabel } from "./names.ts";
@@ -25,6 +29,10 @@ interface ChatHeaderProps {
   readonly session: PiSession;
   readonly activeSummary: ConversationSummary | undefined;
   readonly activity: ReadonlyMap<number, BotActivity>;
+  /** This chat, or a cobot's under it, waits for an approval. */
+  readonly approvalHere: boolean;
+  /** The owner is typing a message here (MIPI-225): the bot's face listens. */
+  readonly typing: boolean;
   /** Another chat waits for an approval: the drawer's toggle says so. */
   readonly approvalElsewhere: boolean;
   readonly drawerOpen: boolean;
@@ -41,6 +49,8 @@ interface ChatHeaderProps {
   readonly onShowSystem: (show: boolean) => void;
   readonly onToggleActivity: () => void;
   readonly onPickSpace: (space: SpaceId) => void;
+  /** Settings → Computers, from what is off for the bot. */
+  readonly onOpenComputers: () => void;
   readonly detailsRef: RefObject<HTMLDetailsElement | null>;
 }
 
@@ -62,6 +72,8 @@ export function ChatHeader({
   session,
   activeSummary,
   activity,
+  approvalHere,
+  typing,
   approvalElsewhere,
   drawerOpen,
   space,
@@ -77,6 +89,7 @@ export function ChatHeader({
   onShowSystem,
   onToggleActivity,
   onPickSpace,
+  onOpenComputers,
   detailsRef,
 }: ChatHeaderProps) {
   const phone = useMedia(PHONE_LAYOUT);
@@ -89,15 +102,16 @@ export function ChatHeader({
   }, [phone, sheetFor, activeSummary?.id]);
   const { activeConversation } = session;
   const isConnected = session.status === "connected";
-  const hasMarks = session.capabilities.has(BOT_MARKS_CAPABILITY);
+  const hasAvatars = session.capabilities.has(BOT_AVATARS_CAPABILITY);
   // An archived conversation opens read-only (COD-201): the agent refuses its messages too.
   const readOnly = activeSummary?.archivedAt !== undefined;
+  // Only MiPi and purpose bots have a mark, as in the sidebar: a cobot or a side chat shows its name alone.
+  const isBot = activeSummary?.kind === "main" || activeSummary?.kind === "bot";
   const restoreHint = restoreHintFor(activeSummary, session.conversations);
   const archiveQuestion = archivePrompt(activeSummary, session.conversations);
-  // The bot panel's Look tab (MIPI-39): a live main bot or purpose bot, when the agent keeps looks. It remembers which
-  // bot it was opened on, so another bot (or the panel closed) opens on Details again.
-  const canLook =
-    hasMarks && !readOnly && (activeSummary?.kind === "main" || activeSummary?.kind === "bot");
+  // The bot panel's Look tab (MIPI-39): a live main bot or purpose bot, when the agent takes the shapes it offers
+  // (MIPI-225). It remembers which bot it was opened on, so another bot (or the panel closed) opens on Details again.
+  const canLook = hasAvatars && !readOnly && isBot;
   const showLook = canLook && lookFor === activeSummary?.id;
   // A cobot or a side chat is renamed here (MIPI-136); a bot keeps the name it was made with.
   const renameLabel =
@@ -111,11 +125,41 @@ export function ChatHeader({
   const botActivity =
     (activeSummary === undefined ? undefined : activity.get(activeSummary.id)) ??
     (activeConversation?.live?.active === true ? "running" : undefined);
-  const state = isConnected
-    ? readOnly
-      ? "Archived"
-      : botStatusLabel(botActivity)
-    : statusLabel[session.status];
+  const mood = resolveAvatarMood({
+    approval: approvalHere,
+    activity: botActivity,
+    thinking: chatDoing(activeConversation, session.sending, session.options)?.kind === "thinking",
+    typing,
+    paused: session.holds?.held === "paused",
+    archived: readOnly,
+  });
+  // Only what the owner must know is a word (MIPI-228): the face shows the rest, and a screen reader hears it.
+  const word = !isConnected
+    ? statusLabel[session.status]
+    : approvalHere
+      ? "Needs you"
+      : session.holds?.held === "paused"
+        ? "Paused"
+        : !isBot && !readOnly && botActivity !== undefined
+          ? botStatusLabel(botActivity) // A cobot or a side chat has no face to show it.
+          : undefined;
+  const spoken = readOnly
+    ? "Archived"
+    : botActivity === undefined
+      ? ""
+      : botStatusLabel(botActivity);
+  const state = (
+    <span
+      className={
+        word === undefined
+          ? "visually-hidden"
+          : `conversation-state${word === "Needs you" ? " conversation-state--needs-you" : ""}${phone ? " title-state" : ""}`
+      }
+      role="status"
+    >
+      {word ?? spoken}
+    </span>
+  );
   // Where the space button leads: the next space, round to Chat again.
   const nextSpace = spaces[(spaces.findIndex(({ id }) => id === space) + 1) % spaces.length];
 
@@ -168,15 +212,13 @@ export function ChatHeader({
                 disabled={activeSummary === undefined}
                 onClick={() => setSheetFor(activeSummary?.id)}
               >
-                {activeSummary === undefined ? null : (
-                  <BotMark summary={activeSummary} activity={botActivity} />
+                {!isBot ? null : (
+                  <BotMark summary={activeSummary} activity={botActivity} mood={mood} />
                 )}
                 <span className="title-name">
                   {activeSummary === undefined ? "Conversation" : conversationLabel(activeSummary)}
                 </span>
-                <span className="conversation-state title-state" role="status">
-                  {state === "Asleep" ? "" : state}
-                </span>
+                {state}
               </button>
             </h2>
             {activeSummary !== undefined && sheetFor === activeSummary.id ? (
@@ -192,6 +234,10 @@ export function ChatHeader({
                   setSheetFor(undefined);
                   if (!activityOpen) onToggleActivity();
                 }}
+                onOpenComputers={() => {
+                  setSheetFor(undefined);
+                  onOpenComputers();
+                }}
                 onClose={() => setSheetFor(undefined)}
               />
             ) : null}
@@ -206,8 +252,8 @@ export function ChatHeader({
             }}
           >
             <summary aria-label="Bot details">
-              {activeSummary === undefined ? null : (
-                <BotMark summary={activeSummary} activity={botActivity} />
+              {!isBot ? null : (
+                <BotMark summary={activeSummary} activity={botActivity} mood={mood} />
               )}
               <h2 ref={headingRef} id="transcript-heading" tabIndex={-1}>
                 {activeSummary === undefined ? "Conversation" : conversationLabel(activeSummary)}
@@ -234,7 +280,7 @@ export function ChatHeader({
                     aria-controls="bot-profile-look"
                     onClick={() => setLookFor(activeSummary.id)}
                   >
-                    <BotMark summary={activeSummary} activity="waiting" />
+                    <BotMark summary={activeSummary} activity={undefined} />
                     Look
                   </button>
                 </div>
@@ -245,6 +291,7 @@ export function ChatHeader({
                     key={activeSummary.id}
                     summary={activeSummary}
                     disabled={!isConnected}
+                    mipiHue={mipiHue(session.conversations, session.marks)}
                     onSave={(look) => session.setBotMark(activeSummary.id, look)}
                   />
                 </div>
@@ -276,6 +323,12 @@ export function ChatHeader({
                       ? { personality: { value: activeSummary.personality } }
                       : {})}
                     options={session.options}
+                    off={
+                      activeSummary !== undefined &&
+                      computersOff(activeSummary, session.conversations, session.capabilities)
+                        ? [{ label: "your computers", onOpen: onOpenComputers }]
+                        : []
+                    }
                     configurable={session.capabilities.has("models.configure")}
                     disabled={!isConnected || readOnly}
                     onConfigure={(change) =>
@@ -366,11 +419,7 @@ export function ChatHeader({
             </div>
           </details>
         )}
-        {!phone ? (
-          <span className="conversation-state" role="status">
-            {state}
-          </span>
-        ) : null}
+        {phone ? null : state}
         <div className="conversation-tools">
           {nextSpace === undefined || nextSpace.id === space ? null : (
             <button

@@ -8,7 +8,7 @@ import { RAW_ENTRY_BATCH } from "../../../agent/entry-pages.ts";
  *
  * A pass never calls the model when there is nothing it could save: a conversation not offered `remember` (its
  * profile has none, or memory is switched off there), a full memory, no new
- * message from a person since the mark, the scheduled runs paused (`MIPI_DAILY_RUN_CAP` 0), or today's
+ * message from a person since the mark, MiPi paused (`MIPI_PAUSED`), or today's
  * `PASS_DAILY_CAP` reached. A busy conversation is put off. A range with a call to an untrusted tool (`web_fetch`) or its result anywhere is
  * skipped and its mark moved past it, so a page can't write itself into memory. A failed request keeps the mark, and a
  * range is given up after `PASS_MAX_FAILURES` failures, so a provider outage can't use up the day.
@@ -46,8 +46,6 @@ import {
   heldUntil,
   type Hold,
   measureToday,
-  runsOff,
-  runsOffNow,
 } from "../../../agent/gates.ts";
 import { sideCall, usageKey } from "../../../agent/side-calls.ts";
 import { listVisible, OWNER_SCOPE, visiblePage } from "../../../agent/visibility.ts";
@@ -354,10 +352,9 @@ export async function planPass(
     return { kind: "later", at, reason };
   };
   const memory = await tx.doc(MemoryDoc);
-  // Full, or the scheduled runs paused (the pass is unasked-for spend too): nothing is written, and the wake leaves the
-  // pass out until a lesson is forgotten or the runs resume (`#earliest`), so it never wakes just to wait again.
+  // Full: nothing is written, and the wake leaves the pass out until a lesson is forgotten (`#earliest`), so it never
+  // wakes just to wait again.
   if (memory.lessons.length >= MAX_LESSONS) return { kind: "skip", reason: "memory full" };
-  if (await runsOff(tx)) return { kind: "skip", reason: "paused" };
   // Paused (`MIPI_PAUSED`): as above. Over the spend cap: the range waits for Chicago midnight (M9), or until
   // the owner raises the cap (`heldFor`).
   const hold = await heldAsMeasured(tx, now);
@@ -404,9 +401,9 @@ export interface MemoryPassOptions {
 }
 
 /**
- * Whether a commit can move the memory pass's next wake: new entries move a conversation's idle time, and memory, the
- * run cap and the spend cap decide whether a pass can run at all (forgetting a lesson, resuming the runs or a new day
- * brings it back).
+ * Whether a commit can move the memory pass's next wake: new entries move a conversation's idle time, and memory
+ * and the gates decide whether a pass can run at all (forgetting a lesson, a raised spend cap or a new day brings it
+ * back).
  */
 export function isMemoryPassChange(publication: CommitChanges): boolean {
   return publication.changes.some(
@@ -462,7 +459,7 @@ export class MemoryPassRuntime {
     return this.#refreshNow();
   }
 
-  /** Recomputes the wake in the background: after commits that add entries or change memory or the run cap. */
+  /** Recomputes the wake in the background: after commits that add entries or change memory or a gate. */
   refresh(): void {
     void this.#refreshNow();
   }
@@ -498,7 +495,7 @@ export class MemoryPassRuntime {
   }
 
   /**
-   * The earliest pass due, or undefined when none can call the model: memory full, or the scheduled runs paused.
+   * The earliest pass due, or undefined when none can call the model: memory full, or MiPi paused.
    * Reads only: the session documents through snapshots, which never create one, and the entries in one commit (a
    * write here raced every other commit, and in tests a second harness on the same storage). It reads no conversation
    * document, so a look stays a short scan. (A look in flight once held up an export that closed the agent inside
@@ -508,7 +505,6 @@ export class MemoryPassRuntime {
     const { harness } = this.#options;
     const memory = await harness.snapshot(MemoryDoc, context);
     if ((memory?.lessons.length ?? 0) >= MAX_LESSONS) return undefined;
-    if (await runsOffNow(harness)) return undefined;
     // Paused: no wake until the agent starts again unpaused. Over the spend cap: nothing before Chicago midnight (M9).
     const hold = await backgroundHoldNow(harness, this.#now());
     if (hold.paused) return undefined;

@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.scripts.json",
+  "compilerOptions": {
+    "types": ["node", "@cloudflare/workers-types"]
+  },
+  "include": [
+    "scripts/asking-evals.ts",
+    "scripts/eval-asking.ts",
+    "scripts/plans-evals.ts",
+    "scripts/eval-plans.ts",
+    "scripts/model-evals.ts"
+  ],
+  "exclude": []
+}

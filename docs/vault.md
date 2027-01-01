@@ -140,12 +140,15 @@ grants, and your side chats never use the Vault) and when MiPi asks you:
 - **No bot access**: nobody may use it until you allow a bot.
 
 Whatever you choose, changes (POST, PUT, PATCH and DELETE) always ask, except a call to a plug tool you set to Allow
-([Plugs](plugs.md); never under **Ask every time**, and never to carry private data to another site). That Allow
-counts as your approval of the plug's address, so a secret that lists no sites doesn't ask for it as a new site first. Any other use
+([Plugs](plugs.md); never under **Ask every time**, nor to carry private data to another site on a turn the relay started), and a plug call that
+only reads, which asks only under **Ask every time**. That Allow
+counts as your approval of the plug's address, so a secret that lists no sites doesn't ask for it as a new site first. A plug call that only reads doesn't either:
+you approved that address when you connected the plug. Any other use
 asks in a turn that came from a
-reminder, the relay or another bot, or in a chat where MiPi can still see untrusted content: a web page, or the
-response to an earlier secret request, read in this turn or an earlier one. That lasts until a fresh chat (`/new`), not
-just until the turn ends, and compaction doesn't clear it, since the summary is written from that content. So with
+reminder, also through another bot, or from the relay, or in a chat where MiPi can still see untrusted content: a web page, or the
+response to an earlier secret request, read in this turn or an earlier one. In a bot's chat, MiPi's own included, that doesn't end:
+compaction doesn't clear it, since the summary is written from that content. A new side chat (`/new`) starts without it,
+but can't use the Vault. So with
 **Allow reads without asking** or an approved site, the first read in a chat goes without asking and later reads in that
 chat ask. If you deny a request or
 leave it unanswered for 24 hours, MiPi skips it. MiPi checks the current settings again after you approve. An optional
@@ -217,30 +220,62 @@ without asking. For a secret that lists no sites, a site you haven't approved fo
 ## When a chat holds private data
 
 Once a chat has read a response through a secret or a login (a saved one, or one entered on a card), MiPi remembers
-which sites that data came from, for as long as the assistant can see it: across turns and compaction, until a fresh
-chat (`/new`). While it does, MiPi asks you before anything that could carry the data somewhere else (MIPI-119):
+which sites that data came from, for as long as that chat goes on, across turns and compaction. In a bot's chat, MiPi's
+own included, that doesn't end; a new side chat (`/new`) starts without it. While a chat holds such data, MiPi guards everything that could carry the data somewhere else (MIPI-119).
 
-- **Every web page fetch**, the same site too, since an address can hold the data in its query. The card names the page
-  (host and path, and whether it has a query) and the sites the chat holds data from. A redirect that leaves the
-  address you approved (another host, plain `http`, or another port) is refused.
+It never asks you about a web page. An address can hold data, so a bot may open only **an address MiPi has already
+seen** (MIPI-202): one from your own message or a reminder, a search result, a page it read, or the answer of a plug or
+a Vault request. The front page of a site seen that way counts too. Any other address is refused, and the bot searches
+for the page or asks you for the link. Addresses it wrote itself don't count, also when a service repeats them, and nor
+does a site such as `docs.example.com` that only the bot brought up, whatever page of it the service names. The same
+goes for opening a page in the browser.
+
+A plug call that only reads can hand an address to a service, so MiPi checks its arguments too: every field for a web
+address or a host, by its name (`url`, `domain`) or by the format the tool gives for it, and every `https://` link
+anywhere else. In a field for a host a plain name such as `github.com` passes, and `docs.example.com` or an IP address
+only if MiPi has seen it. Other text, such as a search or a file's path, is never refused for looking like an address.
+
+It asks you first before:
+
 - **A secret or login on another site** than the ones the chat holds data from, even one set to **Allow reads without
   asking** or a site you approved.
-- **Scheduling, messaging another bot and forgetting a lesson**, with the sites named on the card. In a turn that came
-  from the relay or another bot these are refused outright.
+- **A plug call that changes something**, unless you set its tool to **Allow** ([Plugs](plugs.md#permissions)). An
+  allowed tool runs without asking on your own turns and reminders, and can carry the data out, unless its Vault sign-in
+  is set to **Ask every time**. On a turn the relay started it is held or refused. A call that only reads
+  goes without asking, and so does a web search.
+- **Typing into a page in the browser**, with the text on the card. Clicking doesn't ask: it sends only what the page
+  already holds.
+
+Reminders, memory and work for a bot don't ask for private data alone when you ask for them yourself (MIPI-224): the
+sites go along with the work, as below. In a turn that came from the relay they are refused.
+Work you ask one bot to pass to another counts as yours (MIPI-246): the Vault treats it as if you had asked that bot.
+
+Reminders and memory do ask when **the same turn** read outside content, such as a web page, a search or a plug's answer. Making a bot,
+connecting a door and archiving a bot are refused in such a turn; ask again in a new message, after the answer, and it
+works. A page or an answer read in an earlier turn doesn't count. Work for another bot
+never asks; it takes the mark along, and that bot then acts as if it had read the content itself. An earlier page is still in the bot's
+context, though, and could steer a later turn into a reminder, a lesson or a message to a bot that you didn't ask for.
+You can delete a lesson again and archive a bot, but a reminder can't be canceled yet (MIPI-192). Web addresses, plug changes, the Vault and your computers keep their own rules.
 
 The data travels with the text: a bot you message holds what the sending chat holds, a bot's answer brings back what
 its chat holds (and whether it read a web page, which then counts as one read in the receiving chat), a history search
 takes on what each chat it matched holds, and a fork starts with its parent's. A chat that never read a secret's
-response fetches pages without asking, as before.
+response opens any address.
+
+What this doesn't stop: a page can offer many links, and which one a bot opens can give a little away. And a bot could
+put an address together in several edits through a plug tool you set to **Allow**, then read it back. Keep such tools on
+**Ask first** if that matters to you. In a plug read, an address written without `https://`, or encoded, in a field that
+isn't for one goes through. If a plug has a tool that opens whatever address it finds in a plain text field, and doesn't
+say so in that field's format, set that tool to **Block**.
 
 ## When a bot needs a secret
 
 A bot can ask for a missing API key or token. Open the request in Chat or Workbench and enter the value in the masked
 field. The card warns you when the chat read outside content, such as a web page, before asking, or when the request
-came from a reminder, the relay or another bot. Review the requesting bot, site, methods and header before saving. Telegram points you to MiPi on the web.
+came from a reminder, also through another bot, or from the relay. Review the requesting bot, site, methods and header before saving. Telegram points you to MiPi on the web.
 Always enter the value in the card, never in chat.
 
-- **Save & continue** stores the secret and gives the waiting bot its ID. It is set to **Ask on first use**, and saving
+- **Save and continue** stores the secret and gives the waiting bot its ID. It is set to **Ask on first use**, and saving
   it counts as your approval for the site the bot asked about (or the site you set on the card) when the secret may
   read. If the card warns that the chat read outside content or the request didn't start with your message, saving
   approves only the call that is waiting, and the site isn't remembered. You can choose **Ask every time** instead, or
@@ -257,15 +292,15 @@ requesting bot, the site, the purpose and the methods it wants. A site with inte
 request didn't start from your own message. Enter the login only if you expected the sign-in. Telegram only points you
 to MiPi on the web; never send a password in Telegram.
 
-- **Sign in** with **Save to vault** unticked (the default) keeps the login encrypted for this task only, at most 20
+- **Sign in** with **Save to Vault** unticked (the default) keeps the login encrypted for this task only, at most 20
   minutes, and never lists it in Settings → Vault or puts it in a backup. It ends when the task ends.
-- With **Save to vault** ticked, MiPi adds a new login (it never replaces one) set to **Ask on first use**, or **Ask
-  every time** under **Advanced**. Give it a name of its own if you already have a login for that site. The site is
+- With **Save to Vault** ticked, MiPi adds a new login (it never replaces one) set to **Ask on first use**, or **Ask
+  every time** beside **MiPi asks**. Give it a name of its own if you already have a login for that site. The site is
   remembered under **Approved sites** only after the first sign-in read works.
 - Either way, signing in is your approval for the bot's first read on that site, as long as it reads no outside
   content (such as a web page) in between. Every later read asks, since a page it read could try to steer it, and so
   does every change (`POST` and other writes). If the card warns you (the chat read outside content before asking, or
-  the request came from a reminder, the relay or another bot), signing in approves no read: the first read asks too.
+  the request came from a reminder, also through another bot, or from the relay), signing in approves no read: the first read asks too.
   You can untick any change the bot asked for. Once the bot read data with a login, sending it anywhere else asks
   you first (see [When a chat holds private data](#when-a-chat-holds-private-data)).
 - **Allowed read paths (MIPI-119):** the bot can name up to 8 paths it needs, such as `/inbox` or `/messages/*` (a path

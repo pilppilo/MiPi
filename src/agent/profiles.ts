@@ -95,8 +95,9 @@ export function profileOrDefault(value: string | undefined): ProfileName {
 
 /**
  * The profile table against the tools the installed extensions register. A tool that writes outside MiPi
- * (`writesOutside`) may be offered outside `main` only if it asks the owner first (`approval`, COD-173): a purpose bot
- * or a plain chat can then use it, but never make an outside change nobody approved. A table that breaks this refuses
+ * (`writesOutside`) may be offered outside `main` only if core decides its calls (`action`, MIPI-198) or it asks the
+ * owner first (`approval`, COD-173): a purpose bot or a plain chat can then use it, but never make an outside change
+ * nobody weighed. A table that breaks this refuses
  * to compose, so the agent doesn't open with it.
  */
 export class Profiles {
@@ -116,7 +117,11 @@ export class Profiles {
       // Every group on: a group's tools must keep the rule too.
       const groups = this.groupsOf(name);
       for (const tool of KINDS.flatMap((kind) => this.toolsFor(name, kind, groups))) {
-        if (tool.writesOutside === true && tool.approval === undefined) {
+        if (
+          tool.writesOutside === true &&
+          tool.approval === undefined &&
+          tool.action === undefined
+        ) {
           throw new Error(
             `Profile "${name}" offers "${tool.name}", which writes outside MiPi without asking the owner first`,
           );

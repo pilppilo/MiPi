@@ -2,9 +2,10 @@ import { type MouseEvent, type Ref, useEffect, useLayoutEffect, useRef, useState
 import type { ApprovalSummary, ConversationSummary } from "../protocol.ts";
 import { NameForm } from "./NameForm.tsx";
 import { HoldAlerts } from "./HoldAlerts.tsx";
+import { resolveAvatarMood } from "./avatar-mood.ts";
 import {
   BotMark,
-  MiPiLogo,
+  MiPiWordmark,
   PlusIcon,
   SearchIcon,
   SettingsIcon,
@@ -178,13 +179,26 @@ export function Sidebar({
         onClick={(event) => onFollowLink(event, summary.id)}
       >
         {summary.kind === "main" || summary.kind === "bot" ? (
-          <BotMark summary={summary} activity={activity.get(summary.id)} />
-        ) : null}
+          <BotMark
+            summary={summary}
+            activity={activity.get(summary.id)}
+            mood={resolveAvatarMood({
+              approval: needsApproval.has(summary.id),
+              activity: activity.get(summary.id),
+              unread: unread.has(summary.id),
+              paused: session.holds?.held === "paused",
+              archived: summary.archivedAt !== undefined,
+            })}
+          />
+        ) : summary.kind === "cobot" ? null : (
+          // A side chat has no face: the chat icon keeps its name in the column of the others.
+          <SpaceIcon id="chat" />
+        )}
         <span className="bot-name">{conversationLabel(summary)}</span>
         {here || (session.drafts.get(summary.id) ?? "").trim().length === 0 ? null : (
           <span className="bot-note">Draft</span>
         )}
-        <BotDots
+        <BotStatus
           activity={activity.get(summary.id)}
           unread={unread.has(summary.id)}
           approval={needsApproval.has(summary.id)}
@@ -232,9 +246,8 @@ export function Sidebar({
     <>
       <header className="session-header">
         <h1>
-          <a className="product-link" href="/">
-            {phone ? null : <MiPiLogo />}
-            MiPi
+          <a className="product-link" href="/" aria-label="MiPi">
+            <MiPiWordmark />
           </a>
         </h1>
         <button
@@ -517,8 +530,11 @@ export function Sidebar({
   );
 }
 
-/** A bot's dots for pending approvals, activity and unread messages. */
-export function BotDots({
+/**
+ * What a row says about its bot, at its end: one thing, the most pressing first. "Needs you" is a word (MIPI-228); work
+ * and unread messages are dots, and the bot's face shows the rest.
+ */
+export function BotStatus({
   activity,
   unread,
   approval,
@@ -527,27 +543,14 @@ export function BotDots({
   readonly unread: boolean;
   readonly approval: boolean;
 }) {
-  return (
-    <>
-      {approval ? (
-        <span
-          className="bot-dot bot-dot--approval"
-          role="img"
-          aria-label="Needs your approval"
-          title="Needs your approval"
-        />
-      ) : null}
-      {activity === undefined ? null : (
-        <span
-          className={`bot-dot bot-dot--${activity}`}
-          role="img"
-          aria-label={activity === "running" ? "Working" : "Waiting"}
-          title={activity === "running" ? "Working" : "Waiting"}
-        />
-      )}
-      {unread ? (
-        <span className="bot-dot bot-dot--unread" role="img" aria-label="Unread" title="Unread" />
-      ) : null}
-    </>
+  if (approval) return <span className="bot-needs-you">Needs you</span>;
+  const [kind, label] =
+    activity !== undefined
+      ? [activity, activity === "running" ? "Working" : "Waiting"]
+      : unread
+        ? ["unread", "Unread"]
+        : [];
+  return kind === undefined ? null : (
+    <span className={`bot-dot bot-dot--${kind}`} role="img" aria-label={label} title={label} />
   );
 }

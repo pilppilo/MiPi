@@ -55,10 +55,12 @@ const OUT = plug("plg_o", "o.example.com");
 const facts = (
   entries: readonly PrivateOriginEntry[],
   turn: "owner" | "owner-automated" | "external" = "owner",
+  untrustedRun = false,
 ): Pick<
   AskFacts,
-  "externalInput" | "nonOwnerInput" | "privateOrigins" | "privateOriginEntries"
+  "untrustedRun" | "externalInput" | "nonOwnerInput" | "privateOrigins" | "privateOriginEntries"
 > => ({
+  untrustedRun,
   externalInput: turn === "external",
   nonOwnerInput: turn !== "owner",
   privateOrigins: [...new Set(entries.map(({ host }) => host))],
@@ -123,8 +125,10 @@ describe("the plug policy matrix (MIPI-154)", () => {
     plugs: readonly PlugConfig[] = [A, B, OUT],
     tool = "work",
   ) => plugDecision({ plug: to, tool, plugs, facts: facts(entries, turn) });
+  /** The same plug with its tools on Ask first, where the lock still gives the reason (MIPI-233). */
+  const asking = (one: PlugConfig): PlugConfig => ({ ...one, permission: "ask" });
 
-  it("lets data move between the owner's services, asks it out, and refuses an external turn", () => {
+  it("lets data move between the owner's services, warns on an Ask first card before it goes out, and refuses an external turn", () => {
     expect(decide([], B, "external")).toEqual({ kind: "allow" });
     expect(decide([fromMine(A)], B, "owner")).toEqual({ kind: "allow" });
     expect(decide([fromMine(A)], B, "owner-automated")).toEqual({ kind: "allow" });
@@ -133,12 +137,14 @@ describe("the plug policy matrix (MIPI-154)", () => {
       reason: "external-turn",
       hosts: ["a.example.com"],
     });
-    expect(decide([fromMine(A)], OUT, "owner")).toEqual({
+    expect(decide([fromMine(A)], asking(OUT), "owner")).toEqual({
       kind: "ask",
       reason: "data-going-outside",
       hosts: ["a.example.com"],
     });
-    expect(decide([fromMine(A)], { ...OUT, trust: "public" }, "owner-automated")).toMatchObject({
+    expect(
+      decide([fromMine(A)], asking({ ...OUT, trust: "public" }), "owner-automated"),
+    ).toMatchObject({
       reason: "data-going-outside",
     });
     expect(decide([fromMine(A)], OUT, "external")).toEqual({
@@ -147,18 +153,67 @@ describe("the plug policy matrix (MIPI-154)", () => {
     });
   });
 
-  it("asks before Vault, outside or legacy data goes to one of the owner's services", () => {
+  it("runs an allowed tool on the owner's turns and reminders, whatever the chat holds (MIPI-233)", () => {
+    const held: readonly PrivateOriginEntry[] = [
+      { host: "computer:6ea90136" },
+      { host: "vault.example.com" },
+      { host: "o.example.com", sourceId: "plg_o" },
+      fromMine(A),
+    ];
+    const keyless = plug("plg_k", "k.example.com", { auth: { kind: "none" } });
+    for (const to of [B, OUT, { ...OUT, trust: "public" as const }, keyless]) {
+      for (const turn of ["owner", "owner-automated"] as const) {
+        expect(decide(held, to, turn), `${to.id} ${turn}`).toEqual({ kind: "allow" });
+        expect(decide(held, asking(to), turn), `${to.id} ${turn}`).toMatchObject({ kind: "ask" });
+        // The setting is the tool's own: Allow on another tool, or as the default, doesn't cover this one.
+        const own = { ...to, toolPermissions: { work: "ask" as const } };
+        expect(decide(held, own, turn), `${to.id} ${turn}`).toMatchObject({ kind: "ask" });
+      }
+      // The relay's and another bot's turns are as they were.
+      expect(decide(held, to, "external"), to.id).toMatchObject({ kind: "refuse" });
+    }
+  });
+
+  it("holds an allowed change on a bot's or the relay's turn once the chat read outside content (MIPI-201)", () => {
+    const seen = (
+      to: PlugConfig,
+      turn: "owner" | "owner-automated" | "external",
+      entries: readonly PrivateOriginEntry[] = [],
+    ) => plugDecision({ plug: to, tool: "work", plugs: [A, B], facts: facts(entries, turn, true) });
+    expect(seen(B, "external")).toEqual({
+      kind: "ask",
+      reason: "external-turn-outside-content",
+      hosts: [],
+    });
+    // The owner's own turns and reminders run it, so "read this issue, then update it" doesn't wait.
+    expect(seen(B, "owner")).toEqual({ kind: "allow" });
+    expect(seen(B, "owner-automated")).toEqual({ kind: "allow" });
+    // What asked, was refused or was blocked before still is, for the same reason.
+    expect(seen({ ...B, permission: "ask" }, "external")).toMatchObject({
+      reason: "tool-ask-first",
+    });
+    expect(seen({ ...B, permission: "block" }, "external")).toEqual({ kind: "block" });
+    expect(seen(B, "external", [fromMine(A)])).toMatchObject({ reason: "external-turn" });
+    expect(seen(B, "external", [{ host: "x.example" }])).toMatchObject({ kind: "refuse" });
+  });
+
+  it("says on an Ask first card when Vault, outside or legacy data would go to one of the owner's services", () => {
     for (const entry of [
       { host: "a.example.com" },
       { host: "o.example.com", sourceId: "plg_o" },
       { host: "a.example.com", sourceId: "plg_a" },
     ]) {
-      expect(decide([entry], B, "owner")).toMatchObject({ kind: "ask", reason: "non-plug-source" });
-      expect(decide([entry], B, "owner-automated")).toMatchObject({ reason: "non-plug-source" });
+      expect(decide([entry], asking(B), "owner")).toMatchObject({
+        kind: "ask",
+        reason: "non-plug-source",
+      });
+      expect(decide([entry], asking(B), "owner-automated")).toMatchObject({
+        reason: "non-plug-source",
+      });
       expect(decide([entry], B, "external")).toMatchObject({ kind: "refuse" });
     }
     // A Vault item on A's own host doesn't go to A either; A's own answers do.
-    expect(decide([{ host: "a.example.com" }], A, "owner")).toMatchObject({
+    expect(decide([{ host: "a.example.com" }], asking(A), "owner")).toMatchObject({
       reason: "non-plug-source",
     });
     expect(decide([{ host: "a.example.com", sourceId: "plg_a" }], A, "owner")).toEqual({
@@ -168,12 +223,16 @@ describe("the plug policy matrix (MIPI-154)", () => {
 
   it("is not retroactive: trusting a plug later frees nothing, and untrusting it re-locks at once", () => {
     const recordedOutside = { host: "a.example.com", sourceId: "plg_a" };
-    expect(decide([recordedOutside], B, "owner")).toMatchObject({ reason: "non-plug-source" });
-    const untrusted = [{ ...A, trust: "outside" as const }, B];
-    expect(decide([fromMine(A)], B, "owner", untrusted)).toMatchObject({
+    expect(decide([recordedOutside], asking(B), "owner")).toMatchObject({
       reason: "non-plug-source",
     });
-    expect(decide([fromMine(A)], B, "owner", [B])).toMatchObject({ reason: "non-plug-source" });
+    const untrusted = [{ ...A, trust: "outside" as const }, B];
+    expect(decide([fromMine(A)], asking(B), "owner", untrusted)).toMatchObject({
+      reason: "non-plug-source",
+    });
+    expect(decide([fromMine(A)], asking(B), "owner", [B])).toMatchObject({
+      reason: "non-plug-source",
+    });
   });
 
   it("calls the same outside plug back with only its own data, never on an external turn", () => {
@@ -182,7 +241,7 @@ describe("the plug policy matrix (MIPI-154)", () => {
     expect(decide([own], OUT, "owner-automated")).toEqual({ kind: "allow" });
     expect(decide([own], OUT, "external")).toMatchObject({ kind: "refuse" });
     // A Vault read on the same host isn't the plug's own data.
-    expect(decide([own, { host: "o.example.com" }], OUT, "owner")).toMatchObject({
+    expect(decide([own, { host: "o.example.com" }], asking(OUT), "owner")).toMatchObject({
       reason: "data-going-outside",
     });
   });
@@ -212,8 +271,12 @@ describe("the plug policy matrix (MIPI-154)", () => {
       });
     expect(always([], B, "owner")).toMatchObject({ reason: "vault-always-ask" });
     expect(always([], ask, "owner")).toMatchObject({ reason: "vault-always-ask" });
-    expect(always([{ host: "a.example.com" }], B, "owner")).toMatchObject({
+    expect(always([{ host: "a.example.com" }], ask, "owner")).toMatchObject({
       reason: "non-plug-source",
+    });
+    // Allow skips the lock, never the secret's own setting (MIPI-233).
+    expect(always([{ host: "a.example.com" }], B, "owner")).toMatchObject({
+      reason: "vault-always-ask",
     });
     expect(always([{ host: "a.example.com" }], B, "external")).toMatchObject({ kind: "refuse" });
     const blocked = { ...B, toolPermissions: { work: "block" as const } };
@@ -232,7 +295,7 @@ describe("the plug policy matrix (MIPI-154)", () => {
 describe("why a card asks (MIPI-154)", () => {
   it("keeps the more urgent reason, a security one above the Vault's and the tool's own", () => {
     const order: PlugAskReason[] = [
-      "external-turn",
+      "external-turn-outside-content",
       "data-going-outside",
       "non-plug-source",
       "vault-always-ask",
@@ -268,7 +331,16 @@ describe("why a card asks (MIPI-154)", () => {
     expect(askReason("auto", "change", clean, false, host, false)).toBe("not-allowlisted");
     expect(askReason("auto", "change", clean, false, host, true)).toBeUndefined();
     const held = { ...clean, privateOrigins: ["mail.example"] };
-    expect(askReason("auto", "change", held, false, host, true)).toBe("cross-host");
+    // The owner's Allow stands over held data on their own turns and reminders, not on the relay's or a bot's (MIPI-233).
+    expect(askReason("auto", "change", held, false, host, true)).toBeUndefined();
+    const reminder = { ...held, nonOwnerInput: true, automated: true };
+    expect(askReason("auto", "change", reminder, false, host, true)).toBeUndefined();
+    const external = { ...held, nonOwnerInput: true, externalInput: true };
+    expect(askReason("auto", "change", external, false, host, true)).toBe("cross-host");
+    expect(askReason("approve", "change", held, false, host, true)).toBe("always-ask");
+    expect(askReason("auto", "change", held, false, host, false)).toBe("not-allowlisted");
+    // A read with the secret still asks: only a change the owner allowed skips the lock.
+    expect(askReason("auto", "read", held, true, host, true)).toBe("cross-host");
     expect(askReason("first-use", "read", clean, false, host)).toBe("first-use");
     expect(askReason("first-use", "read", clean, true, host)).toBeUndefined();
     expect(askReason("auto", "read", { ...clean, untrustedRun: true }, false, host)).toBe(
@@ -281,6 +353,7 @@ describe("why a card asks (MIPI-154)", () => {
     // Shareable data the caller lets in doesn't make a change cross hosts.
     const mine: AskFacts = {
       ...clean,
+      externalInput: true,
       privateOrigins: ["a.example.com"],
       privateOriginEntries: [fromMine(A)],
     };
@@ -360,6 +433,10 @@ describe("publishing tools and confirming trust (MIPI-154)", () => {
     expect(directoryEntryFor(PLUG_DIRECTORY, "https://unknown.example/mcp")).toBeUndefined();
     expect(trustNote(PLUG_DIRECTORY, github.url, "outside")).toContain("MiPi suggests My service");
     expect(trustNote(PLUG_DIRECTORY, github.url, "mine")).not.toContain("suggests");
+    // It never promises a card an allowed tool doesn't show (MIPI-233).
+    expect(trustNote(PLUG_DIRECTORY, github.url, "outside")).toContain(
+      "A tool you set to Allow runs on your own turns and reminders whatever you choose here",
+    );
   });
 
   it("flags a new publishing tool in a refresh and sets it to Ask first when the owner asks", () => {

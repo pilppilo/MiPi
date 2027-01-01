@@ -48,4 +48,5 @@ export const browserExtension: MipiExtension = {
   capabilities: [BROWSER_CAPABILITY],
   pi: defineExtension({ name: "browser", tools: [...BROWSER_TOOLS], sections: [browserSection] }),
   untrustedTools: [...BROWSER_TOOL_NAMES],
+  addressTools: Object.fromEntries(BROWSER_TOOL_NAMES.map((name) => [name, "found" as const])),
 };

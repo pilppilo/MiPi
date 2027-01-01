@@ -1,6 +1,14 @@
 import { type SubmitEvent, useCallback, useLayoutEffect, useRef, useState } from "react";
-import { MAX_BOT_NAME_CHARACTERS, MAX_BOT_PURPOSE_CHARACTERS, type Options } from "../protocol.ts";
-import { BotMark, CheckIcon, CloseIcon, PHONE_LAYOUT } from "./marks.tsx";
+import {
+  type BotLook,
+  type ConversationSummary,
+  FACE_SHAPES,
+  MAX_BOT_NAME_CHARACTERS,
+  MAX_BOT_PURPOSE_CHARACTERS,
+  type Options,
+} from "../protocol.ts";
+import { ColorPicker, ShapePicker } from "./LookPicker.tsx";
+import { BotMark, CheckIcon, CloseIcon, defaultLook, PHONE_LAYOUT } from "./marks.tsx";
 import { PickRow } from "./BotSheetPages.tsx";
 import { Sheet, SheetBar } from "./Sheet.tsx";
 import { Footnote, Group } from "./settings-ui.tsx";
@@ -8,10 +16,43 @@ import type { CreationRefusal } from "./session/session-client.ts";
 import { useMedia } from "./useMedia.ts";
 import { profileName, profileSummary } from "./names.ts";
 
+/** The bot being made: it has no id yet, and always shows the look picked here. */
+const DRAFT_BOT: ConversationSummary = { id: 0, kind: "bot" };
+
+/** The look New bot starts on: the one the next conversation's id would have by default. */
+export const nextLook = (conversations: readonly ConversationSummary[]): BotLook =>
+  defaultLook({ id: Math.max(0, ...conversations.map(({ id }) => id)) + 1, kind: "bot" });
+
+/** Shape and color for a new bot (MIPI-225): faces only, Legacy is in its Appearance. */
+function LookRows({
+  look,
+  disabled,
+  onChange,
+}: {
+  readonly look: BotLook;
+  readonly disabled: boolean;
+  readonly onChange: (look: BotLook) => void;
+}) {
+  const setHue = (hue: number): void => onChange({ ...look, hue });
+  return (
+    <div className="look-rows">
+      <ShapePicker
+        summary={DRAFT_BOT}
+        shapes={FACE_SHAPES}
+        look={look}
+        disabled={disabled}
+        onPick={(shape) => onChange({ ...look, shape })}
+      />
+      <ColorPicker hue={look.hue} disabled={disabled} onPick={setHue} onSlide={setHue} />
+    </div>
+  );
+}
+
 /** "New bot": a name and a purpose (its fixed instructions), on a toolkit the pickers offer (COD-197). */
 export function NewBotForm({
   profiles,
   options,
+  firstLook,
   disabled,
   onCreate,
   onCreated,
@@ -19,12 +60,15 @@ export function NewBotForm({
 }: {
   readonly profiles: readonly string[];
   readonly options: Options | undefined;
+  /** The look it starts on, or none when the agent can't save one with the bot. */
+  readonly firstLook: BotLook | undefined;
   readonly disabled: boolean;
   readonly onCreate: (
     bot: {
       readonly name: string;
       readonly purpose: string;
       readonly profile: string;
+      readonly look?: BotLook;
     },
     onRefusal: CreationRefusal,
   ) => Promise<boolean>;
@@ -36,6 +80,9 @@ export function NewBotForm({
   const [name, setName] = useState("");
   const [purpose, setPurpose] = useState("");
   const [profile, setProfile] = useState(profiles[0] ?? "default");
+  const [picked, setPicked] = useState(firstLook);
+  // Gone with the agent that could keep it, if an older one answers while this is open.
+  const look = firstLook === undefined ? undefined : (picked ?? firstLook);
   const [creating, setCreating] = useState(false);
   const [refusal, setRefusal] = useState<string>();
   const createdRef = useRef(onCreated);
@@ -71,7 +118,15 @@ export function NewBotForm({
       return true;
     };
     try {
-      made.current = await onCreate({ name: name.trim(), purpose: purpose.trim(), profile }, show);
+      made.current = await onCreate(
+        {
+          name: name.trim(),
+          purpose: purpose.trim(),
+          profile,
+          ...(look === undefined ? {} : { look }),
+        },
+        show,
+      );
       if (!made.current && !reported) show("Couldn't create the bot. Try again.");
     } catch (error) {
       show(error instanceof Error ? error.message : String(error));
@@ -136,9 +191,10 @@ export function NewBotForm({
               ) : null}
               <div className="phone-identity phone-identity--new">
                 <BotMark
-                  summary={{ id: 0, kind: "bot", name: name.trim() || " " }}
+                  summary={DRAFT_BOT}
                   activity={undefined}
                   size="preview"
+                  {...(look === undefined ? {} : { look })}
                 />
                 <input
                   value={name}
@@ -150,6 +206,9 @@ export function NewBotForm({
                   onChange={(event) => setName(event.currentTarget.value)}
                 />
               </div>
+              {look === undefined ? null : (
+                <LookRows look={look} disabled={creating || disabled} onChange={setPicked} />
+              )}
               <Group
                 caption="What it's for"
                 footnote="This becomes its standing instructions. It can't be changed later."
@@ -230,6 +289,12 @@ export function NewBotForm({
           autoFocus
         />
       </label>
+      {look === undefined ? null : (
+        <div className="new-bot-look">
+          <BotMark summary={DRAFT_BOT} activity={undefined} size="preview" look={look} />
+          <LookRows look={look} disabled={creating || disabled} onChange={setPicked} />
+        </div>
+      )}
       <label className="field">
         <span className="field-label">What it's for</span>
         <textarea

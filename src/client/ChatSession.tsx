@@ -7,18 +7,23 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { type ConversationSummary, mainConversationId } from "../protocol.ts";
+import {
+  BOT_AVATARS_CAPABILITY,
+  type ConversationSummary,
+  mainConversationId,
+} from "../protocol.ts";
 import { ActivityPanel } from "./ActivityPanel.tsx";
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import { ChatHeader } from "./ChatHeader.tsx";
 import { Composer } from "./Composer.tsx";
+import { botColorProps, ChatHueContext, chatHue, mipiHue, usePageColors } from "./chat-colors.ts";
 import { askMiPi } from "./diagnostics.ts";
 import { DRAWER_CLOSED, drawerReducer } from "./drawer.ts";
 import { BotMarksContext, CloseIcon, PHONE_LAYOUT, WIDE_LAYOUT } from "./marks.tsx";
 import { escapeTarget, togglesSwitcher } from "./keys.ts";
 import { modelOptions } from "./models-settings.ts";
 import { conversationLabel } from "./names.ts";
-import { NewBotForm } from "./NewBotForm.tsx";
+import { NewBotForm, nextLook } from "./NewBotForm.tsx";
 import { QuickSwitcher } from "./QuickSwitcher.tsx";
 import { webPlatform } from "./platform/web.ts";
 import {
@@ -62,7 +67,7 @@ import { usePhoneViewport } from "./phone-viewport.ts";
 import { TOUCH_INPUT, useMedia } from "./useMedia.ts";
 import { usePiSession } from "./usePiSession.ts";
 import { Workbench } from "./Workbench.tsx";
-import { WorkerStatusBar, workersOf } from "./WorkerStatusBar.tsx";
+import { workerApprovals, WorkerBox, workersOf } from "./WorkerStatusBar.tsx";
 import { WorkbenchBrowser } from "./WorkbenchBrowser.tsx";
 import { browserActivity, browserTakeoverRequests } from "./session/browser-activity.ts";
 
@@ -127,6 +132,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   usePhoneViewport(phone);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [showSystem, setShowSystem] = useState(false);
+  const [typingHere, setTypingHere] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newBotOpen, setNewBotOpen] = useState(false);
   const newBotPending = useRef(false);
@@ -295,6 +301,14 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   const approvalsElsewhere = approvals.filter(
     ({ conversationId }) => conversationId !== activeConversationId,
   );
+  const workers = workersOf(session.workers, activeConversationId);
+  // What this chat shows to answer: its own, then what the bots working for it ask (MIPI-174).
+  const chatApprovals = [
+    ...approvalsHere,
+    ...workerApprovals(approvals, workers, session.stopping),
+  ];
+  const ownPlan =
+    activeConversationId === undefined ? undefined : session.plans.get(activeConversationId);
   const activityCount = Object.keys(activityGraph?.tasks ?? {}).length;
   // The Workbench's Browser can open from Chat (MIPI-118 PR 3c) where the agent has both.
   const canOpenBrowser = hasBrowser && spaces.some(({ id }) => id === "workbench");
@@ -304,6 +318,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       ? browserActivity(activeConversation.tools)
       : undefined;
   const isConnected = session.status === "connected";
+  const paused = session.holds?.held === "paused";
   // An archived conversation opens read-only (COD-201): the agent refuses its messages too.
   const readOnly = activeSummary?.archivedAt !== undefined;
 
@@ -480,6 +495,14 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     requestAnimationFrame(() => settingsCloseRef.current?.focus({ preventScroll: true }));
   };
 
+  /** What is off for a bot leads here (MIPI-228): Settings opens on Computers, where the bot's switch is. */
+  const openComputersSettings = (): void => {
+    if (detailsRef.current !== null) detailsRef.current.open = false;
+    if (settingsOpen) return;
+    setComputersLink({ code: "" });
+    toggleSettings();
+  };
+
   /**
    * Closes Settings and takes its history entries off, its pages' and its own (MIPI-130 review); `then` runs on the
    * entry Settings was opened over, so a link it pushes or replaces is the conversation's, not a Settings page's.
@@ -529,14 +552,24 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
   /** Chat's "Using the browser" line and a "needs you" card: straight to the Workbench's Browser, in one link. */
   const openBrowser = (): void => leaveSettings(() => showSpace("workbench", "browser"));
 
-  /** The strip's Open (MIPI-157 PR 4): that bot's chat, as its own entry in the history, so Back returns here. */
+  /**
+   * The strip's Open (MIPI-157 PR 4), and the name over a bot's message (MIPI-253): that bot's chat, as its own entry in
+   * the history, so Back returns here.
+   */
   const openWorker = (conversationId: number): void => {
+    if (conversationId === session.activeConversationId) return;
     window.history.pushState(null, "", conversationHref(conversationId, "chat", workbenchView));
     session.openConversation(conversationId);
     requestAnimationFrame(() => conversationHeadingRef.current?.focus({ preventScroll: true }));
   };
 
-  /** Workbench's Other bots: the bot opens, still in Workbench. */
+  /** Stops what a bot does for the open chat, in the box and in the Workbench alike. */
+  const onStopWorker =
+    isConnected && !readOnly && activeConversationId !== undefined
+      ? (id: number) => void session.stopWorker(activeConversationId, id)
+      : undefined;
+
+  /** Workbench's Other bots, and those working for this one: the bot opens, still in Workbench. */
   const openInWorkbench = (conversationId: number): void => {
     if (conversationId === session.activeConversationId) return;
     window.history.pushState(
@@ -808,6 +841,13 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
     .filter(Boolean)
     .join(" ");
 
+  // The open chat takes its bot's color (MIPI-226). The page, and so the menu, Settings and the Workbench, has MiPi's.
+  usePageColors(mipiHue(session.conversations, session.marks));
+  const hueHere =
+    space === "chat"
+      ? chatHue(session.conversations, session.marks, activeConversationId)
+      : undefined;
+
   const view = (
     <div ref={workspaceRef} className={workspaceClass}>
       <Sidebar
@@ -848,138 +888,173 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
       />
 
       <div className="session-main">
-        {/* Behind the open drawer, only the scrim takes a tap: the conversation is inert. */}
-        <main
-          className="conversation-view"
-          inert={drawer.open || newBotOpen || switcherOpen || (phone && settingsOpen)}
-        >
-          <ChatHeader
-            session={session}
-            activeSummary={activeSummary}
-            activity={activity}
-            approvalElsewhere={approvalsElsewhere.length > 0}
-            drawerOpen={drawer.open}
-            space={space}
-            spaces={spaces}
-            showSystem={showSystem}
-            hasActivity={hasActivity}
-            activityOpen={activityOpen}
-            activityCount={activityCount}
-            drawerToggleRef={drawerToggleRef}
-            headingRef={conversationHeadingRef}
-            activityToggleRef={activityToggleRef}
-            onToggleDrawer={toggleSidebar}
-            onShowSystem={setShowSystem}
-            onToggleActivity={toggleActivity}
-            onPickSpace={pickSpace}
-            detailsRef={detailsRef}
-          />
-
-          {space === "workbench" && activeSummary !== undefined ? (
-            <div className="workbench-scroll" tabIndex={0}>
-              <Workbench
-                bot={activeSummary}
-                label={conversationLabel}
-                bots={topBots}
-                conversations={session.conversations}
-                graph={activityGraph}
-                tools={activeConversation?.tools ?? []}
-                activity={activity}
-                unread={unread}
-                approvals={approvals}
-                needsApproval={needsApproval}
-                canDecideApproval={isConnected && !readOnly}
-                onDecideApproval={session.decideApproval}
-                onOpenBot={openInWorkbench}
-                // Stop on a running card (MIPI-130): only with `run.control`, and never on a read-only chat.
-                {...(session.capabilities.has("run.control") && isConnected && !readOnly
-                  ? { onStop: (conversationId: number) => void session.stopRun(conversationId) }
-                  : {})}
-                stopping={session.stopping}
-                {...(hasBrowser
-                  ? {
-                      browser: {
-                        view: workbenchView,
-                        onView: showWorkbenchView,
-                        panel: (
-                          <WorkbenchBrowser
-                            requests={browserTakeoverRequests(approvals, session.conversations)}
-                            // The owner's one browser, not this conversation's: an archived chat open beside it
-                            // doesn't lock it (a card of an archived chat is refused by the agent).
-                            disabled={!isConnected}
-                            settingsOpen={settingsOpen}
-                            {...(settingsOpen ? {} : { onOpenSettings: toggleSettings })}
-                          />
-                        ),
-                      },
-                    }
-                  : {})}
-              />
-            </div>
-          ) : (
-            <Transcript session={session} showSystem={showSystem} readOnly={readOnly} />
-          )}
-
-          {space === "chat" && usingBrowser !== undefined ? (
-            <button type="button" className="browser-line" onClick={openBrowser}>
-              <span className="ui-dot ui-dot--live" aria-hidden="true" />
-              <span className="browser-line-text">
-                Using the browser{usingBrowser.site === undefined ? "" : ` · ${usingBrowser.site}`}
-              </span>
-              <span className="browser-line-open">Open</span>
-            </button>
-          ) : null}
-
-          {space === "chat" ? (
-            <WorkerStatusBar
-              workers={workersOf(session.workers, activeConversationId)}
-              label={(id) => {
-                const bot = session.conversations.find((summary) => summary.id === id);
-                return bot === undefined ? "Bot" : conversationLabel(bot);
-              }}
-              stopping={session.stopping}
-              options={session.options}
-              onOpen={openWorker}
-              {...(isConnected && !readOnly && activeConversationId !== undefined
-                ? {
-                    onStop: (id: number) => void session.stopWorker(activeConversationId, id),
-                  }
-                : {})}
+        <ChatHueContext value={hueHere}>
+          {/* Behind the open drawer, only the scrim takes a tap: the conversation is inert. */}
+          <main
+            className="conversation-view"
+            {...botColorProps(hueHere)}
+            inert={drawer.open || newBotOpen || switcherOpen || (phone && settingsOpen)}
+          >
+            <ChatHeader
+              session={session}
+              activeSummary={activeSummary}
+              activity={activity}
+              approvalHere={
+                activeConversationId !== undefined && needsApproval.has(activeConversationId)
+              }
+              // An archived chat can't be typed in, though its message box may still have the focus and a draft.
+              typing={
+                !readOnly &&
+                typingHere &&
+                activeConversationId !== undefined &&
+                (session.drafts.get(activeConversationId) ?? "").trim().length > 0
+              }
+              approvalElsewhere={approvalsElsewhere.length > 0}
+              drawerOpen={drawer.open}
+              space={space}
+              spaces={spaces}
+              showSystem={showSystem}
+              hasActivity={hasActivity}
+              activityOpen={activityOpen}
+              activityCount={activityCount}
+              drawerToggleRef={drawerToggleRef}
+              headingRef={conversationHeadingRef}
+              activityToggleRef={activityToggleRef}
+              onToggleDrawer={toggleSidebar}
+              onShowSystem={setShowSystem}
+              onToggleActivity={toggleActivity}
+              onPickSpace={pickSpace}
+              onOpenComputers={openComputersSettings}
+              detailsRef={detailsRef}
             />
-          ) : null}
 
-          {space === "chat" && approvalsHere.length > 0 ? (
-            <ol
-              className="approval-cards approval-cards--chat"
-              aria-label="Waiting for your approval"
-              tabIndex={0}
-            >
-              {approvalsHere.map((approval) => (
-                <li key={approval.id}>
-                  <ApprovalCard
-                    approval={approval}
-                    disabled={!isConnected || readOnly}
-                    botLabel={(botId) => {
-                      const bot = session.conversations.find(({ id }) => id === botId);
-                      return bot === undefined ? undefined : conversationLabel(bot);
-                    }}
-                    onDecide={(decision, note, choice) =>
-                      session.decideApproval(approval.id, decision, note, choice)
-                    }
-                    {...(canOpenBrowser ? { onOpenBrowser: openBrowser } : {})}
-                  />
-                </li>
-              ))}
-            </ol>
-          ) : null}
+            {space === "workbench" && activeSummary !== undefined ? (
+              <div className="workbench-scroll" tabIndex={0}>
+                <Workbench
+                  bot={activeSummary}
+                  label={conversationLabel}
+                  bots={topBots}
+                  conversations={session.conversations}
+                  graph={activityGraph}
+                  tools={activeConversation?.tools ?? []}
+                  activity={activity}
+                  unread={unread}
+                  approvals={approvals}
+                  needsApproval={needsApproval}
+                  paused={paused}
+                  canDecideApproval={isConnected && !readOnly}
+                  onDecideApproval={session.decideApproval}
+                  onOpenBot={openInWorkbench}
+                  // Stop on a running card (MIPI-130): only with `run.control`, and never on a read-only chat.
+                  {...(session.capabilities.has("run.control") && isConnected && !readOnly
+                    ? { onStop: (conversationId: number) => void session.stopRun(conversationId) }
+                    : {})}
+                  stopping={session.stopping}
+                  plan={ownPlan}
+                  working={activeConversation?.live?.active === true}
+                  workers={workers}
+                  options={session.options}
+                  onStopWorker={onStopWorker}
+                  {...(hasBrowser
+                    ? {
+                        browser: {
+                          view: workbenchView,
+                          onView: showWorkbenchView,
+                          panel: (
+                            <WorkbenchBrowser
+                              requests={browserTakeoverRequests(approvals, session.conversations)}
+                              // The owner's one browser, not this conversation's: an archived chat open beside it
+                              // doesn't lock it (a card of an archived chat is refused by the agent).
+                              disabled={!isConnected}
+                              settingsOpen={settingsOpen}
+                              {...(settingsOpen ? {} : { onOpenSettings: toggleSettings })}
+                            />
+                          ),
+                        },
+                      }
+                    : {})}
+                />
+              </div>
+            ) : (
+              <Transcript
+                session={session}
+                showSystem={showSystem}
+                readOnly={readOnly}
+                onOpenConversation={openWorker}
+              />
+            )}
 
-          <Composer
-            session={session}
-            readOnly={readOnly}
-            name={activeSummary === undefined ? undefined : conversationLabel(activeSummary)}
-            promptRef={promptRef}
-          />
-        </main>
+            {space === "chat" && usingBrowser !== undefined ? (
+              <button type="button" className="browser-line" onClick={openBrowser}>
+                <span className="ui-dot ui-dot--live" aria-hidden="true" />
+                <span className="browser-line-text">
+                  Using the browser
+                  {usingBrowser.site === undefined ? "" : ` · ${usingBrowser.site}`}
+                </span>
+                <span className="browser-line-open">Open</span>
+              </button>
+            ) : null}
+
+            {space === "chat" ? (
+              <WorkerBox
+                // It opens closed in every chat.
+                key={activeConversationId}
+                workers={workers}
+                own={
+                  ownPlan === undefined
+                    ? undefined
+                    : {
+                        plan: ownPlan,
+                        working: activeConversation?.live?.active === true,
+                        approval: approvalsHere.length > 0,
+                      }
+                }
+                label={(id) => {
+                  const bot = session.conversations.find((summary) => summary.id === id);
+                  return bot === undefined ? "Bot" : conversationLabel(bot);
+                }}
+                stopping={session.stopping}
+                options={session.options}
+                onOpen={openWorker}
+                onStop={onStopWorker}
+              />
+            ) : null}
+
+            {space === "chat" && chatApprovals.length > 0 ? (
+              <ol
+                className="approval-cards approval-cards--chat"
+                aria-label="Waiting for your approval"
+                tabIndex={0}
+              >
+                {chatApprovals.map((approval) => (
+                  <li key={approval.id}>
+                    <ApprovalCard
+                      approval={approval}
+                      disabled={!isConnected || readOnly}
+                      botLabel={(botId) => {
+                        const bot = session.conversations.find(({ id }) => id === botId);
+                        return bot === undefined ? undefined : conversationLabel(bot);
+                      }}
+                      onDecide={(decision, note, choice) =>
+                        session.decideApproval(approval.id, decision, note, choice)
+                      }
+                      {...(canOpenBrowser ? { onOpenBrowser: openBrowser } : {})}
+                    />
+                  </li>
+                ))}
+              </ol>
+            ) : null}
+
+            <Composer
+              session={session}
+              readOnly={readOnly}
+              name={activeSummary === undefined ? undefined : conversationLabel(activeSummary)}
+              promptRef={promptRef}
+              typingHere={typingHere}
+              onTypingHere={setTypingHere}
+            />
+          </main>
+        </ChatHueContext>
 
         {/* Over the main screen while the drawer is open: a tap anywhere on it closes the drawer. */}
         <button
@@ -1023,6 +1098,12 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
               ({ id }) => id,
             )}
             options={session.options}
+            // An agent that can't keep a look with a new bot offers none (MIPI-225).
+            firstLook={
+              session.capabilities.has(BOT_AVATARS_CAPABILITY)
+                ? nextLook(session.conversations)
+                : undefined
+            }
             disabled={!isConnected}
             onCreate={async (bot, onRefusal) => {
               newBotPending.current = true;
@@ -1049,6 +1130,7 @@ export function ChatSession({ sessionId }: ChatSessionProps) {
           activity={activity}
           unread={unread}
           needsApproval={needsApproval}
+          paused={paused}
           onPick={pickFromSwitcher}
           onClose={closeSwitcher}
           {...(session.capabilities.has("history.search")

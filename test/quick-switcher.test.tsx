@@ -55,7 +55,7 @@ describe("the quick switcher (MIPI-131)", () => {
     expect(names).toEqual(["Groceries", "Party list", "MiPi"]);
     // Groceries works; its side chat names it and is unread, with no mark (as in the sidebar).
     expect(html).toMatch(
-      /bot-mark--awake.*?Groceries<\/span><span class="bot-dot bot-dot--running"/,
+      /data-mood="working".*?Groceries<\/span><span class="bot-dot bot-dot--running"/,
     );
     expect(html).toMatch(
       /switcher-mark-space" aria-hidden="true"><\/span><span class="bot-name">Party list<\/span><span class="bot-note">Groceries<\/span><span class="bot-dot bot-dot--unread"/,

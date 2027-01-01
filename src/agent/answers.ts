@@ -16,6 +16,9 @@ import type { CommitChanges, SourceWake, WakeSource } from "./wake-sources.ts";
 import { KeyedSerialQueue } from "../lib/serial.ts";
 import { BotReplies, deliverBotReplies } from "./bot-messages.ts";
 import { HEARTBEAT_MS } from "./alarm.ts";
+import type { AddressSources } from "./seen-addresses.ts";
+import { BOTS_KIND } from "./conversations.ts";
+import { WORKER_EPOCHS_KIND } from "./worker-epochs.ts";
 import type { DiagInput } from "./diag.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -26,6 +29,8 @@ export interface AnswerSettlementOptions {
   readonly providers?: Providers;
   /** The composition's untrusted tools: a bot's answer carries whether its chat could still see them (MIPI-119). */
   readonly untrustedTools?: ReadonlySet<string>;
+  /** Where addresses come from: a bot's answer takes along those in it that its chat had seen (MIPI-202). */
+  readonly addressSources?: AddressSources;
   /** Messages were enqueued: the doors may send them now rather than at the next alarm. */
   readonly onQueued?: () => void;
   /** Persists the alarm for the settlement's current `wake()`. */
@@ -44,6 +49,8 @@ export class AnswerSettlement implements WakeSource {
   readonly #watched = new Set<number>();
   #wake: SourceWake = { active: false };
   #replyDue: number | undefined;
+  /** Work was stopped or redirected, or a bot archived, since the last look at the waiting replies. */
+  #dropped = false;
   #closed = false;
   #refreshing = false;
   #refreshAgain = false;
@@ -63,8 +70,22 @@ export class AnswerSettlement implements WakeSource {
     return this.reconcile();
   }
 
-  /** A commit that changed the reminders' pending inputs or a door's may have added one to watch. */
+  /**
+   * A commit that changed the reminders' pending inputs or a door's may have added one to watch. A Stop or Redirect of a
+   * worker (its epoch moved) may have dropped a reply that waits, also with no time set to look at it again. So may an
+   * archive of the bot it is for.
+   */
   observes(publication: CommitChanges): boolean {
+    if (
+      publication.changes.some(
+        ({ type, record }) =>
+          type === "document" &&
+          (record?.kind === WORKER_EPOCHS_KIND || record?.kind === BOTS_KIND),
+      )
+    ) {
+      this.#dropped = true;
+      return true;
+    }
     return publication.changes.some(
       (change) =>
         change.type === "document" &&
@@ -99,6 +120,10 @@ export class AnswerSettlement implements WakeSource {
           const waiting = await this.#waiting();
           if (this.#closed) return;
           for (const id of waiting) this.#watch(id);
+          if (this.#dropped) {
+            this.#dropped = false;
+            await this.#queue.run("reconcile", () => this.#reconcile(true));
+          }
         } while (this.#refreshAgain && !this.#closed);
       } catch (error) {
         if (!this.#closed) this.#options.report("Refreshing the answer settlement failed", error);
@@ -131,8 +156,8 @@ export class AnswerSettlement implements WakeSource {
     return this.#queue.run("reconcile", () => this.#reconcile());
   }
 
-  /** One reconcile, inside the queue. */
-  async #reconcile(): Promise<void> {
+  /** One reconcile, inside the queue. `lookAtReplies`: look at the waiting replies too, whatever they are held until. */
+  async #reconcile(lookAtReplies = false): Promise<void> {
     if (this.#closed) return;
     const now = this.#now();
     let events: DiagInput[] = [];
@@ -147,12 +172,13 @@ export class AnswerSettlement implements WakeSource {
         events,
         this.#options.untrustedTools,
         this.#options.watched,
+        this.#options.addressSources,
       );
     });
     for (const event of events) this.#options.connectors.diag.emit(event);
     if (this.#closed) return;
     if (queued) this.#options.onQueued?.();
-    if (queued || this.#replyDue === undefined || this.#replyDue <= now) {
+    if (queued || lookAtReplies || this.#replyDue === undefined || this.#replyDue <= now) {
       const replies = (await this.#options.harness.snapshot(BotReplies, context))?.pending ?? [];
       if (this.#closed) return;
       if (replies.length === 0) {
@@ -168,6 +194,7 @@ export class AnswerSettlement implements WakeSource {
         replies,
         this.#options.connectors.delivery,
         now,
+        this.#options.watched,
       );
       await this.#setReplyDue(next === Infinity ? undefined : next);
     }

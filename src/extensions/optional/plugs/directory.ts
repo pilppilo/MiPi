@@ -4,7 +4,7 @@
  * (sent with `GET /api/plugs`). It lives here, in the optional extension, so removing Plugs leaves none of it behind.
  *
  * Entries may suggest a trust (MIPI-154) and name the tools that publish; Settings only shows these, never applies
- * them for the owner.
+ * them for the owner. An entry may also name reads that the name rule misses (`reads.ts`, MIPI-199).
  *
  * `plug_directory` only reads this static list: no network, nothing remote, so it is neither untrusted nor gated.
  * Every entry is HTTPS on a public host (`test/plugs-directory.test.ts`); none is a legacy `/sse` address.
@@ -12,7 +12,7 @@
 import type { ToolRegistration } from "../../../agent/pi/durable.ts";
 import { obj, opt, str } from "../../../agent/pi/schema.ts";
 import type { PlugDirectoryEntry } from "../../../lib/plugs.ts";
-import { toolText } from "./tools.ts";
+import { toolText } from "./text.ts";
 
 export const PLUG_DIRECTORY_TOOL = "plug_directory";
 
@@ -46,6 +46,15 @@ const GITHUB_PUBLIC_WRITE_TOOLS: readonly string[] = [
   "update_pull_request_branch",
 ];
 
+/** GitHub's reads that the name rule takes for changes (MIPI-199): a workflow's runs, by tool name or `method`. */
+const GITHUB_READ_TOOLS: readonly string[] = [
+  "get_workflow_run",
+  "get_workflow_run_logs",
+  "get_workflow_run_logs_url",
+  "get_workflow_run_usage",
+  "list_workflow_run_artifacts",
+];
+
 export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
   {
     id: "cloudflare",
@@ -54,6 +63,8 @@ export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
     url: "https://mcp.cloudflare.com/mcp",
     auth: "oauth",
     description: "Manage a Cloudflare account: Workers, DNS, zones, R2, D1 and more.",
+    // Its other two, `search` and `execute`, run JavaScript.
+    readTools: ["docs"],
     docsUrl:
       "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/",
     suggestedTrust: "mine",
@@ -82,6 +93,7 @@ export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
     suggestedTrust: "mine",
     // Tools that write where others can read it (a public repository's issues, pull requests, files and gists).
     publicWriteTools: GITHUB_PUBLIC_WRITE_TOOLS,
+    readTools: GITHUB_READ_TOOLS,
   },
   {
     id: "plane",
@@ -140,6 +152,7 @@ export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
     url: "https://mcp.context7.com/mcp",
     auth: "none",
     description: "Up-to-date documentation and code examples for software libraries. Public.",
+    readTools: ["resolve-library-id", "query-docs"],
     docsUrl: "https://github.com/upstash/context7",
   },
   {
@@ -149,6 +162,7 @@ export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
     url: "https://mcp.deepwiki.com/mcp",
     auth: "none",
     description: "Documentation and answers about public GitHub repositories. Public.",
+    readTools: ["ask_question"],
     docsUrl: "https://docs.devin.ai/work-with-devin/deepwiki-mcp",
   },
   {
@@ -158,6 +172,7 @@ export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
     url: "https://mcp.sentry.dev/mcp",
     auth: "oauth",
     description: "Errors, issues and releases in Sentry.",
+    readTools: ["whoami"],
     docsUrl: "https://docs.sentry.io/product/sentry-mcp/",
   },
   {
@@ -167,6 +182,7 @@ export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
     url: "https://mcp.stripe.com",
     auth: "oauth",
     description: "Customers, payments and billing in a Stripe account, and Stripe's docs.",
+    readTools: ["stripe_api_search"],
     docsUrl: "https://docs.stripe.com/mcp",
   },
   {
@@ -186,6 +202,7 @@ export const PLUG_DIRECTORY: readonly PlugDirectoryEntry[] = [
     url: "https://mcp.atlassian.com/v2/mcp",
     auth: "oauth",
     description: "Jira issues, Confluence pages and Compass components (Atlassian Cloud).",
+    readTools: ["atlassianUserInfo"],
     docsUrl:
       "https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/",
   },

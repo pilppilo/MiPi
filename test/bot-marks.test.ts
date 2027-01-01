@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  BOT_MARK_SHAPES,
   botMarkText,
+  FACE_SHAPES,
   InvalidClientCommand,
+  isFaceShape,
   parseBotLook,
   parseClientCommand,
   parseServerEventEnvelope,
@@ -73,6 +76,15 @@ describe("a bot's look on the wire (MIPI-39)", () => {
     expect(() => parseBotLook({ ...look, text: { kind: "logo" } })).toThrow(/text/);
   });
 
+  it("reads a chat color of MiPi's or none, and refuses any other (MIPI-226)", () => {
+    const look = { shape: "dome", hue: 201, text: { kind: "initial" } };
+    expect(parseBotLook({ ...look, chatColor: "mipi" })).toEqual({ ...look, chatColor: "mipi" });
+    expect(parseBotLook(look)).not.toHaveProperty("chatColor");
+    for (const chatColor of ["match", "", null, 159]) {
+      expect(() => parseBotLook({ ...look, chatColor })).toThrow(/chat color/);
+    }
+  });
+
   it("takes bot.mark with a look or null, and refuses a bad look as a bad frame", () => {
     const look = { shape: "circle", hue: 28, text: { kind: "emoji", text: "🥕" } };
     expect(
@@ -98,6 +110,33 @@ describe("a bot's look on the wire (MIPI-39)", () => {
     expect(() =>
       parseClientCommand(JSON.stringify({ type: "bot.mark", requestId: "r4", conversationId: 6 })),
     ).toThrow(InvalidClientCommand);
+  });
+
+  it("reads every face and every Legacy shape (MIPI-225)", () => {
+    expect(BOT_MARK_SHAPES).toHaveLength(12);
+    for (const shape of BOT_MARK_SHAPES) {
+      const look = { shape, hue: 36, text: { kind: "letters", text: "WL" } };
+      expect(parseBotLook(look)).toEqual(look);
+    }
+    expect(BOT_MARK_SHAPES.filter(isFaceShape)).toEqual([...FACE_SHAPES]);
+  });
+
+  it("takes bot.create with a look or without, and refuses a bad one as a bad frame (MIPI-225)", () => {
+    const create = {
+      type: "bot.create",
+      requestId: "r1",
+      name: "Travel",
+      purpose: "Plan trips.",
+      profile: "default",
+    };
+    const look = { shape: "crest", hue: 17, text: { kind: "initial" } };
+    expect(parseClientCommand(JSON.stringify(create))).toEqual(create);
+    expect(parseClientCommand(JSON.stringify({ ...create, look }))).toEqual({ ...create, look });
+    for (const bad of [null, "dip", { ...look, shape: "star" }]) {
+      expect(() => parseClientCommand(JSON.stringify({ ...create, look: bad }))).toThrow(
+        InvalidClientCommand,
+      );
+    }
   });
 
   it("reads bot.marks, leaving out any entry it can't read (a newer agent's)", () => {

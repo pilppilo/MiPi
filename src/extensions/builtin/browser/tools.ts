@@ -18,11 +18,13 @@
  * Workbench, where a site may be signed in. While the owner has taken the browser over, the tools wait (PR 3c).
  *
  * With the browser off in Settings but one on the lane, `browser_open` asks the owner to turn it on with a card (PR 3c),
- * which also covers the egress lock for that first step; the other tools have no page to act on then and refuse. `browser_ask_owner` hands the browser to the owner for a step only
- * they can do (a code, a CAPTCHA, a sign-in) and waits for Done. And under the egress lock (MIPI-119), once the chat holds private data read with a vault
- * secret or site login, acting (open, click, type) asks the owner first with an approval card, as `web_fetch` does,
- * since each can carry that data to a site (`askUnderLock`). Reading the page already open (snapshot, screenshot)
- * sends nothing and never asks.
+ * and the other tools have no page to act on then and refuse. `browser_ask_owner` hands the browser to the owner for a
+ * step only they can do (a code, a CAPTCHA, a sign-in) and waits for Done.
+ *
+ * Once the chat holds private data (the egress lock, MIPI-119), each step could carry it to a site. Opening declares its
+ * address and core lets it go only to one MiPi has seen (`permission.ts`, MIPI-202). Typing sends the bot's own words,
+ * so it asks the owner with a card that shows them (`askUnderLock`). A click sends only what the page already holds, and
+ * reading the page (snapshot, screenshot) sends nothing: neither asks.
  */
 import type {
   ApprovalDescribeContext,
@@ -36,6 +38,7 @@ import { AgentSettings } from "../../../agent/settings.ts";
 import {
   ApprovalSummaryDoc,
   awaitApproval,
+  CARD_REASON,
   cardArguments,
   clipForCard,
 } from "../../../agent/approvals.ts";
@@ -43,6 +46,7 @@ import { connectorsOf } from "../../../agent/connectors.ts";
 import { describeOrigins, readOrigins } from "../../../agent/egress-lock.ts";
 import { askFacts, cardFacts, resolveBotId, vaultOf } from "../../../agent/vault.ts";
 import { refusedUrl } from "../../../agent/outbound.ts";
+import { permissionOf } from "../../../agent/permission.ts";
 import {
   type BrowserDriver,
   BrowserError,
@@ -59,7 +63,11 @@ import {
   readBrowserSettings,
   writeBrowserSettings,
 } from "../../../agent/browser-settings.ts";
-import { BROWSER_LOCK_REASON, type BrowserRequest } from "../../../lib/browser.ts";
+import {
+  BROWSER_ENABLE_REASON,
+  BROWSER_LOCK_REASON,
+  type BrowserRequest,
+} from "../../../lib/browser.ts";
 import { attribute, defang } from "../../../lib/fence.ts";
 import { MAX_APPROVAL_ARGUMENTS_CHARACTERS } from "../../../protocol.ts";
 import { TOOL_IMAGE_NOTICE } from "../../../lib/chat-images.ts";
@@ -162,8 +170,9 @@ async function readyBrowser(
 }
 
 /**
- * Why this call may not use the browser, or undefined. Only an owner's own turn may (the web app, Telegram): a relay
- * or bot message, a reminder, a plug's wake or a turn with no input is refused, as `requireOwner` refuses them. The
+ * Why this call may not use the browser, or undefined. Only an owner's own turn may (the web app, Telegram), or work one
+ * of their bots passed on from it (MIPI-246): the relay's, a reminder's, a plug's wake or a turn with no input is
+ * refused, as `requireOwner` refuses them. The
  * browser is shared with the owner's Live View, so even reading it is the owner's.
  */
 async function ownerRefusal(
@@ -174,7 +183,7 @@ async function ownerRefusal(
   return api.commit(async (tx) => {
     const inputs = await connectorsOf(api.registry).origins.runInputs(tx, api.conversationId);
     return inputs.length === 0 || inputs.some(({ authority }) => authority !== "owner")
-      ? `Not ${action}: only the owner's own message can use the browser, not a relayed, bot or scheduled one.`
+      ? `Not ${action}: only work the owner asked for in a message can use the browser, not a relayed or scheduled one.`
       : undefined;
   }, context);
 }
@@ -212,12 +221,6 @@ function describeOpen(url: unknown): string {
     : `Open ${target.page} in the browser${target.query}`;
 }
 
-function describeClick(ref: unknown): string {
-  return typeof ref === "string"
-    ? `Click ${ref} on the page open in the browser`
-    : "Click on the page open in the browser";
-}
-
 /** What the type card names: the text itself, since it is what would reach the site. */
 function describeType(args: { readonly [key: string]: unknown }): string {
   const ref = typeof args["ref"] === "string" ? args["ref"] : "a field";
@@ -228,7 +231,7 @@ function describeType(args: { readonly [key: string]: unknown }): string {
 type LockCheck = "clean" | "ask" | "too-long";
 
 /**
- * The egress lock (MIPI-119) for opening, clicking and typing, on a fresh call: undefined to go ahead, or what
+ * The egress lock (MIPI-119) for typing, on a fresh call: undefined to go ahead, or what
  * `execute()` returns. Read in one commit: a clean chat goes straight through; a chat that holds private data parks on
  * an approval card naming the step and the hosts. A call the card can't show in full is refused instead, so the owner
  * sees every word they approve. Called after the tool's own checks, so the owner is never asked about a step that
@@ -245,8 +248,9 @@ async function askUnderLock(
     const origins = await readOrigins(tx, api.conversationId);
     if (origins.length === 0) return "clean";
     if (cardArguments(args).length > MAX_APPROVAL_ARGUMENTS_CHARACTERS) return "too-long";
-    (await tx.doc(ApprovalSummaryDoc, api.taskId)).summary =
-      `${summary}. This chat holds private data from ${describeOrigins(origins)}.`;
+    const card = await tx.doc(ApprovalSummaryDoc, api.taskId);
+    card.summary = `${summary}. This chat holds private data from ${describeOrigins(origins)}.`;
+    card.reasonCode = CARD_REASON.privateData;
     return "ask";
   }, context);
   switch (check) {
@@ -318,6 +322,7 @@ async function offerToTurnOn(
     const doc = await tx.doc(ApprovalSummaryDoc, api.taskId);
     doc.summary = summary;
     doc.browserRequest = request;
+    doc.reasonCode = "browser-off";
     return "ask";
   }, context);
   switch (check) {
@@ -349,7 +354,7 @@ async function cardRequestOf(api: Api, context: Context): Promise<BrowserRequest
 }
 
 /**
- * A call woken from its card: the owner's answer, read before anything else (as `web_search`), so a deny or no answer
+ * A call woken from its card: the owner's answer, read before anything else, so a deny or no answer
  * is reported as such even if a deploy changed the browser or the address rules while the card waited. A turn-on card
  * approved turns the browser on here (if it is still off and its backend still runs on this lane). Undefined when the
  * owner approved; the tool then runs its own checks again before acting.
@@ -470,10 +475,15 @@ export const browserOpenTool: ToolRegistration = {
   replay: "unsafe",
   // A page load can change things on a site (a sign-out link, a tracking address), and it carries the address out.
   writesOutside: true,
-  // The egress lock (MIPI-119): asks only while the chat holds private data; otherwise a page opens as before.
+  // Another sender's call is refused by the tool, which says nothing about the address: the address rule would.
+  action: async (args, api, context) =>
+    (await ownerRefusal(api, context, "opened")) === undefined
+      ? { kind: "open", address: String(args["url"]).trim() }
+      : { kind: "change" },
+  // The card asks only to turn the browser on.
   approval: {
     kind: "self",
-    describe: (args) => ({ summary: describeOpen(args["url"]), reason: BROWSER_LOCK_REASON }),
+    describe: (args) => ({ summary: describeOpen(args["url"]), reason: BROWSER_ENABLE_REASON }),
   },
   execute: async (args, api, context) => {
     const { url } = args as { url: string };
@@ -485,6 +495,8 @@ export const browserOpenTool: ToolRegistration = {
     } else {
       const refusal = await ownerRefusal(api, context, "opened");
       if (refusal !== undefined) return fail(refusal);
+      // The owner joined the turn after core looked: the address was never weighed.
+      if (permissionOf(api).kind !== "run") return fail("Not opened; try again.");
     }
     let parsed: URL;
     try {
@@ -510,10 +522,6 @@ export const browserOpenTool: ToolRegistration = {
     }
     const ready = await readyBrowser(api, context);
     if (!ready.ok) return ready.result;
-    if (api.wake === undefined) {
-      const asked = await askUnderLock(api, context, "opened", describeOpen(url), args);
-      if (asked !== undefined) return asked;
-    }
     const { driver, screen } = ready;
     const opened = await run(
       driver,
@@ -571,28 +579,14 @@ export const browserClickTool: ToolRegistration = {
   }),
   replay: "unsafe",
   writesOutside: true,
-  // The egress lock (MIPI-119): asks only while the chat holds private data.
-  approval: {
-    kind: "self",
-    describe: (args) => ({ summary: describeClick(args["ref"]), reason: BROWSER_LOCK_REASON }),
-  },
+  action: () => ({ kind: "step" }),
   execute: async (args, api, context) => {
     const { ref } = args as { ref: string };
-    // Woken from its card: the owner's answer first. A woken call passed the owner-only check before it asked.
-    if (api.wake !== undefined) {
-      const answered = await answerOnWake(api, context);
-      if (answered !== undefined) return answered;
-    } else {
-      const refusal = await ownerRefusal(api, context, "clicked");
-      if (refusal !== undefined) return fail(refusal);
-    }
+    const refusal = await ownerRefusal(api, context, "clicked");
+    if (refusal !== undefined) return fail(refusal);
     const ready = await readyBrowser(api, context);
     if (!ready.ok) return ready.result;
     const { driver } = ready;
-    if (api.wake === undefined) {
-      const asked = await askUnderLock(api, context, "clicked", describeClick(ref), args);
-      if (asked !== undefined) return asked;
-    }
     return run(
       driver,
       await ownHostsOf(api, context),
@@ -1064,7 +1058,9 @@ export const browserSignInTool: ToolRegistration = {
         await api.memo<SignInBound>(SIGN_IN_BOUND, binding, context);
         await api.commit(async (tx) => {
           // The account too, so the owner can tell two logins for one site apart (MIPI-111).
-          (await tx.doc(ApprovalSummaryDoc, api.taskId)).summary =
+          const card = await tx.doc(ApprovalSummaryDoc, api.taskId);
+          card.reasonCode = `vault-${result.reason}`;
+          card.summary =
             `Sign in with ${result.secretName}${result.account === undefined ? "" : ` (${result.account})`} ` +
             `on ${clipForCard(result.host + result.path)} in the browser`;
         }, context);

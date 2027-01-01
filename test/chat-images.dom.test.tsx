@@ -1,11 +1,11 @@
 import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { Composer } from "../src/client/Composer.tsx";
 import { Transcript } from "../src/client/Transcript.tsx";
 import * as photos from "../src/client/photo.ts";
 import type { PiSession } from "../src/client/usePiSession.ts";
 import { conversationSnapshot } from "../src/client/session/session-state.ts";
 import { ToolResultEntry, type TranscriptView } from "../src/protocol.ts";
+import { ChatComposer } from "./helpers/composer.tsx";
 import { cleanup, click, mount, press } from "./helpers/dom.tsx";
 
 afterEach(() => {
@@ -29,7 +29,7 @@ function composer(setPictures: ReturnType<typeof vi.fn>, id = 1, vision = true, 
       models: [{ id: "model", provider: "test", input: vision ? ["text", "image"] : ["text"] }],
     },
   } as unknown as PiSession;
-  return <Composer session={session} name="Chat" readOnly={false} promptRef={null} />;
+  return <ChatComposer session={session} name="Chat" readOnly={false} promptRef={null} />;
 }
 function attach(method: string) {
   const event = new Event(method, { bubbles: true, cancelable: true });

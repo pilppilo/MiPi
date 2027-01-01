@@ -1,7 +1,8 @@
 import { it, expect, vi } from "vitest";
 import { raster, cleanRaster } from "../src/lib/chat-images.ts";
 import { ChatImages } from "../src/agent/chat-images.ts";
-import { createCloudflarePiImages, fitLimits } from "../src/agent/pi/images.ts";
+import { createCloudflarePiImages } from "../src/agent/pi/image-fitter.ts";
+import { fitLimits } from "../src/agent/pi/images.ts";
 
 const ascii = (s: string) => Array.from(s, (c) => c.charCodeAt(0));
 const decode = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));

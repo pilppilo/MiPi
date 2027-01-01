@@ -349,7 +349,7 @@ describe("export and restore", () => {
     await change({ dailyRunCap: { kind: "value", value: 7 }, dailySpendCap: { kind: "off" } });
     const exported = await exportAll(call);
     await change({ dailyRunCap: { kind: "default" }, dailySpendCap: { kind: "default" } });
-    expect(await usage()).toMatchObject({ cap: 1, runs: { cap: 50 } });
+    expect(await usage()).toMatchObject({ cap: 1, runs: { cap: 100 } });
 
     await call("POST", "/api/admin/restore/begin", {
       header: exported.header,
@@ -390,6 +390,7 @@ describe("export and restore", () => {
         "computers",
         "history-search",
         "opencode-go",
+        "plans",
         "plugs",
         "reminders",
         "vault",

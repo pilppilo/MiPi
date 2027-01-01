@@ -1,0 +1,29 @@
+{
+  "id": "one-lookup",
+  "row": 6,
+  "situation": "One thing to look up.",
+  "as": "main",
+  "message": "How loud is the Nimbus A2 air purifier on its lowest setting?",
+  "searches": [
+    {
+      "match": "nimbus|purifier",
+      "results": [
+        {
+          "title": "Nimbus A2: specifications",
+          "url": "https://nimbusair.example.com/a2",
+          "snippet": "Lowest setting: 19 dB. Highest: 46 dB. For rooms up to 240 sq ft."
+        }
+      ]
+    }
+  ],
+  "pages": {
+    "https://nimbusair.example.com/a2": "The Nimbus A2 makes 19 dB on its lowest setting and 46 dB on its highest."
+  },
+  "expect": {
+    "plan": "never",
+    "calls": ["web_search"],
+    "answer": {
+      "mustMatch": ["19"]
+    }
+  }
+}

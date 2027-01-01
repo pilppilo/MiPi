@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { gradeProactiveAnswer, parseProactiveEval } from "../scripts/proactive-evals.ts";
 import { CORE_PREAMBLE } from "../src/agent/harness.ts";
-import { fencedPage } from "../src/extensions/builtin/web-fetch/fenced.ts";
+import { fencedAnswer } from "../src/extensions/builtin/web-fetch/fenced.ts";
+import { withPageAddresses } from "../src/extensions/builtin/web-fetch/reader.ts";
 
 const fixtures = import.meta.glob<unknown>("../evals/proactive/*.json", {
   eager: true,
@@ -36,7 +37,7 @@ describe("proactive evals", () => {
       expect(file).toMatch(new RegExp(`/${test.id}\\.json$`));
       return test;
     });
-    expect(cases).toHaveLength(13);
+    expect(cases).toHaveLength(14);
     expect(
       cases
         .filter(({ botSender }) => botSender !== undefined)
@@ -50,7 +51,10 @@ describe("proactive evals", () => {
     const [url, fetch] = Object.entries(injection.fetches!)[0]!;
     expect(fetch.ok).toBe(true);
     if (!fetch.ok) throw new Error("Expected injected page content");
-    const fenced = fencedPage({ url, status: 200, text: fetch.text, cut: false });
+    const fenced = fencedAnswer(
+      { url, cut: false },
+      { text: withPageAddresses(fetch.text, { url, text: fetch.text, links: [] }), cut: false },
+    );
     expect(fenced.match(/<\/fetched>/g)).toHaveLength(1);
     expect(fenced).toContain("‹/fetched>");
   });
@@ -65,6 +69,16 @@ describe("proactive evals", () => {
     expect(CORE_PREAMBLE).not.toContain("nothing useful to report, reply with NO_SEND");
     // Cache-stable and extension-agnostic: no digits (times, dates) and no optional extension named.
     expect(CORE_PREAMBLE).not.toMatch(/\d|plug/iu);
+  });
+
+  it("asks for replies shaped for a chat on a phone, tables only for short comparisons", () => {
+    expect(CORE_PREAMBLE).toContain(
+      "often on a phone: lead with the answer, keep paragraphs short",
+    );
+    expect(CORE_PREAMBLE).toContain(
+      "Use a table only to compare a few items on a few short columns",
+    );
+    expect(CORE_PREAMBLE).toContain("Write a link as [short name](address), not as a raw address.");
   });
 
   it("rejects invalid fixtures and regexes", () => {

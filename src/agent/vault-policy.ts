@@ -845,10 +845,10 @@ export type AskFacts = {
    * its last plain reset, not just this run (MIPI-122). The field keeps its name: the wire and the cards use it.
    */
   readonly untrustedRun: boolean;
-  /** An input of the turn has authority other than `owner` (the relay, a bot hop, a reminder), or there is none. */
+  /** An input of the turn has authority other than `owner` (the relay, a reminder, also through a bot), or there is none. */
   readonly nonOwnerInput: boolean;
   /**
-   * An input of the turn has authority other than `owner` or `owner-automated` (the relay, a bot hop, or an input
+   * An input of the turn has authority other than `owner` or `owner-automated` (the relay, also through a bot, or an input
    * whose registration says nothing), or there is none (MIPI-154). Fails closed: only an explicit registration lets a
    * turn the owner didn't type count as the owner's own.
    */
@@ -945,11 +945,11 @@ export type VaultAskReason =
 
 /**
  * Why a call that passed every check must ask the owner, or undefined when it may go now. A change asks, unless the
- * owner allowed it outright in the caller's settings, it carries no private data to a host it may not reach, and the
- * secret isn't "Always ask". A read asks under `approve`; under `first-use` on a host the owner hasn't approved yet
- * (MIPI-116); and under `auto` and `first-use` too when the chat can still see untrusted content, holds private data
- * from another host (MIPI-119), answers a non-owner input, or is automated. `none` never gets here: it is refused
- * before.
+ * owner allowed it outright in the caller's settings, the secret isn't "Always ask", and, on a turn the owner didn't
+ * start or set up, it carries no private data to a host it may not reach (MIPI-233). A read asks under `approve`; under
+ * `first-use` on a host the owner hasn't approved yet (MIPI-116); and under `auto` and `first-use` too when the chat can
+ * still see untrusted content, holds private data from another host (MIPI-119), answers a non-owner input, or is
+ * automated. `none` never gets here: it is refused before.
  */
 export function askReason(
   botAccess: Exclude<BotAccess, "none">,
@@ -960,22 +960,29 @@ export function askReason(
   target: string,
   /**
    * The owner allowed this change outright in the caller's own settings (`SecretCall.allowlisted`): it goes unasked
-   * unless it would carry private data to another host or the secret is "Always ask". Ignored for a read. It does not
-   * wait for `hostApproved`: the caller's setting already pinned the destination, and a change never records a host
-   * approval, so requiring one would make Allow ask every time under "first-use".
+   * unless the secret is "Always ask", or an external turn would carry private data to another host. Ignored for a
+   * read. It does not wait for `hostApproved`: the caller's setting already pinned the destination, and a change never
+   * records a host approval, so requiring one would make Allow ask every time under "first-use".
    */
   allowlisted = false,
   /** Which held data the destination may take beside its own host (MIPI-154). */
   call: CallTarget = {},
+  /**
+   * Core let the call run because it only reads (`SecretCall.reads`, MIPI-199), though it is sent as a change: it goes
+   * unasked, private data in the chat or not, unless the secret is "Always ask".
+   */
+  reads = false,
 ): VaultAskReason | undefined {
   const cross = crossHost(facts, target, call);
-  // The owner allowed this kind of call outright (a plug tool set to Allow): it goes whoever started the turn and
-  // whatever the chat read, except with private data its destination may not take (MIPI-119), or under "Always ask",
-  // which is the secret's own setting.
+  // The owner allowed this kind of call outright (a plug tool set to Allow): it goes whatever the chat read,
+  // except under "Always ask", which is the secret's own setting, or with private data its destination may not take
+  // (MIPI-119) on a turn the relay started. On the owner's own turns, and those they set up, their Allow
+  // stands over that lock (MIPI-233).
   if (intent === "change") {
     if (botAccess === "approve") return "always-ask";
+    if (reads) return undefined;
     if (!allowlisted) return "not-allowlisted";
-    return cross ? "cross-host" : undefined;
+    return cross && facts.externalInput ? "cross-host" : undefined;
   }
   const turn = (): VaultAskReason | undefined =>
     cross

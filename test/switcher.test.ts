@@ -222,6 +222,22 @@ describe("Messages (MIPI-132)", () => {
     ).toMatchObject({ kind: "search" });
   });
 
+  it("names another sender as it is called now, else as saved, and only the owner You (MIPI-253)", () => {
+    const matches = [
+      { ...hit(1, 7, "user"), sender: { name: "Old name", conversationId: 2 } },
+      { ...hit(1, 6, "user"), sender: { name: "Gone", conversationId: 99 } },
+      { ...hit(1, 5, "user"), sender: { name: "PiDu" } },
+      hit(1, 4, "user"),
+    ];
+    const section = messageProvider(done({ matches }), conversations, label)(query);
+    expect(section?.items.map((item) => item.kind === "message" && item.author)).toEqual([
+      "Garden",
+      "Gone",
+      "PiDu",
+      "You",
+    ]);
+  });
+
   it("tells more matches apart from a search that stopped early, and says when nothing was found", () => {
     expect(messageProvider(done({ moreMatches: true }), conversations, label)(query)?.note).toBe(
       MORE_MATCHES_NOTE,

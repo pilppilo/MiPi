@@ -188,6 +188,50 @@ describe("core message search", () => {
     expect(whole.matches).toHaveLength(5);
   });
 
+  it("matches what the owner reads of another sender's message, and names the sender, only when asked (MIPI-253)", async () => {
+    const h = await open();
+    const stamp = "[bot:MiPi · Thu, Dec 10, 2026, 15:00 CST]\n";
+    const part = (name: string, conversationId: number, text: string) => ({
+      from: { name, conversationId },
+      text,
+    });
+    const id = await h.commit(async (tx) => {
+      const chat = await tx.createConversation({ ownership: { kind: "ownerless" } });
+      const user = (content: string, data?: object) =>
+        tx.appendEntry(UserEntry, chat.id, {
+          model: [{ role: "user", content, timestamp: 1 }],
+          ...(data === undefined ? {} : { data }),
+        } as never);
+      await user(`${stamp}<bot_message>\nCount the tulips\n</bot_message>`);
+      await user(`${stamp}<bot_message>\nBoth reports\n</bot_message>`, {
+        mipi: { type: "reply", parts: [part("Ann", 7, "Roses"), part("Ben", 8, "Lilies")] },
+      });
+      await user("[jerome · Thu, Dec 10, 2026, 15:00 CST]\nWhat is a <bot_message>?");
+      return chat.id;
+    }, ctx);
+    const shown = async (term: string) =>
+      (await search(h, term, { asShown: true })).matches.map(({ snippet, sender }) => ({
+        snippet,
+        sender,
+      }));
+    expect(await shown("tulips")).toEqual([
+      { snippet: "Count the tulips", sender: { name: "MiPi" } },
+    ]);
+    // The tags only match where the owner typed them.
+    expect(await shown("bot_message")).toEqual([
+      { snippet: "What is a <bot_message>?", sender: undefined },
+    ]);
+    expect(await shown("lilies")).toEqual([
+      { snippet: "Lilies", sender: { name: "Ben", conversationId: 8 } },
+    ]);
+    // One hit for an entry, whichever of its messages match.
+    expect(await shown("s")).toHaveLength(3);
+    // A bot's own search reads what the model read, as before.
+    const { matches } = await search(h, "bot_message");
+    expect(matches.map(({ conversationId }) => conversationId)).toEqual([id, id, id]);
+    expect(matches.every(({ sender }) => sender === undefined)).toBe(true);
+  });
+
   it("keeps the highlight inside the text when lowercasing would change its length (review of #149)", async () => {
     const h = await open();
     // "İ" lowercases to two code units: an offset from a lowercased copy would land past the end.

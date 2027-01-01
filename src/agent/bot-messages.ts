@@ -1,9 +1,16 @@
 import { admitChecked } from "./admission.ts";
 import { defang } from "../lib/fence.ts";
 import { isArchived } from "./archive.ts";
-import { BOT_HOP_LIMIT, BOT_REPLY_KIND, BotHops } from "./bot-hops.ts";
+import {
+  BOT_HOP_LIMIT,
+  BOT_REPLY_KIND,
+  BotHops,
+  BotWorkStarters,
+  type StartedBy,
+  starterOf,
+} from "./bot-hops.ts";
 import type { Delivery, DeliveryAdapter, DeliveryDestination } from "./delivery.ts";
-import { heldUntil, measureToday, proactiveHold, runsOff } from "./gates.ts";
+import { botWorkHold, botWorkOff, heldUntil, measureToday, tellHeld } from "./gates.ts";
 import { BACKGROUND_CONTEXT } from "./pi/context.ts";
 import {
   defineDoc,
@@ -13,12 +20,20 @@ import {
   type Harness,
   type Tx,
 } from "./pi/durable.ts";
+import { sentBy } from "./message-sender.ts";
 import { expectProactive, Proactive } from "./proactive.ts";
-import type { RunInput } from "./origin.ts";
-import { BOT_ORIGIN } from "./bot-hops.ts";
+import { RUN_CHANGES_KIND } from "../protocol.ts";
+import {
+  type CarriedChange,
+  type ChangeEntry,
+  noteCarried,
+  readCarried,
+  tellCarried,
+} from "./run-changes.ts";
 import { AgentSettings } from "./settings.ts";
 import { stampInput } from "./stamp.ts";
 import { carriedEntries, mergeOriginEntries, type PrivateOriginEntry } from "./egress-lock.ts";
+import { mergeSeen } from "./seen-addresses.ts";
 import { markInputUntrusted } from "./untrusted.ts";
 import { isSuperseded, workerEpoch } from "./worker-epochs.ts";
 
@@ -39,12 +54,18 @@ type BotReply = {
   text: string;
   hop: number;
   ownerReply?: DeliveryDestination;
+  /** Who started the work it answers (MIPI-246). Optional: an older build's answer counts as external. */
+  startedBy?: StartedBy;
+  /** What the bot changed for a reminder, not told yet (MIPI-246). Optional: older builds wrote none. */
+  changes?: CarriedChange[];
   /** The answering bot's chat could still see untrusted content (MIPI-119). Optional: older builds wrote none. */
   tainted?: true;
   /** The hosts the answering bot's chat holds private data from (MIPI-119). */
   privateOrigins?: string[];
   /** The same, with where each came from (MIPI-154). Optional: older builds wrote none, and each host reads locked. */
   privateOriginSources?: PrivateOriginEntry[];
+  /** The addresses in the text its chat had seen, as hashes (MIPI-202). Optional: older builds wrote none. */
+  seenAddresses?: string[];
   /**
    * Which worker answered, for which assignment, under which epoch (MIPI-157). Optional: older builds wrote none, and a
    * reply without them is never dropped as superseded.
@@ -81,16 +102,36 @@ export const BotReplies = defineDoc<{ pending: BotReply[] }>({
   checkpointWhen: () => true,
 });
 
-/** All assignments being answered by the current run. Queued work does not count until it joins. */
+/**
+ * All assignments being answered by the current run, whoever sent them: for a bot asking about its own work. Queued work
+ * does not count until it joins. What one parent may see or steer is `activeAssignmentsFrom`.
+ */
 export async function activeAssignmentIds(
   tx: Tx,
   conversationId: ConversationId,
+): Promise<string[]> {
+  return activeAssignments(tx, conversationId, () => true);
+}
+
+/** `parent`'s assignments being answered by the worker's current run: never another parent's (MIPI-177). */
+export async function activeAssignmentsFrom(
+  tx: Tx,
+  worker: ConversationId,
+  parent: number,
+): Promise<string[]> {
+  return activeAssignments(tx, worker, (requestId) => workParent(requestId) === parent);
+}
+
+async function activeAssignments(
+  tx: Tx,
+  conversationId: ConversationId,
+  counts: (requestId: string) => boolean,
 ): Promise<string[]> {
   const inputs = new Set<number>((await tx.doc(LiveDoc, conversationId)).run?.inputs ?? []);
   const active = new Set<string>();
   for (const input of (await tx.doc(Proactive)).pending) {
     if (input.conversationId !== conversationId || !inputs.has(input.submissionId)) continue;
-    if (typeof input.assignmentId !== "string") continue;
+    if (typeof input.assignmentId !== "string" || !counts(input.reminderId)) continue;
     // Stopped or redirected, its run not aborted yet: a steer into it now would outlive the Stop (MIPI-157).
     const superseded = await isSuperseded(tx, {
       worker: conversationId,
@@ -111,17 +152,37 @@ export class AssignmentChanged extends Error {
   }
 }
 
-/** Inherit the original owner route when a follow-up delegates again. */
-export async function inheritedBotReply(tx: Tx, inputs: readonly RunInput[]) {
-  const ids = new Set(
-    inputs
-      .filter(({ origin }) => origin.source === BOT_ORIGIN.source)
-      .map(({ submissionId }) => submissionId),
-  );
-  if (ids.size === 0) return undefined;
-  return (await tx.doc(Proactive)).pending.find(
-    ({ submissionId, ownerReply }) => ids.has(submissionId) && ownerReply !== undefined,
+/**
+ * Where the owner reads what bot work leads to (`BOT_ORIGIN`'s `replyTo`, MIPI-246): the chat they asked from, kept with
+ * the work through every bot it goes to. Undefined for work started on the web, which stays in the chat it runs in.
+ */
+export async function botWorkReplyTo(
+  tx: Tx,
+  { submissionId }: { readonly submissionId: number },
+): Promise<DeliveryDestination | undefined> {
+  const ownerReply = (await tx.doc(Proactive)).pending.find(
+    (input) => input.submissionId === submissionId,
   )?.ownerReply;
+  return ownerReply === undefined ? undefined : { ...ownerReply };
+}
+
+/**
+ * Where a reminder in the run answers, for the work it hands on (MIPI-246): one set in Telegram has what another bot
+ * found, and changed, told there too. Undefined for one whose answer stays in its web chat.
+ */
+export async function reminderReplyTo(
+  tx: Tx,
+  delivery: Pick<Delivery, "canPush">,
+  inputs: readonly { readonly submissionId: number }[],
+): Promise<DeliveryDestination | undefined> {
+  const ids = new Set(inputs.map(({ submissionId }) => submissionId));
+  const destination = (await tx.doc(Proactive)).pending.find(
+    (input) =>
+      ids.has(input.submissionId) &&
+      input.destination.kind !== BOT_REPLY_KIND &&
+      delivery.canPush(input.destination),
+  )?.destination;
+  return destination === undefined ? undefined : { ...destination };
 }
 
 export const botReplyDelivery: DeliveryAdapter = {
@@ -145,6 +206,10 @@ export const botReplyDelivery: DeliveryAdapter = {
         text: message.text,
         hop: Math.max(hop, message.botHop ?? 0),
         ...(message.ownerReply === undefined ? {} : { ownerReply: { ...message.ownerReply } }),
+        ...(message.startedBy === undefined ? {} : { startedBy: message.startedBy }),
+        ...(message.changes === undefined || message.changes.length === 0
+          ? {}
+          : { changes: message.changes.map((change) => ({ ...change })) }),
         ...(message.tainted === true ? { tainted: true as const } : {}),
         ...(message.privateOrigins === undefined || message.privateOrigins.length === 0
           ? {}
@@ -152,6 +217,9 @@ export const botReplyDelivery: DeliveryAdapter = {
         ...(message.privateOriginSources === undefined || message.privateOriginSources.length === 0
           ? {}
           : { privateOriginSources: message.privateOriginSources.map((entry) => ({ ...entry })) }),
+        ...(message.seenAddresses === undefined || message.seenAddresses.length === 0
+          ? {}
+          : { seenAddresses: [...message.seenAddresses] }),
         ...(message.botAssignment === undefined
           ? {}
           : {
@@ -183,6 +251,10 @@ export type BotWorkInput = {
   /** For a reply delivery: the worker and the assignments the reply answers. */
   readonly answerFrom?: { readonly worker: number; readonly assignments: readonly string[] };
   readonly ownerReply?: DeliveryDestination | undefined;
+  /** Who started it (MIPI-246), from the sending run's own inputs. Absent: it counts as external. */
+  readonly startedBy?: StartedBy | undefined;
+  /** For a reply delivery: what the answering bot changed for a reminder, told with this chat's own message. */
+  readonly changes?: readonly CarriedChange[] | undefined;
   /**
    * What the text may carry (MIPI-119): the hosts the sender holds private data from, which the target then holds
    * too, and whether the sender's chat could still see untrusted content, which the target then counts as its own.
@@ -191,6 +263,8 @@ export type BotWorkInput = {
   /** The same with provenance (MIPI-154): read back through `carriedEntries`, each host locked where it has none. */
   readonly privateOriginSources?: readonly PrivateOriginEntry[] | undefined;
   readonly tainted?: boolean | undefined;
+  /** The addresses in the text the sender's chat had seen, as hashes (MIPI-202): the target has then seen them too. */
+  readonly seenAddresses?: readonly string[] | undefined;
 };
 
 // pi-ledger L12: every bot input is admitted with its hop and answer expectation in the same commit.
@@ -210,10 +284,12 @@ export async function admitBotInput(
   if (steering) {
     const targetAssignment = input.expectedAssignmentId?.trim() || undefined;
     if (targetAssignment === undefined) throw new AssignmentChanged();
-    // Pi Durable rejects an idle admission below. If busy, the target must be among the live inputs.
+    // Pi Durable rejects an idle admission below. If busy, the target must be among the sender's own live inputs.
+    const steeredBy = workParent(requestId);
+    if (steeredBy === undefined) throw new AssignmentChanged();
     if (
       (await tx.doc(LiveDoc, conversation.id)).run !== undefined &&
-      !(await activeAssignmentIds(tx, conversation.id)).includes(targetAssignment)
+      !(await activeAssignmentsFrom(tx, conversation.id, steeredBy)).includes(targetAssignment)
     ) {
       throw new AssignmentChanged();
     }
@@ -237,17 +313,34 @@ export async function admitBotInput(
     conversation.id,
     carriedEntries(input.privateOrigins ?? [], input.privateOriginSources),
   );
+  await mergeSeen(tx, conversation.id, input.seenAddresses);
   if (input.tainted === true) await markInputUntrusted(tx, conversation.id, requestId);
+  const isReply = input.assignmentId === null;
+  const from = isReply ? input.answerFrom?.worker : workParent(requestId);
   const submissionId = await admitChecked(conversation, tx, {
     type: "input",
     requestId,
     content: botInput(sender, text, zone, now),
+    entry: sentBy({
+      type: isReply ? "reply" : "work",
+      parts: [
+        {
+          from: { name: sender, ...(from === undefined ? {} : { conversationId: from }) },
+          // Only where the model's copy differs, so the owner reads `</div>` and most messages are stored once.
+          ...(defang(text) === text ? {} : { text }),
+        },
+      ],
+    }),
     whenBusy: steering ? "steer" : "followUp",
     ...(steering ? { whenIdle: "reject" as const } : {}),
     // Its sender can't take it back: the web's Stop leaves it queued (MIPI-71).
     onAbort: "keep",
   });
   (await tx.doc(BotHops))[submissionId] = hop;
+  if (input.startedBy !== undefined) {
+    (await tx.doc(BotWorkStarters))[submissionId] = input.startedBy;
+  }
+  await noteCarried(tx, submissionId, input.changes ?? []);
   await expectProactive(
     tx,
     {
@@ -266,13 +359,19 @@ export async function admitBotInput(
   return submissionId;
 }
 
-/** Deliver pending replies, or return the next time their caps permit another try. */
+/**
+ * Deliver pending replies, or return the next time their caps permit another try. A held one never keeps the rest from
+ * being looked at: one that a Stop dropped still has its changes to tell (MIPI-246).
+ */
 export async function deliverBotReplies(
   harness: Harness,
   pending: readonly BotReply[],
   delivery: Delivery,
   now: number,
+  /** Whether the owner is looking at MiPi now, as `reconcileAnswers` takes it. */
+  watched: () => boolean = () => true,
 ): Promise<number | undefined> {
+  let due: number | undefined;
   for (const reply of pending) {
     const conversation = await harness.conversation(
       reply.target as ConversationId,
@@ -284,22 +383,34 @@ export async function deliverBotReplies(
       const stored = replies.pending.find(({ id }) => id === reply.id);
       if (stored === undefined) return undefined;
       const requestId = `bot:reply:${reply.id}`;
+      const changes = readCarried(stored.changes);
+      let untold: ChangeEntry | undefined;
       // A Stop or Redirect since the worker answered (MIPI-157): the parent never sees the old answer.
       const superseded = await isSuperseded(tx, {
         worker: stored.from,
         parent: stored.target,
         epoch: stored.assignmentEpoch,
       });
-      if (
-        !superseded &&
+      const admitted =
         conversation !== undefined &&
-        !(await isArchived(tx, conversation.id)) &&
-        (await tx.submissionByRequest(conversation.id, requestId)) === undefined
+        (await tx.submissionByRequest(conversation.id, requestId)) !== undefined;
+      if (admitted) {
+        // Its changes went with it.
+      } else if (
+        superseded ||
+        conversation === undefined ||
+        (await isArchived(tx, conversation.id))
       ) {
-        const hold = await proactiveHold(tx, now);
-        // A deployment that disables background runs can resume the replies when it is enabled again.
+        // Dropped, but what the bot changed is told all the same (MIPI-246).
+        const told = { chat: stored.target, ownerReply: stored.ownerReply, changes };
+        untold = await tellCarried(tx, delivery, told, watched, now);
+      } else {
+        const hold = await botWorkHold(tx, now);
+        // A cap of 0, or a deployment that is paused, can resume the replies when it is enabled again.
         if (hold !== undefined) {
-          if (hold === "paused" || (await runsOff(tx))) return Infinity;
+          if (hold === "paused" || (await botWorkOff(tx))) return Infinity;
+          // The reminders used to say it, but the cap no longer holds them (MIPI-213).
+          if (hold === "run-cap") await tellHeld(tx, delivery, hold, reply.ownerReply, now);
           return heldUntil(tx, hold, now, true);
         }
         await admitBotInput(
@@ -311,6 +422,8 @@ export async function deliverBotReplies(
             text: reply.text,
             destination: reply.ownerReply ?? delivery.transcriptOf(conversation.id),
             ownerReply: reply.ownerReply,
+            startedBy: starterOf(reply.startedBy),
+            changes,
             hop: Math.min(reply.hop, BOT_HOP_LIMIT),
             assignmentId: null,
             ...(typeof stored.from === "number"
@@ -324,14 +437,18 @@ export async function deliverBotReplies(
               ? { privateOriginSources: reply.privateOriginSources }
               : {}),
             tainted: reply.tainted === true,
+            ...(Array.isArray(reply.seenAddresses) ? { seenAddresses: reply.seenAddresses } : {}),
           },
           now,
         );
       }
       replies.pending = replies.pending.filter(({ id }) => id !== reply.id);
+      if (untold !== undefined) {
+        await tx.appendEntry(untold.conversationId, { kind: RUN_CHANGES_KIND, data: untold.data });
+      }
       return undefined;
     }, BACKGROUND_CONTEXT);
-    if (next !== undefined) return next;
+    if (next !== undefined) due = Math.min(due ?? Infinity, next);
   }
-  return undefined;
+  return due;
 }

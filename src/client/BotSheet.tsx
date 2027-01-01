@@ -7,12 +7,14 @@ import {
   useState,
 } from "react";
 import {
-  BOT_MARKS_CAPABILITY,
+  BOT_AVATARS_CAPABILITY,
   type ConversationSummary,
   PERSONALITY_PRESET_INFO,
 } from "../protocol.ts";
 import { ContextPage, PersonalityPage, PickRow } from "./BotSheetPages.tsx";
-import { BotTools, ConversationModelPicker } from "./ConversationDetails.tsx";
+import { BotCapabilities, computersOff } from "./BotCapabilities.tsx";
+import { ConversationModelPicker } from "./ConversationDetails.tsx";
+import { mipiHue } from "./chat-colors.ts";
 import { LookEditor } from "./LookEditor.tsx";
 import { BotMark } from "./marks.tsx";
 import { ModelPane, runningModel } from "./ModelSheet.tsx";
@@ -49,6 +51,7 @@ export function BotSheet({
   hasActivity,
   activityCount,
   onActivity,
+  onOpenComputers,
   onClose,
 }: {
   readonly session: PiSession;
@@ -58,6 +61,8 @@ export function BotSheet({
   readonly hasActivity: boolean;
   readonly activityCount: number;
   readonly onActivity: () => void;
+  /** Settings → Computers, where a bot's switch is. */
+  readonly onOpenComputers: () => void;
   readonly onClose: () => void;
 }) {
   const [requestedPage, setPage] = useState<Page>();
@@ -91,7 +96,7 @@ export function BotSheet({
     Toolkit: summary.kind !== "main" && options?.profiles !== undefined,
     Context: configurable && providerAware !== undefined,
     Personality: mainOrBot && session.capabilities.has("bot.personality"),
-    Appearance: mainOrBot && !readOnly && session.capabilities.has(BOT_MARKS_CAPABILITY),
+    Appearance: mainOrBot && !readOnly && session.capabilities.has(BOT_AVATARS_CAPABILITY),
     Rename: !mainOrBot && !readOnly,
   };
   const page = requestedPage !== undefined && available[requestedPage] ? requestedPage : undefined;
@@ -157,7 +162,7 @@ export function BotSheet({
       begin: (target, x) =>
         x > 16 &&
         pushed() &&
-        target.closest("input, textarea, [data-own-drag], .look-shapes") === null &&
+        target.closest("input, textarea, [data-own-drag]") === null &&
         !window.getSelection()?.toString(),
       accept: (x) => {
         if (x <= 0) return false;
@@ -288,6 +293,7 @@ export function BotSheet({
           <LookEditor
             summary={summary}
             disabled={disabled}
+            mipiHue={mipiHue(session.conversations, session.marks)}
             onSave={(look) => session.setBotMark(summary.id, look)}
           />
         );
@@ -380,7 +386,10 @@ export function BotSheet({
               <SheetBar title="" onClose={() => close()} />
               <div className="phone-sheet-scroll bot-sheet-home">
                 <div className="phone-identity">
-                  <BotMark summary={summary} activity={undefined} size="preview" />
+                  {/* A cobot or a side chat has no mark, as in the sidebar. */}
+                  {mainOrBot ? (
+                    <BotMark summary={summary} activity={undefined} size="preview" />
+                  ) : null}
                   <h2>{name}</h2>
                   <p>{KINDS[summary.kind ?? "chat"]}</p>
                 </div>
@@ -395,9 +404,15 @@ export function BotSheet({
                   <Group label="How it comes across">{comesAcross}</Group>
                 )}
                 {conversation === undefined ? null : (
-                  <Group caption="It can use" plain>
-                    <BotTools conversation={conversation} options={options} heading={false} />
-                  </Group>
+                  <BotCapabilities
+                    conversation={conversation}
+                    options={options}
+                    off={
+                      computersOff(summary, session.conversations, session.capabilities)
+                        ? [{ label: "your computers", onOpen: () => close(onOpenComputers) }]
+                        : []
+                    }
+                  />
                 )}
                 <Group label="More">
                   {hasActivity ? (

@@ -1272,6 +1272,7 @@ describe("the Vault's browser sign-in", () => {
         account: USERNAME,
         host: HOST,
         path: "/login",
+        reason: "untrusted-run",
       });
       expect(browser.fills).toEqual([]);
       const result = await signIn(vault, id, tainted, true);

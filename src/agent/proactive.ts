@@ -1,19 +1,26 @@
 /**
  * Proactive runs (M6): runs started by a reminder rather than by the owner. They may stay quiet when there is
  * nothing to say (`NO_SEND`), but never hide a failure, never swallow a message the owner sent in the same turn, and
- * run on a daily budget.
+ * stay within limits of their own.
  *
  * - **Provenance.** Pi Durable records which inputs a run answers only while it runs (`pi.live.run.inputs`). When a
  *   run that includes a reminder answers, or one that a message may have joined midway, an `onYield` hook asks for
  *   `RecordRun`, which stores those inputs and their request ids under the answer. A run is reminder-only exactly when every one is automated (`origin.ts`).
  * - **Rounds.** After each tool round of a reminder-only run, an `afterTools` hook asks for `RoundBudget`. It records
- *   the round's failed tools for the run's inputs, counts the round against the daily cap, and ends the run with
- *   `terminate` at the cap (`daily-cap`) or at `RUN_ROUND_LIMIT` rounds (`run-limit`).
+ *   the round's failed tools for the run's inputs, drops earlier ones that a call of this round did right (MIPI-239),
+ *   and ends the run with `terminate` at its own limit (`run-limit`):
+ *   `RUN_ROUND_LIMIT` rounds, or `BOT_RUN_ROUND_LIMIT` with bot work in it. The daily cap is bot work's alone
+ *   (MIPI-213): only a run with bot work counts against it, and only a run of nothing else is ended by it
+ *   (`daily-cap`), so a reminder is never held by it.
  * - **Replies (the answer policy).** One `reconcileAnswers()` turns every settled input a door expects an answer for
  *   ("direct", from the doors' pending sources) and every settled reminder ("proactive", `pending` here) into
  *   messages, grouped by the answer they share, so each answer is judged once. Inputs queued behind a run join it
  *   (`followUpMode: "all"`), so one run can answer both kinds; one settlement covers both. Messages go out through
  *   delivery, in the same commit (`delivery.ts`).
+ * - **Changes.** What a reminder's run changed (`run-changes.ts`, MIPI-236) is told in a line of MiPi's own, after
+ *   whatever the bot said, also when it said nothing or was stopped. The same settlement writes it for the web chat, as
+ *   an entry with no model content. What another bot changed for a reminder (MIPI-246) goes with that bot's answer and is
+ *   told by the chat that asked, by the same rules; when no answer goes back, the owner is told here at once.
  *
  * The document keeps its kind and every stored field name from 0.1.0-beta.1, so rolling back reads it unchanged. Code
  * treats `reminderId` as an opaque source id and `destination` as an opaque delivery destination.
@@ -42,7 +49,35 @@ import type { Delivery, DeliveryDestination, DeliveryMessage } from "./delivery.
 import { isNoSend, visibleAnswer } from "../lib/proactive-text.ts";
 import { chicagoDay } from "../lib/cap-day.ts";
 import { noticeId } from "../lib/notice-id.ts";
-import type { DailyCapsChange } from "../protocol.ts";
+import { type DailyCapsChange, RUN_CHANGES_KIND } from "../protocol.ts";
+import {
+  changeLine,
+  changesAlone,
+  type ChangeTally,
+  failedText,
+  reminderSubject,
+  shownSubject,
+  warningLine,
+} from "../lib/change-line.ts";
+import {
+  failedCall,
+  failureLines,
+  outcomeUnknown,
+  serviceIn,
+  toldAsUncertain,
+  withService,
+} from "../lib/failed-call.ts";
+import { fixes, type ToolAttempt } from "../lib/fixed-failures.ts";
+import {
+  botSubject,
+  type CarriedChange,
+  type ChangeEntry,
+  changesOf,
+  RunChanges,
+  tellCarried,
+} from "./run-changes.ts";
+import { ConversationMeta } from "./conversations.ts";
+import { ToolResultEntry } from "./pi/shared.ts";
 import { isPause, isPauseResult } from "./pauses.ts";
 import { holdOf, measureSpend, noticeSpend, Spend } from "./spend.ts";
 import {
@@ -55,24 +90,37 @@ import {
 import type { Providers } from "./providers.ts";
 import { contextTouched } from "./untrusted.ts";
 import { originsToCarry } from "./egress-lock.ts";
-import { BOT_ORIGIN, BOT_REPLY_KIND, BotHops, maxBotHop } from "./bot-hops.ts";
+import { type AddressSources, NO_ADDRESS_SOURCES, seenToCarry } from "./seen-addresses.ts";
+import {
+  BOT_REPLY_KIND,
+  BotHops,
+  BotWorkStarters,
+  isBotWork,
+  maxBotHop,
+  type StartedBy,
+} from "./bot-hops.ts";
+import { startedBy } from "./origin.ts";
 import { isSuperseded } from "./worker-epochs.ts";
 
 export { afterNextChicagoMidnight, CAP_ZONE, chicagoDay } from "../lib/cap-day.ts";
 
 const context = BACKGROUND_CONTEXT;
 
-/** Model rounds proactive runs may take per Chicago day, unless `MIPI_DAILY_RUN_CAP` says otherwise. */
-export const DEFAULT_DAILY_RUN_CAP = 50;
-/** Tool rounds one proactive run may take. */
+/** Model rounds bot work may take per Chicago day, unless `MIPI_DAILY_RUN_CAP` says otherwise. */
+export const DEFAULT_DAILY_RUN_CAP = 100;
+/** Tool rounds one run of a reminder or a wake may take: the guard against one that loops. */
 export const RUN_ROUND_LIMIT = 8;
+/** Tool rounds one run with bot work in it may take. */
+export const BOT_RUN_ROUND_LIMIT = 20;
 /** Confirmed proactive messages kept, and shown to the next reminder so it doesn't repeat itself. */
 export const RECENT_SENDS_KEPT = 10;
 /** Runs, stops and tool errors kept for reconciliation; far more than are ever waiting at once. */
 const RECORDS_KEPT = 100;
+/** How much of a failed tool's own words is kept, with room for the fence around a service's. */
+const MAX_KEPT_REASON = 320;
 
 export const CAP_NOTICE =
-  "Daily round cap reached: reminders and bot work stop until tomorrow, unless you raise it in Settings → Usage.";
+  "Daily round cap reached: bot work stops until tomorrow, unless you raise it in Settings → Usage.";
 /** The run cap's Web Push alert (MIPI-134): a fixed phrase. */
 export const RUN_CAP_ALERT = "Daily run cap reached";
 export const MIXED_FALLBACK = "I didn't produce an answer for your message; send it again.";
@@ -127,11 +175,24 @@ export type ProactiveState = {
   }>;
   /** Inputs whose run `RoundBudget` ended, and why. */
   stopped: Array<{ submissionId: number; reason: StopReason }>;
-  /** Failed tools of reminder-only runs, by input. */
-  toolErrors: Array<{ submissionId: number; tool: string; reason: string }>;
+  /**
+   * Failed tools of reminder-only runs, by input, that no later call fixed. `entry` and `call` are where the call is in
+   * the transcript: what it was given is read there and not copied. An older build wrote neither and ignores both.
+   */
+  toolErrors: Array<{
+    submissionId: number;
+    tool: string;
+    reason: string;
+    entry?: number;
+    call?: string;
+    /** Nobody knows whether it did its work. An older build neither writes nor reads it. */
+    unknown?: true;
+    /** The service a plug call went to, by its own name. An older build neither writes nor reads it. */
+    service?: string;
+  }>;
   /** The last confirmed proactive messages, oldest first. `chatId` is the door's numeric address (`onDelivered`). */
   recentSends: Array<{ sentAt: number; chatId: number; reminderId: string; snippet: string }>;
-  /** Model rounds proactive runs took on `day`, and whether that day's notice was sent. */
+  /** Model rounds bot work took on `day` (an older build also counts reminders), and whether that day's notice was sent. */
   cap?: {
     day: string;
     count: number;
@@ -157,7 +218,7 @@ export const PROACTIVE_DOC_KIND = "app.proactive";
 
 // ---- The daily cap ----
 
-/** `MIPI_DAILY_RUN_CAP`: a whole number, 0 or more (0 pauses proactive runs). Anything else is the default. */
+/** `MIPI_DAILY_RUN_CAP`: a whole number, 0 or more (0 pauses bot work). Anything else is the default. */
 export function parseDailyRunCap(value: string | undefined): { cap: number; invalid?: string } {
   if (value === undefined || value.trim() === "") return { cap: DEFAULT_DAILY_RUN_CAP };
   const cap = Number(value.trim());
@@ -228,7 +289,7 @@ export function takeRound(state: ProactiveState, now: number): boolean {
 /**
  * Today's one cap notice: at `prefer` when the blocked run answers somewhere that can push, otherwise wherever delivery
  * says the owner is. With nobody to tell, nothing is sent and the day isn't marked noticed, so a later blocked run can
- * still tell. In the caller's commit.
+ * still tell. A cap of 0 is the owner's own pause, not a cap reached: it tells nothing. In the caller's commit.
  */
 export async function noticeCap(
   tx: Tx,
@@ -237,6 +298,7 @@ export async function noticeCap(
   prefer: DeliveryDestination | undefined,
   now: number,
 ): Promise<void> {
+  if (state.limit === 0) return;
   const cap = today(state, now);
   if (cap.noticeSent) return;
   if (
@@ -273,7 +335,7 @@ export async function recentProactiveSends(
 }
 
 /**
- * Admits a proactive expectation: the answer to `submissionId` is judged and delivered when it settles, and the run's
+ * Admits a proactive expectation: the answer to `submissionId` is judged and delivered when it settles, and bot work's
  * first model round is charged to today. Call it in the commit that submitted the input.
  */
 export async function expectProactive(
@@ -295,7 +357,7 @@ export async function expectProactive(
   now: number,
 ): Promise<void> {
   const state = await tx.doc(Proactive);
-  takeRound(state, now);
+  if (isBotWork(expectation.sourceId)) takeRound(state, now);
   state.pending = [
     ...state.pending,
     {
@@ -328,9 +390,10 @@ export async function expectProactive(
 /** What a notice calls a proactive input: its own label, or the reminder by its instruction. */
 const subjectOf = (input: { readonly instruction: string; readonly label?: unknown }): string =>
   // Stored data an older build may have written: a label that isn't text is no label.
-  typeof input.label === "string"
-    ? input.label
-    : `The reminder "${reminderLabel(input.instruction)}"`;
+  typeof input.label === "string" ? input.label : reminderSubject(input.instruction);
+/** The same as the owner reads it. */
+const shownName = (input: Parameters<typeof subjectOf>[0]): string =>
+  shownSubject(subjectOf(input));
 
 const bounded = <T>(items: T[]): T[] => items.slice(-RECORDS_KEPT);
 
@@ -385,9 +448,27 @@ export const RecordRun = defineTask<
   },
 });
 
+/** A call an assistant entry made, by its id. */
+function attemptOf(entry: EntryRecord | undefined, callId: string): ToolAttempt | undefined {
+  for (const message of entry?.model ?? []) {
+    if (message.role !== "assistant") continue;
+    for (const part of message.content) {
+      if (part.type === "toolCall" && part.id === callId) {
+        return { name: part.name, args: part.arguments };
+      }
+    }
+  }
+  return undefined;
+}
+
 /** Records proactive tool failures and budgets fully proactive rounds. */
 export const RoundBudget = defineTask<
-  { readonly results: number[]; readonly recordOnly?: true },
+  {
+    readonly results: number[];
+    /** The entry whose calls these are. Absent on a task that an older build made. */
+    readonly assistant?: number;
+    readonly recordOnly?: true;
+  },
   { phase: "count" },
   { terminate?: true }
 >({
@@ -396,20 +477,44 @@ export const RoundBudget = defineTask<
   initial: () => ({ phase: "count" }),
   phases: {
     count: async (task, runtime, taskContext) => {
-      const failed: Array<{ tool: string; reason: string }> = [];
+      const { assistant } = task.input;
+      const asked =
+        assistant === undefined
+          ? undefined
+          : await runtime.entry(assistant as EntryId, taskContext);
+      const failed: Array<Omit<ProactiveState["toolErrors"][number], "submissionId">> = [];
+      const worked: ToolAttempt[] = [];
       // A response cut short to read a message (`pauses.ts`) ends in a round of its own that did no work: it is never
       // charged or counted against the run's limit here, though a hold still ends the run.
       let paused = false;
       for (const id of task.input.results) {
-        const message = (await runtime.entry(id as never, taskContext))?.model?.[0];
+        const stored = await runtime.entry(id as never, taskContext);
+        const message = stored?.model?.[0];
         if (isPauseResult(message)) paused = true;
-        if (message?.role !== "toolResult" || !message.isError) continue;
+        if (message?.role !== "toolResult") continue;
+        if (!message.isError) {
+          const attempt = attemptOf(asked, message.toolCallId);
+          if (attempt !== undefined) worked.push(attempt);
+          continue;
+        }
         const text = message.content
           .flatMap((part) => (part.type === "text" ? [part.text] : []))
           .join(" ")
           .replace(/\s+/g, " ")
           .trim();
-        failed.push({ tool: message.toolName, reason: text.slice(0, 160) || "failed" });
+        const service = serviceIn(message.details);
+        failed.push({
+          tool: message.toolName,
+          reason: text.slice(0, MAX_KEPT_REASON) || "failed",
+          ...(assistant === undefined ? {} : { entry: assistant, call: message.toolCallId }),
+          ...(outcomeUnknown(
+            message.details,
+            stored !== undefined && ToolResultEntry.is(stored) ? stored.data.diagnostics : [],
+          )
+            ? { unknown: true as const }
+            : {}),
+          ...(service === undefined ? {} : { service }),
+        });
       }
       // What this round decided, for the diagnostic log after the commit (never the tools' output).
       let stopped: { reason: StopReason; inputs: number } | undefined;
@@ -420,6 +525,9 @@ export const RoundBudget = defineTask<
         const run = (await tx.doc(LiveDoc, runtime.conversationId)).run;
         const inputs = run?.inputs ?? [];
         const state = await tx.doc(Proactive);
+        // Before this round's own failures join them: a call never fixes one beside it, which it can't have known of.
+        const fixed = await fixedBy(tx, state.toolErrors, new Set<number>(inputs), worked);
+        if (fixed.size > 0) state.toolErrors = state.toolErrors.filter((_, at) => !fixed.has(at));
         if (failed.length > 0) {
           recorded = inputs.length;
           state.toolErrors = bounded([
@@ -440,13 +548,18 @@ export const RoundBudget = defineTask<
           (providerHeldUntil(await tx.doc(ProviderLimits), now) === undefined
             ? undefined
             : "provider-limit");
+        const ids = new Set<number>(inputs);
+        const active = state.pending.filter(({ submissionId }) => ids.has(submissionId));
+        const botWork = active.some(({ reminderId }) => isBotWork(reminderId));
+        // A run that also answers a reminder or a wake counts, but the cap never ends it: that would end those too.
+        const onlyBotWork = botWork && active.every(({ reminderId }) => isBotWork(reminderId));
         // The run's own limit first: a round it won't take is never charged to the day.
         const reason: StopReason | undefined =
-          !paused && (run?.turns ?? 0) >= RUN_ROUND_LIMIT
+          !paused && (run?.turns ?? 0) >= roundLimit(botWork)
             ? "run-limit"
             : hold !== undefined
               ? hold
-              : !paused && !takeRound(state, now)
+              : !paused && botWork && !takeRound(state, now) && onlyBotWork
                 ? "daily-cap"
                 : undefined;
         if (reason === undefined) {
@@ -475,6 +588,57 @@ export const RoundBudget = defineTask<
     );
   },
 });
+
+/** Which of `errors`, by their place, a call that worked in this round of these inputs' run did right. */
+async function fixedBy(
+  tx: Tx,
+  errors: ProactiveState["toolErrors"],
+  inputs: ReadonlySet<number>,
+  worked: readonly ToolAttempt[],
+): Promise<ReadonlySet<number>> {
+  const fixed = new Set<number>();
+  if (worked.length === 0) return fixed;
+  // One entry can hold several failed calls, and each is stored once for every input of its run.
+  const entries = new Map<number, EntryRecord | undefined>();
+  for (const [at, { submissionId, entry, call }] of errors.entries()) {
+    if (!inputs.has(submissionId) || entry === undefined || call === undefined) continue;
+    if (!entries.has(entry)) entries.set(entry, await tx.entry(entry as EntryId));
+    const attempt = attemptOf(entries.get(entry), call);
+    if (attempt !== undefined && worked.some((later) => fixes(later, attempt))) fixed.add(at);
+  }
+  return fixed;
+}
+
+/** What failed, a sentence each, by the calls themselves where they are known. Not what `changes` tell of already. */
+async function failuresOf(
+  tx: Tx,
+  errors: ProactiveState["toolErrors"],
+  changes: readonly ChangeTally[],
+): Promise<readonly string[]> {
+  const failures: string[] = [];
+  const entries = new Map<number, EntryRecord | undefined>();
+  for (const { tool, reason, entry, call, unknown, service } of errors) {
+    if (entry !== undefined && !entries.has(entry)) {
+      entries.set(entry, await tx.entry(entry as EntryId));
+    }
+    const attempt =
+      entry === undefined || call === undefined ? undefined : attemptOf(entries.get(entry), call);
+    const asked = withService(attempt ?? { name: tool, args: undefined }, service);
+    if (unknown === true && toldAsUncertain(asked, changes)) continue;
+    const words = tool.replace(/[_.-]+/g, " ").trim();
+    failures.push(
+      failedCall(
+        asked,
+        reason === "failed" ? "" : reason,
+        `${words.slice(0, 1).toUpperCase()}${words.slice(1)}`,
+      ),
+    );
+  }
+  return failureLines(failures);
+}
+
+/** Tool rounds a run may take, by whether it has bot work in it. */
+const roundLimit = (botWork: boolean): number => (botWork ? BOT_RUN_ROUND_LIMIT : RUN_ROUND_LIMIT);
 
 /** What gate a stop reason is, for `gate.held`; `run-limit` is the run's own limit, not a gate. */
 const GATE_OF: Readonly<Record<StopReason, string | undefined>> = {
@@ -539,8 +703,7 @@ async function proactiveRunKind(api: HookApi): Promise<"only" | "mixed-bot" | "m
   const inputIds = new Set<number>(inputs);
   const active = pending.filter(({ submissionId }) => inputIds.has(submissionId));
   if (active.length === inputs.length) return "only";
-  if (active.some(({ reminderId }) => reminderId.startsWith(`${BOT_ORIGIN.prefix}:`)))
-    return "mixed-bot";
+  if (active.some(({ reminderId }) => isBotWork(reminderId))) return "mixed-bot";
   return active.length > 0 ? "mixed" : "none";
 }
 
@@ -583,14 +746,12 @@ export const proactiveExtension = defineExtension({
         (await proactiveRunKind(api)) !== "none" || (await mayHaveBeenJoined(api))
           ? { kind: "tasks" as const, tasks: [hookTask(RecordRun, {})] }
           : undefined,
-      afterTools: async (_assistant, results, api) => {
+      afterTools: async (assistant, results, api) => {
         const kind = await proactiveRunKind(api);
-        if (kind === "only")
-          return { tasks: [hookTask(RoundBudget, { results: results.map(Number) })] };
+        const round = { results: results.map(Number), assistant: Number(assistant) };
+        if (kind === "only") return { tasks: [hookTask(RoundBudget, round)] };
         if (kind === "mixed-bot")
-          return {
-            tasks: [hookTask(RoundBudget, { results: results.map(Number), recordOnly: true })],
-          };
+          return { tasks: [hookTask(RoundBudget, { ...round, recordOnly: true })] };
         return undefined;
       },
     }),
@@ -711,9 +872,6 @@ async function settledRecord(tx: Tx, submissionId: number): Promise<SettledRecor
   }
 }
 
-const reminderLabel = (instruction: string): string =>
-  instruction.length > 60 ? `${instruction.slice(0, 59)}…` : instruction;
-
 /** Every input waiting for a delivered answer: the doors' and the reminders'. */
 export async function pendingSubmissions(tx: Tx, connectors: Connectors): Promise<number[]> {
   const ids: number[] = [];
@@ -733,9 +891,12 @@ export async function pendingSubmissions(tx: Tx, connectors: Connectors): Promis
  *   joined the run before it (`saidMidRun`); `NO_SEND` or an empty one there means the model produced nothing for the
  *   owner, so the owner is told so.
  * - A reminder in a reminder-only run sends its answer to its destination, unless the answer is `NO_SEND` and no tool
- *   failed. A failed tool always sends a notice, with any real answer. A run whose inputs weren't recorded is never
- *   quiet.
+ *   failed for good. Such a tool always sends a notice, with any real answer; one that the bot then got right doesn't
+ *   (MIPI-239), nor does a change whose line says that it may not have gone through (MIPI-240). A run whose inputs
+ *   weren't recorded is never quiet.
  * - A reminder in a mixed run is answered like the message beside it, once per destination.
+ * - A reminder whose run changed something is never quiet: without an answer a line says what, once per run and
+ *   destination (MIPI-236). An answer gets one only for a change that may not have gone through (MIPI-241).
  * - A stopped run sends today's cap notice (`daily-cap`, `spend-cap`) or a notice for that reminder (`run-limit`).
  * - Inputs that ended without an answer get one notice per destination and conversation.
  */
@@ -753,6 +914,8 @@ export async function reconcileAnswers(
    * transcript is alerted by the doors that alert (Web Push): redacted, never as a message, never in another chat.
    */
   watched: () => boolean = () => true,
+  /** Where addresses come from: a bot's answer takes along those in it that its chat had seen (MIPI-202). */
+  addressSources: AddressSources = NO_ADDRESS_SOURCES,
 ): Promise<boolean> {
   const { delivery, origins } = connectors;
   const sources: Array<{
@@ -811,13 +974,134 @@ export async function reconcileAnswers(
   };
   const send = (destination: DeliveryDestination, message: DeliveryMessage) =>
     delivery.send(tx, destination, message, now);
+  const noted = await tx.doc(RunChanges);
+  /** What one settled run changed, for its reminders. Undefined when it changed nothing. */
+  type Changed = {
+    readonly key: string;
+    readonly changes: readonly ChangeTally[];
+    /** For under a notice of MiPi's own. */
+    readonly line: string;
+    /** For under the bot's answer, which tells the rest itself (MIPI-241). Often empty. */
+    readonly warning: string;
+    /** For a message of its own: it names the reminders that were in the run when it changed something. */
+    readonly alone: string;
+    /** The inputs that were. One that only waited behind the run, or joined it later, isn't here. */
+    readonly inputs: ReadonlySet<number>;
+    /** The destinations that have the line already. */
+    readonly told: Set<string>;
+  };
+  /** The transcript's own copies of the lines. Appended last: a commit can't read a table after it wrote one. */
+  const entries: ChangeEntry[] = [];
+  /** Whether the owner reads the answer to it: everything but work for another bot, whose answer goes to that bot. */
+  const forOwner = (input: ProactiveState["pending"][number]) =>
+    input.destination.kind !== BOT_REPLY_KIND;
+  const nameOf = async (conversationId: number) =>
+    botSubject((await tx.doc(ConversationMeta, conversationId as ConversationId)).name);
+  const changedBy = async (
+    items: readonly Settled[],
+    answer?: number,
+  ): Promise<Changed | undefined> => {
+    const reminders = items.flatMap((item) =>
+      item.source === "proactive" && forOwner(item.input) ? [item.input] : [],
+    );
+    const {
+      tallies: changes,
+      inputs: took,
+      by,
+    } = changesOf(noted.changes, new Set(reminders.map(({ submissionId }) => submissionId)));
+    const inputs = reminders.filter(({ submissionId }) => took.has(submissionId));
+    const first = inputs[0];
+    if (first === undefined) return undefined;
+    const conversationId = first.conversationId as ConversationId;
+    // A reminder by its words; an answer that brought changes, or led to some, by the bot that made them.
+    const reminded = inputs.filter((input) => !isBot(input)).map(subjectOf);
+    const bots = new Set<string>();
+    for (const name of by) {
+      if (name !== undefined) bots.add(name);
+      else if (reminded.length === 0) bots.add(await nameOf(conversationId));
+    }
+    const subject = [...reminded, ...(bots.size === 0 ? [] : [[...bots].join(" and ")])].join(", ");
+    if ((await tx.conversation(conversationId)) !== undefined) {
+      entries.push({
+        conversationId,
+        data: { subject, changes, ...(answer === undefined ? {} : { answer }) },
+      });
+    }
+    return {
+      key: answer === undefined ? `run:${first.submissionId}` : `answer:${answer}`,
+      changes,
+      line: changeLine(changes),
+      warning: warningLine(changes),
+      alone: changesAlone({ subject, changes }),
+      inputs: took,
+      told: new Set(),
+    };
+  };
+  /** `text` with the run's line after it, the first time this destination hears of the run. `answered`: it is an answer. */
+  const withLine = (
+    changed: Changed | undefined,
+    destination: DeliveryDestination,
+    text: string,
+    answered = false,
+  ): string => {
+    const identity = delivery.identity(destination);
+    if (changed === undefined || changed.told.has(identity)) return text;
+    changed.told.add(identity);
+    const line = answered ? changed.warning : changed.line;
+    return line === "" ? text : `${text}\n\n${line}`;
+  };
+  /** The line by itself, wherever a reminder of the run answers and no message took it along. */
+  const tellRest = async (changed: Changed | undefined, items: readonly Settled[]) => {
+    if (changed === undefined) return;
+    for (const item of items) {
+      if (item.source !== "proactive" || !changed.inputs.has(item.input.submissionId)) continue;
+      if (!forOwner(item.input)) continue;
+      const destination = pushable(item.input.destination);
+      if (destination === undefined) continue;
+      const identity = delivery.identity(destination);
+      if (changed.told.has(identity)) continue;
+      changed.told.add(identity);
+      await send(destination, {
+        id: `changes:${changed.key}:${keyOf(destination)}`,
+        text: changed.alone,
+      });
+    }
+  };
+  /** Alerts for a reminder whose answer, or line, is in a web transcript, while nobody is looking. */
+  const alertWeb = async (input: ProactiveState["pending"][number], key: string) => {
+    if (watched()) return;
+    await delivery.notify(
+      tx,
+      `${key}:${delivery.identity(input.destination)}`,
+      {
+        // A labelled wake (an extension's, such as a sign-in's return) is no reminder (MIPI-142).
+        kind: isBot(input) || typeof input.label === "string" ? "activity" : "reminder",
+        conversationId: input.conversationId,
+      },
+      now,
+    );
+  };
+  /**
+   * The same for one whose run ended without an answer: only for what it changed, or a tool that failed. The owner's own
+   * pause stops a run without a word, unless it had changed something.
+   */
+  const alertStopped = async (
+    input: ProactiveState["pending"][number],
+    stop: StopReason | undefined,
+    changed: Changed | undefined,
+  ) => {
+    if (!forOwner(input) || pushable(input.destination) !== undefined) return;
+    const failed = !isBot(input) && stop !== "paused" && errorsOf(input.submissionId).length > 0;
+    // One alert for a run, however many reminders it answered.
+    if (changed !== undefined || failed)
+      await alertWeb(input, `stopped:${changed?.key ?? input.submissionId}`);
+  };
   /** A destination's part of a message id, kept as 0.1.0-beta.1 built it (Telegram: the chat id). */
   const keyOf = (destination: DeliveryDestination) => delivery.key(destination);
   const spend = await tx.doc(Spend);
   const pushable = (destination: DeliveryDestination) =>
     delivery.canPush(destination) ? destination : undefined;
-  const isBot = (input: ProactiveState["pending"][number]) =>
-    origins.originOf(input.reminderId).source === BOT_ORIGIN.source;
+  const isBot = (input: ProactiveState["pending"][number]) => isBotWork(input.reminderId);
   const ownerReply = (input: ProactiveState["pending"][number]) =>
     input.destination.kind === BOT_REPLY_KIND ? input.ownerReply : pushable(input.destination);
   /** A worker's assignment its parent stopped or redirected since (MIPI-157): its answer goes nowhere. */
@@ -847,7 +1131,69 @@ export async function reconcileAnswers(
             ...(alsoAnswers.length === 0 ? {} : { alsoAnswers }),
           },
         };
-  /** The other live assignments of the same parent that one answer covers: a run can answer several together. */
+  /** Who started these inputs, for a message back to the bot that sent them (MIPI-246). */
+  const starterFor = async (
+    submissionIds: readonly number[],
+  ): Promise<{ readonly startedBy?: StartedBy }> => {
+    const starter = startedBy(await origins.inputsOf(tx, submissionIds));
+    return starter === undefined ? {} : { startedBy: starter };
+  };
+  /**
+   * What was changed in work handed over by other bots (MIPI-246), by the way back to the owner: the asking chat and the
+   * chat the owner asked from. A change goes the way of an input that was in its run, one a reminder started before any
+   * other, since that is who it is for. Not one an input of the owner's own chat was in the run for, which tells it.
+   */
+  type HandedChanges = {
+    readonly input: ProactiveState["pending"][number];
+    readonly changes: CarriedChange[];
+  };
+  const routeOf = ({ destination, ownerReply }: ProactiveState["pending"][number]): string =>
+    `${delivery.identity(destination)}${ownerReply === undefined ? "" : `:${delivery.identity(ownerReply)}`}`;
+  const handedChanges = async (items: readonly Settled[]): Promise<Map<string, HandedChanges>> => {
+    const routes = new Map<string, HandedChanges>();
+    const inputs = items.flatMap((item) => (item.source === "proactive" ? [item.input] : []));
+    const ours = new Set(inputs.filter(forOwner).map(({ submissionId }) => submissionId));
+    const handed = inputs.filter((input) => !forOwner(input));
+    const ids = new Set(handed.map(({ submissionId }) => submissionId));
+    const theirs = noted.changes.filter(
+      (change) =>
+        change.inputs.some((id) => ids.has(id)) && !change.inputs.some((id) => ours.has(id)),
+    );
+    if (theirs.length === 0) return routes;
+    const starters = await tx.doc(BotWorkStarters);
+    for (const { call, service, tool, action, outcome, by, inputs: ran } of theirs) {
+      const took = handed.filter(({ submissionId }) => ran.includes(submissionId));
+      const input =
+        took.find(({ submissionId }) => starters[submissionId] === "owner-automated") ?? took[0]!;
+      const route = routeOf(input);
+      const change: CarriedChange = {
+        call,
+        service,
+        tool,
+        outcome,
+        by: by ?? (await nameOf(input.conversationId)),
+        ...(action === undefined ? {} : { action }),
+      };
+      const known = routes.get(route);
+      if (known === undefined) routes.set(route, { input, changes: [change] });
+      else known.changes.push(change);
+    }
+    return routes;
+  };
+  /** Tells what was changed for another bot whose answer won't bring it to the owner. */
+  const tellHanded = async (handed: ReadonlyMap<string, HandedChanges>) => {
+    for (const { input, changes } of handed.values()) {
+      const entry = await tellCarried(
+        tx,
+        delivery,
+        { chat: Number(input.destination.conversationId), ownerReply: input.ownerReply, changes },
+        watched,
+        now,
+      );
+      if (entry !== undefined) entries.push(entry);
+    }
+  };
+  /** The other live assignments of the same worker and parent that one answer covers: a run can answer several together. */
   const alsoAnswered = async (
     input: ProactiveState["pending"][number],
     group: readonly Settled[],
@@ -855,7 +1201,8 @@ export async function reconcileAnswers(
     const ids = new Set<string>();
     for (const item of group) {
       if (item.source !== "proactive") continue;
-      const { assignmentId, destination } = item.input;
+      const { assignmentId, conversationId, destination } = item.input;
+      if (conversationId !== input.conversationId) continue;
       if (assignmentId === undefined || assignmentId === input.assignmentId) continue;
       if (destination.kind !== BOT_REPLY_KIND) continue;
       if (destination.conversationId !== input.destination.conversationId) continue;
@@ -863,7 +1210,14 @@ export async function reconcileAnswers(
     }
     return [...ids];
   };
-  const stopNotice = async (input: ProactiveState["pending"][number], reason: StopReason) => {
+  /** Tells what a stopped run owes for one input; `group` is what the run answered, and `told` who knows already. */
+  const stopNotice = async (
+    input: ProactiveState["pending"][number],
+    reason: StopReason,
+    group: readonly Settled[],
+    told: Set<string>,
+    changed: Changed | undefined,
+  ) => {
     const prefer = ownerReply(input);
     switch (reason) {
       case "daily-cap":
@@ -878,27 +1232,57 @@ export async function reconcileAnswers(
       case "paused":
         // The owner paused MiPi: the run stops without a word.
         return;
-      case "run-limit":
+      case "run-limit": {
+        const rounds = roundLimit(
+          group.some((item) => item.source === "proactive" && isBot(item.input)),
+        );
         if (isBot(input)) {
           const notice = {
             id: `bot-run-limit:${input.submissionId}`,
-            text: `The bot's work stopped after ${RUN_ROUND_LIMIT} rounds.`,
+            text: `The bot's work stopped after ${rounds} rounds.`,
           };
-          if (
-            !(await delivery.tellOwner(tx, notice, now, prefer)) &&
-            input.destination.kind === BOT_REPLY_KIND
-          ) {
-            await send(input.destination, { ...notice, ...botAssignmentOf(input) });
+          // One run can answer several assignments: the owner hears of it once in each chat the work came from.
+          const chat = `${input.conversationId}:${prefer === undefined ? "" : delivery.identity(prefer)}`;
+          if (!told.has(`owner:${chat}`)) {
+            told.add(`owner:${chat}`);
+            await delivery.tellOwner(tx, notice, now, prefer);
           }
+          // The parent too, or it would wait for an answer that never comes (MIPI-213). Once per parent and owner
+          // chat, as an answer goes: reading it is a turn of the parent's own.
+          if (input.destination.kind !== BOT_REPLY_KIND) return;
+          const parent = `parent:${delivery.identity(input.destination)}:${chat}`;
+          if (told.has(parent)) return;
+          told.add(parent);
+          await send(input.destination, {
+            ...notice,
+            // The highest hop of the run, as an answer carries: this one notice may stand for several assignments.
+            botHop: await maxBotHop(
+              tx,
+              group.map((item) => item.input),
+            ),
+            ...(prefer === undefined ? {} : { ownerReply: prefer }),
+            // The weakest of the work it is about: everything from this parent in the run.
+            ...(await starterFor(
+              group.flatMap((item) =>
+                item.input.destination.kind === BOT_REPLY_KIND &&
+                item.input.conversationId === input.conversationId &&
+                item.input.destination.conversationId === input.destination.conversationId
+                  ? [item.input.submissionId]
+                  : [],
+              ),
+            )),
+            ...botAssignmentOf(input, await alsoAnswered(input, group)),
+          });
           return;
         }
         if (prefer !== undefined) {
           await send(prefer, {
             id: `run-limit:${input.submissionId}`,
-            text: `${subjectOf(input)} stopped after ${RUN_ROUND_LIMIT} rounds.`,
+            text: withLine(changed, prefer, `${shownName(input)} stopped after ${rounds} rounds.`),
           });
         }
         return;
+      }
       default: {
         const _: never = reason;
         throw new Error("Unknown stop reason");
@@ -925,6 +1309,12 @@ export async function reconcileAnswers(
       run.inputs.length > 0 &&
       run.inputs.every(({ requestId }) => origins.originOf(requestId).automated);
     const answered = new Set<string>();
+    const told = new Set<string>();
+    // A run that `RoundBudget` ended has its last tool calls as its answer: there is nothing to put a line under.
+    const cut = group.some(({ input }) => stopOf.has(input.submissionId));
+    const changed = await changedBy(group, cut ? undefined : answer);
+    // Taken along by the first answer that goes back the same way; told here when none does.
+    const handed = await handedChanges(group);
     for (const item of group) {
       if (item.source !== "direct") continue;
       const destination = pushable(item.input.destination);
@@ -950,12 +1340,20 @@ export async function reconcileAnswers(
       ];
       await send(destination, {
         id: `answer:${answer}:${keyOf(destination)}`,
-        text: parts.length === 0 ? MIXED_FALLBACK : parts.join("\n\n"),
+        text: withLine(
+          changed,
+          destination,
+          parts.length === 0 ? MIXED_FALLBACK : parts.join("\n\n"),
+          parts.length > 0,
+        ),
       });
     }
     for (const item of group) {
       if (item.source !== "proactive") continue;
       const { input } = item;
+      // Only for a reminder that was in the run when it changed something: one that joined later changed nothing. The
+      // owner's own message, above, has the line whenever it shares the answer.
+      const own = forOwner(input) && changed?.inputs.has(input.submissionId) ? changed : undefined;
       if (await superseded(input)) {
         recordOutcome(input, "stopped", "superseded");
         continue;
@@ -965,28 +1363,21 @@ export async function reconcileAnswers(
         recordOutcome(input, "stopped", stop);
         // Only reminder-only runs are stopped; the run ended on a tool call, with no answer of its own (and no
         // `onYield`, so no run record). The notice is the whole message.
-        await stopNotice(input, stop);
+        await stopNotice(input, stop, group, told, own);
+        await alertStopped(input, stop, own);
         continue;
       }
       const errors = reminderOnly || isBot(input) ? errorsOf(input.submissionId) : [];
       let outcome: ProactiveRun["outcome"] = "sent";
       if (errors.length > 0) outcome = "failed";
-      else if (reminderOnly && isNoSend(text)) outcome = "quiet";
+      else if (reminderOnly && isNoSend(text) && own === undefined) outcome = "quiet";
       recordOutcome(input, outcome, errors.length > 0 ? "tool-error" : undefined);
       const destination = pushable(input.destination);
       if (destination === undefined) {
         // Its answer is in a web transcript: with nobody looking, an alert says there is something to read.
-        if (!isBot(input) && !isNoSend(text) && (!quiet || errors.length > 0) && !watched()) {
-          await delivery.notify(
-            tx,
-            `answer:${answer}:${delivery.identity(input.destination)}`,
-            {
-              // A labelled wake (an extension's, such as a sign-in's return) is no reminder (MIPI-142).
-              kind: typeof input.label === "string" ? "activity" : "reminder",
-              conversationId: input.conversationId,
-            },
-            now,
-          );
+        // Whatever it answered, a failed tool or a change is something to read (MIPI-236).
+        if (own !== undefined || (!isBot(input) && (!quiet || errors.length > 0))) {
+          await alertWeb(input, `answer:${answer}`);
         }
         continue;
       }
@@ -998,6 +1389,8 @@ export async function reconcileAnswers(
           input.ownerReply === undefined ? "" : `:${delivery.identity(input.ownerReply)}`;
         if (answered.has(identity + route)) continue;
         answered.add(identity + route);
+        const takes = handed.get(identity + route);
+        handed.delete(identity + route);
         const tools = [...new Set(errors.map(({ tool }) => tool))].join(", ");
         const notice =
           errors.length > 0
@@ -1012,11 +1405,15 @@ export async function reconcileAnswers(
               : `${notice}\n\n${text}`,
           botHop: await maxBotHop(tx, run?.inputs ?? group.map(({ input }) => input)),
           ...(input.ownerReply === undefined ? {} : { ownerReply: input.ownerReply }),
+          // Every input of the run counts, the relay's beside it too. One that wasn't recorded is nobody's.
+          ...(await starterFor(run?.inputs.map(({ submissionId }) => submissionId) ?? [])),
           // What the answering bot's chat holds goes with its answer (MIPI-119): read now, as it answered.
           ...((await contextTouched(tx, input.conversationId as ConversationId, untrustedTools))
             ? { tainted: true as const }
             : {}),
           ...(await originsToCarry(tx, input.conversationId as ConversationId)),
+          ...(await seenToCarry(tx, input.conversationId as ConversationId, addressSources, text)),
+          ...(takes === undefined ? {} : { changes: takes.changes }),
           ...botAssignmentOf(input, await alsoAnswered(input, group)),
         });
         continue;
@@ -1025,16 +1422,20 @@ export async function reconcileAnswers(
         // Mixed, or not recorded: answered like a message, once per destination, never quietly.
         if (answered.has(identity)) continue;
         answered.add(identity);
-        await send(destination, { id, text: quiet ? MIXED_FALLBACK : text });
+        await send(destination, {
+          id,
+          text: withLine(own, destination, quiet ? MIXED_FALLBACK : text, !quiet),
+        });
         continue;
       }
-      if (errors.length > 0) {
-        const tools = [...new Set(errors.map(({ tool }) => tool))].join(", ");
+      // A change that may not have gone through says so in its own line, and isn't told as a failed tool too.
+      const failures = await failuresOf(tx, errors, own?.changes ?? []);
+      if (failures.length > 0) {
         const subject = isBot(input) ? "The bot follow-up" : subjectOf(input);
-        const notice = `${subject} hit a failed tool (${tools}): ${errors[0]!.reason}`;
+        const notice = failedText(subject, failures);
         await send(destination, {
           id: `tool-error:${input.submissionId}`,
-          text: quiet ? notice : `${notice}\n\n${text}`,
+          text: withLine(own, destination, quiet ? notice : `${notice}\n\n${text}`, !quiet),
         });
         continue;
       }
@@ -1043,21 +1444,27 @@ export async function reconcileAnswers(
         // Thinking only, or nothing: a reminder is never dropped without a word.
         await send(destination, {
           id: `empty:${input.submissionId}`,
-          text: isBot(input)
-            ? "The bot follow-up produced no answer."
-            : `${subjectOf(input)} ran but produced no answer.`,
+          text: withLine(
+            own,
+            destination,
+            isBot(input)
+              ? "The bot follow-up produced no answer."
+              : `${shownName(input)} ran but produced no answer.`,
+          ),
         });
         continue;
       }
       await send(destination, {
         id,
-        text,
+        text: withLine(own, destination, text, true),
         // A reminder's answer joins the recent sends its next occurrences read; a labelled wake isn't a reminder's.
         ...(isBot(input) || typeof input.label === "string"
           ? {}
           : { proactive: { sourceId: input.reminderId } }),
       });
     }
+    await tellRest(changed, group);
+    await tellHanded(handed);
   }
 
   // Unanswered: a stopped reminder's notice, or one failure notice per destination and conversation.
@@ -1069,14 +1476,39 @@ export async function reconcileAnswers(
       reason: string;
       notice?: string;
       reminder?: string;
+      changed?: Changed;
     }
   >();
+  // A chat has one run at a time, so what its unanswered reminders changed is one run's.
+  const cutShort = new Map<number, { items: Settled[]; changed?: Changed }>();
   for (const item of unanswered) {
+    const { conversationId } = item.input;
+    const chat = cutShort.get(conversationId) ?? { items: [] };
+    chat.items.push(item);
+    cutShort.set(conversationId, chat);
+  }
+  for (const chat of cutShort.values()) {
+    const changed = await changedBy(chat.items);
+    if (changed !== undefined) chat.changed = changed;
+    await tellHanded(await handedChanges(chat.items));
+  }
+  const toldUnanswered = new Set<string>();
+  for (const item of unanswered) {
+    const its = cutShort.get(item.input.conversationId)?.changed;
+    // Only an input of the run that changed something: another may have waited behind it. Never work for another bot
+    // that shared the run: that bot's notice is no place for the owner's line.
+    const changed =
+      (item.source === "direct" || forOwner(item.input)) &&
+      its?.inputs.has(item.input.submissionId) === true
+        ? its
+        : undefined;
     if (
       item.source === "proactive" &&
       isBot(item.input) &&
       (item.record.reason === "aborted" || item.record.reason === "withdrawn")
     ) {
+      // Quiet, but for what it changed or brought (`tellRest`, below).
+      await alertStopped(item.input, undefined, changed);
       recordOutcome(item.input, "stopped", item.record.reason);
       continue;
     }
@@ -1086,6 +1518,7 @@ export async function reconcileAnswers(
     }
     const stop = item.source === "proactive" ? stopOf.get(item.input.submissionId) : undefined;
     if (item.source === "proactive") {
+      await alertStopped(item.input, stop, changed);
       recordOutcome(
         item.input,
         stop === undefined ? "failed" : "stopped",
@@ -1093,7 +1526,15 @@ export async function reconcileAnswers(
       );
     }
     if (item.source === "proactive" && stop !== undefined) {
-      await stopNotice(item.input, stop);
+      // `unanswered` spans every chat: only what this chat's run was stopped with stands for the run.
+      // Work cancelled since stays in: it was part of the run, so it counts for the run's limit and its hop.
+      const stoppedWith = unanswered.filter(
+        (other) =>
+          other.source === "proactive" &&
+          other.input.conversationId === item.input.conversationId &&
+          stopOf.get(other.input.submissionId) === stop,
+      );
+      await stopNotice(item.input, stop, stoppedWith, toldUnanswered, changed);
       continue;
     }
     const destination = pushable(item.input.destination);
@@ -1118,7 +1559,9 @@ export async function reconcileAnswers(
       } else if (destination !== undefined) {
         await send(destination, {
           ...message,
+          text: withLine(changed, destination, message.text),
           ...(prefer === undefined ? {} : { ownerReply: prefer }),
+          ...(await starterFor([input.submissionId])),
           ...botAssignmentOf(input),
         });
       }
@@ -1154,7 +1597,11 @@ export async function reconcileAnswers(
     ) {
       await send(destination, {
         id: `reminder-limit:${item.input.submissionId}`,
-        text: `Reminder: ${item.input.instruction} (sent without MiPi: ${notice.text.replace(/\.$/, "")}).`,
+        text: withLine(
+          changed,
+          destination,
+          `Reminder: ${item.input.instruction} (sent without MiPi: ${notice.text.replace(/\.$/, "")}).`,
+        ),
       });
       continue;
     }
@@ -1166,20 +1613,25 @@ export async function reconcileAnswers(
         first: item.input.submissionId,
         reason: item.record.reason,
         ...(notice === undefined ? {} : { notice: notice.text }),
-        ...(item.source === "proactive" ? { reminder: subjectOf(item.input) } : {}),
+        ...(item.source === "proactive" ? { reminder: shownName(item.input) } : {}),
+        ...(changed === undefined ? {} : { changed }),
       });
     }
   }
-  for (const { destination, first, reason, notice, reminder } of failures.values()) {
+  for (const { destination, first, reason, notice, reminder, changed } of failures.values()) {
     await send(destination, {
       id: `unanswered:${first}:${keyOf(destination)}`,
-      text:
+      text: withLine(
+        changed,
+        destination,
         notice ??
-        (reminder === undefined
-          ? `I couldn't answer that (${reason}). Send it again to retry.`
-          : `${reminder} couldn't run (${reason}).`),
+          (reminder === undefined
+            ? `I couldn't answer that (${reason}). Send it again to retry.`
+            : `${reminder} couldn't run (${reason}).`),
+      ),
     });
   }
+  for (const { items, changed } of cutShort.values()) await tellRest(changed, items);
 
   const done = new Set(settled.map((item) => item.input.submissionId));
   const botIds = settled.flatMap((item) =>
@@ -1187,13 +1639,26 @@ export async function reconcileAnswers(
   );
   if (botIds.length > 0) {
     const hops = await tx.doc(BotHops);
-    for (const id of botIds) delete hops[id];
+    const starters = await tx.doc(BotWorkStarters);
+    for (const id of botIds) {
+      delete hops[id];
+      delete starters[id];
+    }
   }
   for (const { source, ids } of settledDirect) await source.clearSettled(tx, ids);
   proactive.pending = keptPending;
   proactive.runs = proactive.runs.filter((entry) => !groups.has(entry.answer));
   proactive.stopped = proactive.stopped.filter(({ submissionId }) => !done.has(submissionId));
   proactive.toolErrors = proactive.toolErrors.filter(({ submissionId }) => !done.has(submissionId));
+  // Told now, or of an input nobody waits for: only what a run still going noted stays.
+  if (noted.changes.length > 0) {
+    const waiting = new Set(keptPending.map(({ submissionId }) => submissionId));
+    noted.changes = noted.changes.filter(({ inputs }) => inputs.some((id) => waiting.has(id)));
+  }
+  // Data only, so it shows at once, also while the next run goes on, and changes nothing the model sees.
+  for (const { conversationId, data } of entries) {
+    await tx.appendEntry(conversationId, { kind: RUN_CHANGES_KIND, data });
+  }
   return true;
 }
 

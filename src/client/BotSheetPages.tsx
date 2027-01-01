@@ -28,12 +28,15 @@ interface PageProps {
 export function PickRow({
   title,
   detail,
+  swatch,
   on,
   disabled = false,
   onPick,
 }: {
   readonly title: ReactNode;
   readonly detail?: string | undefined;
+  /** A dot of this color before the title. */
+  readonly swatch?: string;
   readonly on: boolean;
   readonly disabled?: boolean;
   readonly onPick: () => void;
@@ -48,6 +51,9 @@ export function PickRow({
         if (!on) onPick();
       }}
     >
+      {swatch === undefined ? null : (
+        <span className="pick-swatch" style={{ background: swatch }} aria-hidden="true" />
+      )}
       <span className="ui-row-text">
         <span className="ui-row-title">{title}</span>
         {detail === undefined ? null : <small className="ui-row-detail">{detail}</small>}

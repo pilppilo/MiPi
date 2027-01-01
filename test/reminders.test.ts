@@ -81,7 +81,10 @@ describe("reminders", () => {
       try {
         const root = await agent.harness.root(ctx);
         await (
-          await root.submit({ type: "input", content: "remind me in a minute" }, ctx)
+          await root.submit(
+            { type: "input", requestId: "web:1", content: "remind me in a minute" },
+            ctx,
+          )
         ).wait(ctx);
         const [reminder] = await reminders(agent.harness);
         expect(reminder!.input.destination).toEqual({ kind: "web", conversationId: root.id });
@@ -178,7 +181,9 @@ describe("reminders", () => {
             );
           }
         }, ctx);
-        await (await root.submit({ type: "input", content: "and one more" }, ctx)).wait(ctx);
+        await (
+          await root.submit({ type: "input", requestId: "web:1", content: "and one more" }, ctx)
+        ).wait(ctx);
         const results = (await root.context(ctx)).messages.filter(
           (message) => message.role === "toolResult",
         );
@@ -296,7 +301,10 @@ describe("reminders", () => {
         });
         const conversationId = await boundId(agent.harness);
         const conversation = await agent.harness.conversation(conversationId as never, ctx);
-        await conversation!.submit({ type: "input", content: "remind me from the web" }, ctx);
+        await conversation!.submit(
+          { type: "input", requestId: "web:1", content: "remind me from the web" },
+          ctx,
+        );
         await started.promise;
         // A Telegram message arrives while it runs: read after the tool round, and answered with it (MIPI-157).
         await agent.channel.admit(text(2, "and a question from Telegram"));

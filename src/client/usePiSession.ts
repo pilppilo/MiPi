@@ -20,6 +20,7 @@ import type {
   TaskGraph,
   DailyCapsChange,
   UsageReadout,
+  PlanSummary,
   WorkerSummary,
 } from "../protocol.ts";
 import { webPlatform } from "./platform/web.ts";
@@ -106,6 +107,8 @@ export interface PiSession {
       readonly name: string;
       readonly purpose: string;
       readonly profile: string;
+      /** Its look (MIPI-225), saved with it. Only for an agent with `bot.avatars`. */
+      readonly look?: BotLook;
     },
     onRefusal?: CreationRefusal,
   ): Promise<boolean>;
@@ -138,6 +141,8 @@ export interface PiSession {
   readonly stopping: ReadonlySet<number>;
   /** The work bots are doing for one another (MIPI-157 PR 4), behind `workers`: each parent's, by bot. */
   readonly workers: readonly WorkerSummary[];
+  /** The plans of the open chats, by conversation (MIPI-174), behind `plans`. */
+  readonly plans: ReadonlyMap<number, PlanSummary>;
   /** Ends everything `parentId` has open on the bot, and tells the parent. Failures show on the error line. */
   stopWorker(parentId: number, conversationId: number): Promise<boolean>;
   /** Stop and Send now (MIPI-71), behind `run.control`. Failures show on the error line. */
@@ -193,6 +198,7 @@ export function usePiSession(
     sending,
     stopping: pressed,
     workers,
+    plans,
     jump,
   } = useSyncExternalStore(client.subscribe, client.getState, client.getState);
   const stopping = useMemo(
@@ -245,6 +251,7 @@ export function usePiSession(
     sending,
     stopping,
     workers,
+    plans,
     stopWorker: client.stopWorker,
     setDraft: client.setDraft,
     addToDraft: client.addToDraft,

@@ -24,6 +24,8 @@ export class FakePc implements Requester {
     signal: AbortSignal | undefined,
   ) => Promise<number> = async () => 0;
   openError: string | undefined;
+  /** What a `write` fails with, once the PC was asked: a connection that dropped, or the PC's own refusal. */
+  writeError: Error | undefined;
   reportedSize: number | undefined;
   #next = 1;
   readonly os: string;
@@ -169,6 +171,7 @@ export class FakePc implements Requester {
         return done({ ...scanner.finish() });
       }
       case "write": {
+        if (this.writeError !== undefined) throw this.writeError;
         // Follows links, as the real one does: MiPi must never send a path with one in it.
         const path = json.path as string;
         const existing = this.#nodes.get(path);

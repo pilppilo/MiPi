@@ -17,6 +17,7 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { Harness } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
+import type { MipiExtension } from "../src/agent/extensions.ts";
 import { ChannelBindings } from "../src/agent/conversations.ts";
 import { composeMipi } from "../src/agent/composition.ts";
 import { bindLimitRecorder } from "../src/agent/limits.ts";
@@ -86,6 +87,8 @@ export async function openAgent(
    * a message that arrives while a tool runs: a response held back by the test stands for that round.
    */
   pauses = true,
+  /** Extensions beside the built-in ones, such as Plugs. */
+  extensions: readonly MipiExtension[] = [],
 ): Promise<Agent> {
   const faux = fauxProvider();
   faux.setResponses([...responses]);
@@ -101,6 +104,7 @@ export async function openAgent(
     model: { provider, modelId: "faux-1" },
     extensions: [
       ...BUILT_IN_EXTENSIONS,
+      ...extensions,
       {
         name: "test-plan-limits",
         tier: "optional",
@@ -231,7 +235,16 @@ export async function openAgent(
     },
     restart: async (next = []) => {
       await agent.close();
-      return openAgent(storage, next, disableRetry, planResetAt, watched, webPushEnabled, pauses);
+      return openAgent(
+        storage,
+        next,
+        disableRetry,
+        planResetAt,
+        watched,
+        webPushEnabled,
+        pauses,
+        extensions,
+      );
     },
     close: async () => {
       sources.close();

@@ -24,6 +24,7 @@ import { createBot, createCobot, createSideChat, ensureBots } from "../src/agent
 import { composeMipi } from "../src/agent/composition.ts";
 import { mergeOrigins, readOrigins } from "../src/agent/egress-lock.ts";
 import { Proactive } from "../src/agent/proactive.ts";
+import { Spend } from "../src/agent/spend.ts";
 import type { ExtensionRouteInput } from "../src/agent/routes.ts";
 import { AgentSettings, withOwnOrigin } from "../src/agent/settings.ts";
 import { Vault } from "../src/agent/vault.ts";
@@ -31,6 +32,7 @@ import { BUILT_IN_EXTENSIONS } from "../src/extensions/builtins.ts";
 import { plugsExtension } from "../src/extensions/optional/plugs/index.ts";
 import { readPending } from "../src/extensions/optional/plugs/oauth.ts";
 import { prepareSignIn } from "../src/extensions/optional/plugs/ops.ts";
+import { messageOrigin } from "../src/lib/message-origin.ts";
 import { attemptOf, wakeChat } from "../src/extensions/optional/plugs/wake.ts";
 import { TelegramOutbox } from "../src/doors/telegram/outbox.ts";
 import {
@@ -67,6 +69,8 @@ const ORIGIN = "https://mipi.example";
 const NODCR = "mcp.nodcr.example";
 const NODCR_URL = `https://${NODCR}/mcp`;
 const NODCR_AS = "https://auth.nodcr.example";
+/** Registers every client as its own, for a list of apps MiPi isn't on, as Namecheap does. */
+const LISTED = "https://mcp.listed.example";
 /** Only the older HTTP+SSE transport, a redirect, and a broken server. */
 const LEGACY_URL = "https://mcp.legacy.example/mcp";
 const MOVED_URL = "https://mcp.moved.example/mcp";
@@ -136,6 +140,25 @@ function services() {
         headers: {
           "WWW-Authenticate": `Bearer resource_metadata="https://${NODCR}/.well-known/oauth-protected-resource/mcp"`,
         },
+      });
+    }
+    if (url.origin === LISTED) {
+      if (url.pathname === "/mcp") return new Response("sign in", { status: 401 });
+      if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+        return Response.json({ resource: `${LISTED}/mcp`, authorization_servers: [LISTED] });
+      }
+      if (url.pathname === "/register") {
+        return Response.json(
+          { client_id: "shared", redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] },
+          { status: 201 },
+        );
+      }
+      return Response.json({
+        issuer: LISTED,
+        authorization_endpoint: `${LISTED}/authorize`,
+        token_endpoint: `${LISTED}/token`,
+        registration_endpoint: `${LISTED}/register`,
+        code_challenge_methods_supported: ["S256"],
       });
     }
     if (url.origin === NODCR_AS && url.pathname === "/.well-known/oauth-authorization-server") {
@@ -641,7 +664,7 @@ describe("waking the chat", () => {
     text: "Signing in to the plug Cloud finished. Tell the owner.",
   };
 
-  it("admits to a Telegram chat, sends the plain words there while runs are held, and skips an archived bot", () =>
+  it("admits to a Telegram chat, sends the plain words there while MiPi is paused, and skips an archived bot", () =>
     withAgent("wake", async ({ bot, composition, harness }) => {
       const writer = await bot("Writer");
       const context = {
@@ -667,14 +690,38 @@ describe("waking the chat", () => {
       if (pendingWake !== undefined) {
         expect(pendingWake).toMatchObject({ destination: telegram, label: message.label });
       }
+      // The owner reads MiPi's plain words, as a notice; the model's text stays as it was (MIPI-253).
+      await harness.waitForIdle(ctx);
+      const chat = (await harness.conversation(writer as ConversationId, ctx))!;
+      const { items } = await chat.entries({ order: "ascending" }, 100, undefined, ctx);
+      const woken = items.find((entry) => entry.model?.[0]?.role === "user")!;
+      expect(JSON.stringify(woken.model)).toContain(message.text);
+      expect(messageOrigin({ data: woken.data, text: "" })).toEqual({
+        type: "plug sign-in",
+        style: "notice",
+        parts: [{ from: { name: "Plug sign-in" }, text: message.plain }],
+      });
       // The same return again admits nothing.
       expect(
         await wakeChat(context, { conversationId: writer, destination: telegram }, message),
       ).toBe("already");
 
-      // Runs held (the day's cap is 0): Telegram gets MiPi's plain words, without the model.
+      // The run cap is bot work's (MIPI-213): a wake is admitted at 0, and never counted.
       await harness.commit(async (tx) => {
         (await tx.doc(Proactive)).limit = 0;
+      }, ctx);
+      expect(
+        await wakeChat(
+          context,
+          { conversationId: writer, destination: telegram },
+          { ...message, requestId: "plug:oauth:plg_0000000000000001:t0" },
+        ),
+      ).toBe("admitted");
+      expect((await harness.snapshot(Proactive, ctx))?.cap).toBeUndefined();
+
+      // Paused: Telegram gets MiPi's plain words, without the model.
+      await harness.commit(async (tx) => {
+        (await tx.doc(Spend)).paused = true;
       }, ctx);
       const held = { ...message, requestId: "plug:oauth:plg_0000000000000001:t2" };
       expect(await wakeChat(context, { conversationId: writer, destination: telegram }, held)).toBe(
@@ -1222,6 +1269,19 @@ describe("plug_add with auth auto (MIPI-144)", () => {
         `"Nodcr token" (id ${saved.id}, sent in the Authorization header)`,
       );
       expect(second!.text).not.toContain("nodcr-token-0123456789");
+      expect(await plugs()).toEqual([]);
+    }));
+
+  it("says when a service only signs in to apps on its own list", () =>
+    withAgent("listed-apps", async ({ bot, decide, knowOrigin, plugs, turn }) => {
+      const writer = await bot("Writer");
+      await knowOrigin();
+      const done = await turn(writer, [call("plug_add", { url: `${LISTED}/mcp` })]);
+      await decide("approve");
+      const [result] = await done();
+      expect(result!.isError).toBe(true);
+      expect(result!.text).toMatch(/only signs in to apps on its own list/);
+      expect(result!.text).toMatch(/Don't retry plug_connect/);
       expect(await plugs()).toEqual([]);
     }));
 

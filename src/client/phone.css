@@ -108,7 +108,7 @@
   .drawer-scroll {
     flex: 1;
     min-block-size: 0;
-    padding: calc(var(--safe-top) + 14px) 12px calc(110px + var(--safe-bottom))
+    padding: calc(var(--safe-top) + 6px) 12px calc(110px + var(--safe-bottom))
       calc(12px + var(--safe-left));
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -132,27 +132,27 @@
   .session-sidebar > .drawer-footer {
     display: contents;
   }
+  /* As high as the round buttons of the chat beside it. */
   .session-header {
-    padding: 0 12px 14px;
+    block-size: 44px;
+    margin-block: 0 8px;
+    padding: 0 12px;
   }
-  .session-header h1 {
-    font-size: 30px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    line-height: 1.2;
+  .session-header .mipi-wordmark {
+    block-size: 26px;
   }
   .session-sidebar .side-row,
   .session-sidebar .bot-link {
-    gap: 14px;
-    min-block-size: 48px;
+    gap: 11px;
+    min-block-size: 42px;
     padding: 0 12px;
-    border-radius: 14px;
-    font-size: 17px;
+    border-radius: 12px;
+    font-size: 16px;
   }
-  .session-sidebar .side-row > svg {
+  .session-sidebar :is(.side-row, .side-chats .bot-link) > svg {
     inline-size: 22px;
     block-size: 22px;
-    margin-inline: 4px;
+    margin-inline: -3.5px 9.5px;
     color: var(--muted);
   }
   .session-sidebar .side-row[aria-current="page"] > svg {
@@ -166,33 +166,39 @@
     background: var(--press);
     transform: none;
   }
+  .session-sidebar .bot-needs-you {
+    font-size: 13px;
+  }
   .session-sidebar .bot-mark {
-    inline-size: 30px;
-    block-size: 30px;
+    inline-size: 28px;
+    block-size: 28px;
+  }
+  .session-sidebar .bot-mark:not(.bot-mark--face) {
+    inline-size: 24px;
+    block-size: 24px;
   }
   .session-sidebar .bot-mark-face {
-    font-size: 15px;
+    font-size: 12px;
   }
   .session-sidebar .side-heading {
-    margin-block: 18px 4px;
+    min-block-size: 0;
+    margin-block: 14px 3px;
     padding-inline: 12px;
   }
   .session-sidebar .side-heading h2 {
-    font-size: 15px;
+    font-size: 13px;
     font-weight: 400;
   }
   .conversation-list ul {
     gap: 0;
   }
   .conversation-list .bot-cobots {
-    margin: 0;
-    padding: 0;
-    border: 0;
+    --branch: 26px;
   }
   .session-sidebar .bot-cobots .bot-link {
-    min-block-size: 44px;
-    padding-inline-start: 56px;
-    font-size: 16px;
+    min-block-size: 36px;
+    padding-inline-start: 51px;
+    font-size: 15px;
   }
   .session-sidebar :is(.bot-cobots, .side-chats) .bot-link {
     color: var(--ink);
@@ -421,9 +427,17 @@
     padding: 0 16px 0 10px;
     border-radius: 22px;
   }
+  /* A cobot or a side chat has no mark: its name sits in the middle. */
+  .title-pill:not(:has(.bot-mark)) {
+    padding-inline-start: 16px;
+  }
   .title-pill .bot-mark {
     inline-size: 26px;
     block-size: 26px;
+  }
+  .title-pill .bot-mark--face {
+    inline-size: 32px;
+    block-size: 32px;
   }
   .title-pill .bot-mark-face {
     font-size: 13px;
@@ -482,6 +496,10 @@
     inline-size: 60px;
     block-size: 60px;
   }
+  .transcript-start-mark .bot-mark--preview.bot-mark--face {
+    inline-size: 76px;
+    block-size: 76px;
+  }
   .transcript-start-mark .bot-mark--preview .bot-mark-face {
     font-size: 28px;
   }
@@ -497,11 +515,12 @@
     animation: phone-send 0.45s var(--spring);
   }
   .transcript-message,
-  .transcript-message--assistant .markdown {
+  :is(.transcript-message--assistant, .transcript-message--from) .markdown {
     font-size: 17px;
     line-height: 1.5;
   }
-  .transcript-message--user {
+  .transcript-message--user,
+  .transcript-message--from {
     max-inline-size: 82%;
     padding: 10px 16px;
     border-radius: 22px;
@@ -650,6 +669,12 @@
     inline-size: 76px;
     block-size: 76px;
   }
+  /* A face is three quarters as tall as it is wide: wider than a Legacy mark, it looks as large. */
+  .phone-identity .bot-mark--preview.bot-mark--face {
+    inline-size: 92px;
+    block-size: 92px;
+    margin-block-end: -8px;
+  }
   .phone-identity .bot-mark--preview .bot-mark-face {
     font-size: 35px;
   }
@@ -695,21 +720,15 @@
     line-height: 1.45;
     overflow-wrap: anywhere;
   }
-  .bot-sheet-home .detail-tools {
-    padding: 0;
-  }
-  .bot-sheet-home .detail-note {
-    margin: 0;
-    padding: 0;
-    color: var(--ink);
+  .bot-sheet-home > .can-do {
+    margin-block-start: 22px;
+    padding-inline: 18px;
+    border-radius: 24px;
+    background: var(--sheet-group);
+    box-shadow: none;
     font-size: 16px;
   }
-  .bot-sheet-home .tool-chips {
-    margin: 0;
-    padding: 0;
-  }
-  .bot-sheet-home .tool-chips li {
-    background: var(--sheet);
+  .bot-sheet-home > .can-do :is(small, .can-do-off, ul) {
     font-size: 14px;
   }
   /* The first page's bar has no title, so the bot itself sits level with ✕ and the list passes under it. */
@@ -910,12 +929,12 @@
     margin: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    background: light-dark(#ffffff, #323237);
     transform: translateY(var(--from, 0px));
     transition: transform 0.42s var(--spring);
   }
   /* An answer has no bubble in the chat: one spreads under it here. */
   .held-message-preview.transcript-message--assistant {
+    background: light-dark(#ffffff, #323237);
     padding: 12px;
     border-radius: 24px;
   }
