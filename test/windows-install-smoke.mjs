@@ -6,7 +6,15 @@
 // installs pi-env for the current user, so it refuses to run outside CI.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -115,6 +123,21 @@ async function runningAgent(step) {
 }
 
 const launcher = join(data, "launch.js");
+/** Once the task is stopped, the launcher and its watcher end too, and the file they share is gone. */
+async function launcherGone(step) {
+  let left;
+  for (let tries = 0; tries < 20; tries++) {
+    const { code, output } = await powershell(
+      `$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter "Name = 'wscript.exe'" | Where-Object { $_.CommandLine -like '*launch.js*' } | ForEach-Object { $_.ProcessId }`,
+    );
+    assert.equal(code, 0, output);
+    const files = readdirSync(data).filter((name) => /^launch\.js\..*\.tmp$/i.test(name));
+    left = [...output.split(/\s+/).filter(Boolean), ...files];
+    if (left.length === 0) return;
+    await sleep(500);
+  }
+  assert.fail(`${step}: the launcher left ${left.join(", ")}`);
+}
 /** The agent runs through the launcher, with pi-env's own command, and none of its windows shows. */
 async function runsHidden(step) {
   const task = enrollment().service.name;
@@ -156,6 +179,7 @@ try {
     const deadline = Date.now() + 10_000;
     while ((await agents()).length > 0 && Date.now() < deadline) await sleep(200);
     assert.deepEqual(await agents(), [], "the agent outlived its task");
+    await launcherGone("a stop");
     await powershell(`Start-ScheduledTask -TaskName '${task}'`);
     assert.notEqual(await runningAgent("after a stop"), before);
   }
@@ -231,13 +255,14 @@ try {
   assert.notEqual(restored, hiddenAgent);
   assert.equal(enrollment().serverId, id);
 
-  // Stopped first, and from a copy: pi-env 1.11.0 doesn't wait for its agent to exit, and Windows can't delete a program
+  // Stopped first, and from a copy: pi-env 1.12.0 doesn't wait for its agent to exit, and Windows can't delete a program
   // that is running (MIPI-166), with pi-env's own task too.
   const copy = join(process.env.RUNNER_TEMP ?? process.env.TEMP, "pi-env-uninstall.exe");
   copyFileSync(binary, copy);
   rmSync(join(data, "bin", "pi-env.new"), { recursive: true, force: true });
   await powershell(`Stop-ScheduledTask -TaskName '${task}'`);
   for (let tries = 0; tries < 50 && (await agents()).length > 0; tries++) await sleep(200);
+  await launcherGone("before the uninstall");
   const removed = await run(copy, ["uninstall"]);
   assert.equal(removed.code, 0, removed.output);
   assert.match(removed.output, /"stateRemoved":\s*true|"state_removed":\s*true/);
