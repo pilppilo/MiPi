@@ -4,6 +4,7 @@
 import { agentObjectId } from "../../src/lib/identity.ts";
 import latency, {
   Agent as LatencyAgent,
+  Hasher,
   Lifecycle,
   OwnerAuth,
   SharedAgent,
@@ -20,7 +21,7 @@ export class Agent extends LatencyAgent {
   }
 }
 
-export { Lifecycle, OwnerAuth, SharedAgent };
+export { Hasher, Lifecycle, OwnerAuth, SharedAgent };
 
 const real = globalThis.fetch;
 globalThis.fetch = (input, init) => {

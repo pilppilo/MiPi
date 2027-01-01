@@ -1,7 +1,7 @@
 // What only Cloudflare can show about owner sign-in (MDIST-34, MDIST-37, MDIST-39). See "Validating on Cloudflare" in
 // README.md.
 //   node validate.mjs                        rehearses every step locally; deploys nothing
-//   node validate.mjs --deploy <account id>  deploys four throwaway Workers, measures, deletes them
+//   node validate.mjs --deploy <account id>  deploys five throwaway Workers, measures, deletes them
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -22,17 +22,24 @@ import { cookies, openMain, until } from "./latency-lab.mjs";
 import { models, passkeys } from "./owner.mjs";
 import { SETTING } from "./reset.mjs";
 
-const PROFILE = "mdist-34";
+/** `--device` sign-ins only go into the default profile: `LAB_PROFILE=default` uses that one. */
+const PROFILE = process.env.LAB_PROFILE ?? "mdist-34";
 const COMPATIBILITY_DATE = "2026-09-23";
-const CLASSES = ["Agent", "SharedAgent", "OwnerAuth", "Lifecycle"];
+const CLASSES = ["Agent", "SharedAgent", "OwnerAuth", "Lifecycle", "Hasher"];
 const NAMES = {
   shared: "mdist-39-lab-same",
   object: "mdist-39-lab-object",
   worker: "mdist-39-lab-worker",
   signIn: "mdist-39-lab-sign-in",
+  split: "mdist-39-lab-split",
 };
-const LAYOUTS = ["shared", "object", "worker"];
-const LABELS = { shared: "same object", object: "own object", worker: "own Worker" };
+const LAYOUTS = ["shared", "object", "worker", "split"];
+const LABELS = {
+  shared: "same object",
+  object: "own object",
+  worker: "own Worker",
+  split: "own object, hash apart",
+};
 const BURST = 10;
 
 const at = process.argv.indexOf("--deploy");
@@ -146,6 +153,7 @@ async function localLayout(layout) {
         AGENT: own(agentClass(layout)),
         AUTH: layout === "worker" ? far("OwnerAuth", NAMES.signIn) : own("OwnerAuth"),
         FLOW: own("Lifecycle"),
+        ...(layout === "split" ? { HASHER: own("Hasher") } : {}),
       },
     };
     const signIn = {
@@ -297,6 +305,7 @@ async function deployedLayout(layout) {
     own("AGENT", agentClass(layout)),
     own("AUTH", "OwnerAuth"),
     own("FLOW", "Lifecycle"),
+    ...(layout === "split" ? [own("HASHER", "Hasher")] : []),
   ];
   // The address isn't known before the first deploy, and `/flow` needs it.
   let address = deploy(name, { bindings: local, layout });
@@ -411,7 +420,13 @@ async function underLoad(target, layout, chat, suffix, roundTrip) {
     count("refused (429)", answers.filter(({ status }) => status === 429).length);
     const other = answers.filter(({ status }) => status !== 401 && status !== 429);
     count("other answers", other.length);
-    shares.push({ step, during: during.length, turns: turns.length, other: other.length });
+    shares.push({
+      step,
+      during: during.length,
+      turns: turns.length,
+      other: other.length,
+      refused: answers.filter(({ status }) => status === 429).length,
+    });
   };
 
   const volleys = [];
@@ -437,11 +452,17 @@ async function underLoad(target, layout, chat, suffix, roundTrip) {
   await Promise.all(floods);
   tally("chat turn, during a steady flood", flooded, floodAnswers);
 
-  for (const { step, during, turns, other } of shares) {
+  for (const { step, during, turns, other, refused } of shares) {
     const name = `${LABELS[layout]}: ${step}${suffix}`;
     if (other > 0) finding("MDIST-39", name, false, `${other} attempts got neither 401 nor 429`);
     else if (during * 2 < turns)
       finding("MDIST-39", name, undefined, `a hash ran during only ${during} of ${turns} turns`);
+    // Of ten at once all but the first should be refused. With the hash in the sign-in object that failed on Cloudflare.
+    if (!step.endsWith("volley")) continue;
+    const gate = `${LABELS[layout]}: one password at a time${suffix}`;
+    const detail = `${refused} of ${turns * BURST} refused`;
+    if (layout === "split") finding("MDIST-39", gate, refused >= (turns * BURST) / 2, detail);
+    else saw("MDIST-39", gate, detail);
   }
 }
 
@@ -575,6 +596,38 @@ async function revocation(target, layout, mode, failing) {
   await switches(target, "check?mode=connection");
 }
 
+/** MDIST-39: whether a chat still gets what other chats cause once its session has ended. It sends nothing itself. */
+async function pushed(target, layout, failing) {
+  const signIn = async () => cookies(await password(target, layout, "password sign-in"));
+  const cookie = await signIn();
+  const ended = await chatAt(target, cookie);
+  const other = await chatAt(target, await signIn());
+  const makeBot = async () => {
+    const { name, command } = ghost();
+    other.socket.send(command);
+    await until("the other chat's answer", () =>
+      other.socket.events.some((event) => event.requestId === command.requestId && event.ok),
+    );
+    return name;
+  };
+  const got = (name) => JSON.stringify(ended.socket.events).includes(name);
+  // Without this, never getting anything would show nothing.
+  const before = await makeBot();
+  await until("the update to reach a signed-in chat", () => got(before));
+  if (failing) await switches(target, "deafen?times=3");
+  assert.equal((await auth(target, layout, "sign out", "/sign-out", {}, { cookie })).status, 200);
+  const after = await makeBot();
+  await pause(deployed ? 1_000 : 100);
+  const reached = got(after);
+  await until("the chat to close", () => ended.socket.closed !== undefined, 60_000);
+  other.socket.end();
+  saw(
+    "MDIST-39",
+    `${LABELS[layout]}${failing ? ", delivery failing" : ""}: an update made after sign-out`,
+    reached ? "reached the signed-out chat" : "did not reach the signed-out chat",
+  );
+}
+
 /** MDIST-37: a value saved in the settings reaches the object that decides, and ends what came before. */
 async function reset(target) {
   const flow = (step, path, body, headers) =>
@@ -684,11 +737,12 @@ try {
       console.log(`latency round ${round + 1}: ${LABELS[layout]}`);
     }
   // The control can't close chats.
-  for (const layout of ["object", "worker"]) {
+  for (const layout of ["object", "worker", "split"]) {
     await control(targets[layout], layout);
     await ignoredClose(targets[layout], layout);
     for (const mode of ["connection", "message"])
       for (const failing of [false, true]) await revocation(targets[layout], layout, mode, failing);
+    for (const failing of [false, true]) await pushed(targets[layout], layout, failing);
   }
   await reset(targets.object);
   if (deployed) await pause(15_000);

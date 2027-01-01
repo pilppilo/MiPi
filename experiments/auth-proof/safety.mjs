@@ -214,6 +214,49 @@ test("the installation is limited over all addresses, and a passkey still gets i
   await lab.stop();
 });
 
+test("with the hash in an object of its own, sign-in goes on answering while a password is checked", async () => {
+  const lab = await installation(LOOSE, { hasher: true });
+  const at = lab.at("separate");
+  const cookie = cookieOf(await at.claim());
+  const order = [];
+  const done = (name) => (response) => (order.push(name), response);
+  const slow = at.signIn(owner.password, { "x-lab-hasher": "1500" }).then(done("password"));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const session = await at.auth("/get-session", undefined, { cookie }).then(done("session"));
+  assert.equal((await session.json()).user.email, owner.email);
+  const second = await at.signIn().then(done("second password"));
+  assert.equal(second.status, 429, "one at a time still holds");
+  assert.equal((await slow).status, 200);
+  assert.deepEqual(order, ["session", "second password", "password"]);
+  assert.equal((await at.signIn("wrong password")).status, 401);
+  await lab.stop();
+});
+
+test("a hasher that crashes or never answers lets nobody in, and the next password is checked", async () => {
+  const lab = await installation(LOOSE, { hasher: true, hashMs: 1_000 });
+  const at = lab.at("separate");
+  const cookie = cookieOf(await at.claim());
+  for (const how of ["crash", "4000"]) {
+    const failed = await at.signIn(owner.password, { "x-lab-hasher": how });
+    assert.ok(failed.status >= 500, `${how}: ${failed.status}`);
+    assert.equal(cookieOf(failed), "", `${how}: no session`);
+    assert.equal((await at.auth("/get-session", undefined, { cookie })).status, 200);
+    assert.equal((await at.signIn()).status, 200, `after ${how}`);
+  }
+  await lab.stop();
+});
+
+test("a claim whose hasher crashes leaves nothing behind, and can be tried again", async () => {
+  const lab = await installation(LOOSE, { hasher: true });
+  const at = lab.at("separate");
+  const failed = await at.claim({ "x-lab-hasher": "crash" });
+  assert.ok(failed.status >= 500, String(failed.status));
+  assert.equal((await at.signIn()).status, 403, "still unclaimed");
+  assert.equal((await at.claim()).status, 200);
+  assert.equal((await at.signIn()).status, 200);
+  await lab.stop();
+});
+
 test("one password is checked at a time, and a slow sender holds nothing", async (t) => {
   const lab = await installation();
   const at = lab.at("separate");
