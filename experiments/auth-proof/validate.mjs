@@ -65,10 +65,21 @@ const LIMITS = { address: wide, installation: wide, challenge: wide, pending: 50
 const samples = [];
 const findings = [];
 const record = (step, layout, value, unit = "ms") => samples.push({ step, layout, value, unit });
+/**
+ * `passed` is undefined when the run couldn't tell: then it exits with 2, so nothing unproven reads as a pass. A failure
+ * exits with 1, and wins.
+ */
 const finding = (issue, name, passed, detail = "") => {
-  findings.push({ issue, name, passed, detail });
-  console.log(`${passed ? "ok  " : "FAIL"} ${issue} ${name}${detail && `: ${detail}`}`);
-  if (!passed) process.exitCode = 1;
+  findings.push({ issue, name, passed: passed ?? null, detail });
+  const word = passed === undefined ? "????" : passed ? "ok  " : "FAIL";
+  console.log(`${word} ${issue} ${name}${detail && `: ${detail}`}`);
+  if (passed === false) process.exitCode = 1;
+  else if (passed === undefined) process.exitCode ||= 2;
+};
+/** What the run saw and no expectation rests on. */
+const saw = (issue, name, detail) => {
+  findings.push({ issue, name, detail });
+  console.log(`saw  ${issue} ${name}: ${detail}`);
 };
 
 // ---- What is deployed ----
@@ -259,14 +270,23 @@ function deploy(name, { bindings, address = "https://unknown.test", layout = "ob
 function removeAll() {
   for (const tail of tails) tail.kill();
   // The Worker that is bound to another one first.
-  for (const name of [...made].toReversed()) {
-    const gone = wrangler(["delete", name, "--force"], { stdio: "inherit" });
-    if (gone.status !== 0)
-      console.error(
-        `\nNOT DELETED, unless it never got there. Run: wrangler delete ${name} --profile ${PROFILE}`,
-      );
-    else made.delete(name);
-  }
+  for (const name of [...made].toReversed())
+    wrangler(["delete", name, "--force"], { stdio: "inherit" });
+  if (made.size === 0) return;
+  // Asked of the account, not taken from what `delete` said. One that can't be asked about counts as left.
+  const left = Object.values(NAMES).filter((name) => {
+    try {
+      return hasWorker(name);
+    } catch {
+      return true;
+    }
+  });
+  made.clear();
+  if (left.length === 0) return console.log("Checked: none of the lab's Workers is left.");
+  process.exitCode = 1;
+  console.error(
+    `\nNOT DELETED, or not checked: ${left.join(", ")}\nFor each: pnpm exec wrangler delete <name> --force --profile ${PROFILE}\nThen look under Workers & Pages in the dashboard.`,
+  );
 }
 
 async function deployedLayout(layout) {
@@ -355,6 +375,76 @@ const password = (target, layout, step, value = owner.password) =>
 
 const chatAt = (target, cookie) => openMain(target, cookie, { headers: { origin, ...lab() } });
 
+const switches = async (target, path) => {
+  const response = await fetch(`${target.base}/lab/${path}`, { headers: lab() });
+  assert.ok(response.ok, `/lab/${path}: ${response.status}`);
+  return response.status === 204 ? undefined : response.json();
+};
+
+const wrongPassword = async (target, layout, step) => {
+  const sent = performance.now();
+  const answer = await password(target, layout, step, "not-the-password");
+  return { sent, at: performance.now(), status: answer.status };
+};
+/**
+ * Whether a hash was still being made when the chat had sent its turn, as far as the client can tell: a hashed attempt
+ * (401) that was sent before the turn ended and answered more than a round trip after it began.
+ */
+const overlapped = (answers, from, to, roundTrip) =>
+  answers.some(({ sent, at, status }) => status === 401 && sent < to && at > from + roundTrip);
+
+/** Chat turns while others try passwords, and proof from the answers that hashing went on meanwhile. */
+async function underLoad(target, layout, chat, suffix, roundTrip) {
+  const shares = [];
+  const turn = async (step, answersSoFar) => {
+    const from = performance.now();
+    const ms = await chat.turn();
+    return { step, ms, from, to: performance.now(), answersSoFar };
+  };
+  const tally = (step, turns, answers) => {
+    const during = turns.filter((one) => overlapped(answers, one.from, one.to, roundTrip));
+    for (const one of turns) record(step + suffix, layout, one.ms);
+    for (const one of during) record(`${step}, a hash running${suffix}`, layout, one.ms);
+    const count = (name, value) => record(`${step}: ${name}${suffix}`, layout, value, "count");
+    count("turns with a hash running", during.length);
+    count("hashed (401)", answers.filter(({ status }) => status === 401).length);
+    count("refused (429)", answers.filter(({ status }) => status === 429).length);
+    const other = answers.filter(({ status }) => status !== 401 && status !== 429);
+    count("other answers", other.length);
+    shares.push({ step, during: during.length, turns: turns.length, other: other.length });
+  };
+
+  const volleys = [];
+  const volleyAnswers = [];
+  for (let n = 0; n < TURNS; n++) {
+    const volley = Array.from({ length: BURST }, () => wrongPassword(target, layout, "volley"));
+    // So the attempts are there before the turn is: new connections take a few round trips.
+    await pause(Math.max(5, 3 * roundTrip));
+    volleys.push(await turn("chat turn, during a volley"));
+    volleyAnswers.push(...(await Promise.all(volley)));
+  }
+  tally("chat turn, during a volley", volleys, volleyAnswers);
+
+  let flooding = true;
+  const floodAnswers = [];
+  const floods = Array.from({ length: 2 }, async () => {
+    while (flooding) floodAnswers.push(await wrongPassword(target, layout, "steady flood"));
+  });
+  await pause(Math.max(5, 3 * roundTrip));
+  const flooded = [];
+  for (let n = 0; n < TURNS; n++) flooded.push(await turn("chat turn, during a steady flood"));
+  flooding = false;
+  await Promise.all(floods);
+  tally("chat turn, during a steady flood", flooded, floodAnswers);
+
+  for (const { step, during, turns, other } of shares) {
+    const name = `${LABELS[layout]}: ${step}${suffix}`;
+    if (other > 0) finding("MDIST-39", name, false, `${other} attempts got neither 401 nor 429`);
+    else if (during * 2 < turns)
+      finding("MDIST-39", name, undefined, `a hash ran during only ${during} of ${turns} turns`);
+  }
+}
+
 /** MDIST-39: ordinary chat while others sign in, and what session checks cost. */
 async function latency(target, layout) {
   const claimed = await auth(target, layout, "claim", "/sign-up/email", owner, {
@@ -364,41 +454,68 @@ async function latency(target, layout) {
   const signedIn = await password(target, layout, "password sign-in");
   assert.equal(signedIn.status, 200, signedIn.text);
   const cookie = cookies(signedIn);
+  const checks = [];
   for (let n = 0; n < CHECKS; n++) {
     const answer = await auth(target, layout, "valid session", "/get-session", undefined, {
       cookie,
     });
     assert.equal(answer.status, 200);
+    checks.push(answer.wall);
     record("valid session", layout, answer.wall);
   }
-  const chat = await chatAt(target, cookie);
-  await chat.turn();
-  for (let n = 0; n < TURNS; n++) record("message round trip, idle", layout, await chat.ping());
-  for (let n = 0; n < TURNS; n++) record("chat turn, idle", layout, await chat.turn());
-  for (let n = 0; n < TURNS; n++) {
-    const volley = Array.from({ length: BURST }, () =>
-      password(target, layout, "volley", "not-the-password"),
-    );
-    await pause(5);
-    record("chat turn, during a volley", layout, await chat.turn());
-    const answers = await Promise.all(volley);
-    assert.ok(answers.every(({ status }) => status === 401 || status === 429));
-    record(
-      "hashes per volley",
-      layout,
-      answers.filter(({ status }) => status === 401).length,
-      "count",
-    );
+  const roundTrip = median(checks.toSorted((a, b) => a - b));
+  // The control has no object to ask, and the choice is made for layouts that do.
+  for (const mode of layout === "shared" ? ["connection"] : ["connection", "message"]) {
+    if (layout !== "shared") await switches(target, `check?mode=${mode}`);
+    const suffix = mode === "message" ? ", checked each message" : "";
+    const chat = await chatAt(target, cookie);
+    await chat.turn();
+    for (let n = 0; n < TURNS; n++)
+      record(`message round trip, idle${suffix}`, layout, await chat.ping());
+    for (let n = 0; n < TURNS; n++) record(`chat turn, idle${suffix}`, layout, await chat.turn());
+    await underLoad(target, layout, chat, suffix, roundTrip);
+    chat.socket.end();
   }
-  let flooding = true;
-  const flood = (async () => {
-    while (flooding) await password(target, layout, "steady flood", "not-the-password");
-  })();
-  for (let n = 0; n < TURNS; n++)
-    record("chat turn, during a steady flood", layout, await chat.turn());
-  flooding = false;
-  await flood;
+  if (layout !== "shared") await switches(target, "check?mode=connection");
+}
+
+// Its own request id each time: the agent refuses one it has seen, which would look like a dropped command.
+const ghost = () => {
+  const name = `Ghost ${crypto.randomUUID().slice(0, 8)}`;
+  return {
+    name,
+    command: {
+      type: "bot.create",
+      requestId: `ghost-${crypto.randomUUID()}`,
+      name,
+      purpose: "Must not exist",
+      profile: "default",
+    },
+  };
+};
+/** Whether a command from a chat that should no longer count was carried out, as a new sign-in sees it. */
+async function carriedOut(target, layout, name) {
+  const cookie = cookies(await password(target, layout, "password sign-in"));
+  const fresh = await openChat(`${target.base}/chat?step=look`, cookie, {
+    headers: { origin, ...lab() },
+  });
+  await until("a snapshot", () => fresh.events.some((event) => event.type === "session.snapshot"));
+  const seen = JSON.stringify(fresh.events.find((event) => event.type === "session.snapshot"));
+  fresh.end();
+  return seen.includes(name);
+}
+
+/** A signed-in chat can carry the command out. Without that, its never being carried out would show nothing. */
+async function control(target, layout) {
+  const cookie = cookies(await password(target, layout, "password sign-in"));
+  const chat = await openMain(target, cookie, { headers: { origin, ...lab() } });
+  const { name, command } = ghost();
+  chat.socket.send(command);
+  await until("the answer", () =>
+    chat.socket.events.some((event) => event.requestId === command.requestId),
+  );
   chat.socket.end();
+  assert.ok(await carriedOut(target, layout, name), `${LABELS[layout]}: the command doesn't work`);
 }
 
 /** MDIST-34: a chat that ignores its close, after the agent had time to hibernate. */
@@ -406,25 +523,56 @@ async function ignoredClose(target, layout) {
   const signedIn = await password(target, layout, "password sign-in");
   const cookie = cookies(signedIn);
   const stubborn = await openMain(target, cookie, { headers: { origin, ...lab() }, polite: false });
+  const before = await switches(target, "dropped");
   assert.equal((await auth(target, layout, "sign out", "/sign-out", {}, { cookie })).status, 200);
   await until("the chat is told to close", () => stubborn.socket.closed === 4401);
   await pause(IDLE_MS);
-  const name = `Ghost ${crypto.randomUUID().slice(0, 8)}`;
-  stubborn.socket.send({ type: "bot.create", requestId: "ghost", name, purpose: "Must not exist" });
+  const { name, command } = ghost();
+  stubborn.socket.send(command);
   await pause(2_000);
+  const after = await switches(target, "dropped");
   stubborn.socket.end();
-  const other = cookies(await password(target, layout, "password sign-in"));
-  const fresh = await openChat(`${target.base}/chat?step=look`, other, {
-    headers: { origin, ...lab() },
-  });
-  await until("a snapshot", () => fresh.events.some((event) => event.type === "session.snapshot"));
-  const made = JSON.stringify(fresh.events.find((event) => event.type === "session.snapshot"));
-  fresh.end();
+  // Only the object knows whether the message got there: writing to a dead connection looks like success.
+  const arrived = after.count > before.count;
+  const restarted = after.boot !== before.boot;
+  const made = await carriedOut(target, layout, name);
+  const passed = made ? false : arrived && (restarted || !deployed) ? true : undefined;
   finding(
     "MDIST-34",
     `${LABELS[layout]}: what a signed-out client sends after ${IDLE_MS / 1000} s is dropped`,
-    !made.includes(name),
+    passed,
+    made
+      ? "it was carried out"
+      : !arrived
+        ? "nothing reached the object, so the connection was gone and the drop is untested"
+        : `it arrived and was dropped; the object ${restarted ? "had started over" : "had not started over, so hibernation isn't shown"}`,
   );
+}
+
+/** MDIST-39: a command sent as soon as sign-out is answered, checked at connection or with each message. */
+async function revocation(target, layout, mode, failing) {
+  await switches(target, `check?mode=${mode}`);
+  const cookie = cookies(await password(target, layout, "password sign-in"));
+  const chat = await openMain(target, cookie, { headers: { origin, ...lab() } });
+  // The agent refuses this many closes, so the chat stays open for several seconds.
+  if (failing) await switches(target, "deafen?times=3");
+  assert.equal((await auth(target, layout, "sign out", "/sign-out", {}, { cookie })).status, 200);
+  const out = performance.now();
+  const { name, command } = ghost();
+  chat.socket.send(command);
+  await until("the chat to close", () => chat.socket.closed !== undefined, 60_000);
+  assert.equal(chat.socket.closed, 4401, JSON.stringify(chat.socket.events.at(-1)));
+  const label = `${LABELS[layout]}, ${mode === "message" ? "each message" : "at connection"}${failing ? ", delivery failing" : ""}`;
+  record(`sign-out until closed: ${label}`, layout, performance.now() - out);
+  chat.socket.end();
+  await pause(2_000);
+  const made = await carriedOut(target, layout, name);
+  const answer = chat.socket.events.find((event) => event.requestId === command.requestId);
+  assert.ok(made || !answer || answer.ok, `refused for another reason: ${JSON.stringify(answer)}`);
+  const what = "a command sent right after sign-out";
+  if (mode === "message") finding("MDIST-39", `${label}: ${what} is refused`, !made);
+  else saw("MDIST-39", `${label}: ${what}`, made ? "carried out" : "not carried out");
+  await switches(target, "check?mode=connection");
 }
 
 /** MDIST-37: a value saved in the settings reaches the object that decides, and ends what came before. */
@@ -438,6 +586,7 @@ async function reset(target) {
     const asked = await flow("ask", "/reset/ask", {});
     assert.equal(asked.status, 200, asked.text);
     const proof = { cookie: cookies(asked), "x-enroll": "reset" };
+    const from = performance.now() - asked.wall;
     phone = device(new URL(target.address).hostname, target.address);
     const started = performance.now();
     await target.saveSecret(JSON.parse(asked.text).value);
@@ -471,6 +620,10 @@ async function reset(target) {
       done.status === 204,
       `${seconds.toFixed(1)} s, ${pending} pending answers`,
     );
+    const cookie = await signIn();
+    // From asking to being signed in with the new passkey. A person's own time to copy and click is not in it.
+    record(`reset: ${label}, asked to signed in`, "object", (performance.now() - from) / 1000, "s");
+    return cookie;
   };
   const signIn = async () => {
     const offer = await flow("sign-in options", "/api/auth/passkey/generate-authenticate-options");
@@ -485,8 +638,7 @@ async function reset(target) {
     return cookies(done);
   };
 
-  await round("first setup");
-  const before = await signIn();
+  const before = await round("first setup");
   assert.equal((await flow("devices", "/devices", undefined, { cookie: before })).status, 200);
   await round("reset with a signed-in browser");
   const after = await flow("devices", "/devices", undefined, { cookie: before });
@@ -496,7 +648,6 @@ async function reset(target) {
     after.status === 403,
     String(after.status),
   );
-  await signIn();
 }
 
 // ---- Running it ----
@@ -507,19 +658,24 @@ const interrupted = () => {
   process.exit(1);
 };
 
+const targets = {};
 try {
   if (deployed) {
     await confirmAccount();
     process.once("SIGINT", interrupted);
     // `reset-cli.mjs` relies on this failing, so that a mistyped name can't make a new Worker.
     const missing = wrangler(["secret", "list", "--name", "mdist-37-no-such-worker"]);
+    // Any other failure, a network error say, shows nothing.
+    const refused = /Worker "mdist-37-no-such-worker"[^\n]*not found/.test(
+      missing.stdout + missing.stderr,
+    );
     finding(
       "MDIST-37",
       "real Wrangler refuses to list the secrets of a missing Worker",
-      missing.status !== 0,
+      missing.status === 0 ? false : refused ? true : undefined,
+      refused ? "" : (missing.stderr ?? "").trim().split("\n")[0],
     );
   }
-  const targets = {};
   for (const layout of LAYOUTS)
     targets[layout] = await (deployed ? deployedLayout(layout) : localLayout(layout));
   for (let round = 0; round < ROUNDS; round++)
@@ -528,15 +684,20 @@ try {
       console.log(`latency round ${round + 1}: ${LABELS[layout]}`);
     }
   // The control can't close chats.
-  for (const layout of ["object", "worker"]) await ignoredClose(targets[layout], layout);
+  for (const layout of ["object", "worker"]) {
+    await control(targets[layout], layout);
+    await ignoredClose(targets[layout], layout);
+    for (const mode of ["connection", "message"])
+      for (const failing of [false, true]) await revocation(targets[layout], layout, mode, failing);
+  }
   await reset(targets.object);
-  for (const target of Object.values(targets)) await target.stop();
   if (deployed) await pause(15_000);
 } catch (error) {
   console.error(error);
   process.exitCode = 1;
 } finally {
   process.removeListener("SIGINT", interrupted);
+  for (const target of Object.values(targets)) await target.stop();
   if (deployed) removeAll();
 
   const events = eventsFrom(log);

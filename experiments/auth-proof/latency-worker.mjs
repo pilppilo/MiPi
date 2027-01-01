@@ -16,8 +16,11 @@ export class Agent extends ChatAgent {
   live(session) {
     return owner(this.env).live(session);
   }
+  checksEachMessage() {
+    return this.env.CHECK === "message";
+  }
   async webSocketMessage(socket, message) {
-    if (this.env.CHECK === "message") {
+    if (this.checksEachMessage()) {
       const tag = this.ctx.getTags(socket).find((name) => name.startsWith(TAG));
       if (tag === undefined || !(await this.live(tag.slice(TAG.length))))
         return socket.close(SIGNED_OUT, "Signed out");

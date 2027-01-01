@@ -173,6 +173,8 @@ const sessionTag = (session) => `session:${session}`;
 export class Agent extends MipiAgent {
   static #opening = new AsyncLocalStorage();
   #deaf = 0;
+  /** New with each start of the object, so a test can tell whether it started over. */
+  #boot = randomBytes(8).toString("hex");
   /** Channels that fail, and how often still. */
   #muted = new Map();
   /** The stand-in Vault's key, for each session that unlocked it. */
@@ -273,8 +275,15 @@ export class Agent extends MipiAgent {
    * here, where MipiAgent would carry it out.
    */
   async webSocketMessage(socket, message) {
-    if (socket.readyState !== WebSocket.READY_STATE_OPEN) return;
+    if (socket.readyState !== WebSocket.READY_STATE_OPEN) {
+      this.#lab("dropped", "INSERT INTO @ VALUES (?, ?)", this.#boot, "");
+      return;
+    }
     await super.webSocketMessage(socket, message);
+  }
+  /** How many messages of closed chats arrived and were dropped, and which start of the object this is. */
+  dropped() {
+    return { boot: this.#boot, count: this.#lab("dropped", "SELECT * FROM @").length };
   }
   /** The next `times` calls to `endSessions` fail. */
   deafen(times) {

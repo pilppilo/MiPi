@@ -184,7 +184,7 @@ One ownership check (`reset.mjs`) serves the first setup, a lost sign-in, a chan
 
 ## Where sign-in lives (MDIST-39)
 
-**Give sign-in a Durable Object of its own, in MiPi's own Worker. Don't give it a Worker of its own yet.** Check the session when a chat connects and close the chat when the session ends, not on every message. The reasons are safety ones, proven here. Whether an object of its own keeps chat responsive during a password burst **can only be measured on Cloudflare**.
+**Give sign-in a Durable Object of its own, in MiPi's own Worker. Don't give it a Worker of its own yet.** Close a chat when its session ends, in either case. **Whether to also check the session with every message is open:** checking only at connection leaves a signed-out chat able to act until the close arrives. The case for its own object is about safety, proven here. Whether it keeps chat responsive during a password burst **can only be measured on Cloudflare**.
 
 ```sh
 node latency.mjs                                          # 10 rounds, writes latency-results.json
@@ -217,7 +217,12 @@ CPU is what the whole local workerd process used, per call, over batches of five
 - **Locally, the layout makes no difference to the stall.** One local workerd runs all of it on one thread. Only the second process escapes it.
 - **The gate works, but doesn't remove the stall.** Two of the ten in every volley were hashed, and the chat waited for both. A steady stranger got about four hashes a second until the installation's limit would stop them. That limit times the hash time is the most one window can take: 20 a minute would be about 5 seconds of one thread (an estimate).
 - **A lighter hash shortens the stall and weakens the hash.** With Better Auth's own (N=16384, r=16, p=1; 83 ms CPU) a volley cost 180 to 184 ms and a steady flood 97 ms (`latency-results-default.json`). The limits and the one-at-a-time gate were the same.
-- **Checking every message** added no delay that stands out from the noise (a message round trip 0.9 to 1.1 ms in the object, 0.8 to 0.9 ms in the Worker).
+- **Checking every message** added no delay that stands out from the noise (a message round trip 0.9 to 1.1 ms in the object, 0.8 to 0.9 ms in the Worker), with nobody signing in.
+
+**Checked at connection or with every message.** Sign-out deletes the session first and tells the agent just after. With that made to fail three times, which kept a chat open for about 7 seconds, a command from it was **carried out** when the session is checked only at connection, and refused when every message is checked (`validate.mjs`, local). With delivery working, neither carried it out. Retries back off up to 5 minutes, so the gap can be longer. Checking every message has two limits:
+
+- It refuses what the chat sends, not what the agent pushes to it. Updates still reach that chat until it is closed.
+- The agent has to ask the sign-in object, which may be busy hashing. So it may bring back the stall that an object of its own would avoid. This is an inference; local workerd can't show it.
 
 **Calls between objects,** counted from the code:
 
@@ -246,11 +251,13 @@ node validate.mjs --deploy <account id>  # deploys four throwaway Workers, measu
 
 **Only on the owner's word.** It needs the same disposable Free account and `mdist-34` Wrangler sign-in as "Free plan cost". It stops if the account has a MiPi in it, asks for a typed yes, and deletes the Workers at the end, also after an error or Ctrl+C. Every request needs a random key. The model is a script inside the Worker, so no provider key is needed. The local rehearsal passes and `wrangler deploy --dry-run` accepts the upload; **the deployed path has never run.**
 
-| Issue    | What it answers                                                                                                                                          |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| MDIST-39 | Chat turns during volleys and floods in all three layouts on Cloudflare, and sampled CPU                                                                 |
-| MDIST-34 | CPU of a session check, which has never been measured; whether a signed-out chat client is still ignored after 90 idle seconds, long enough to hibernate |
-| MDIST-37 | Whether real Wrangler refuses to list the secrets of a missing Worker; how long a saved value takes to roll out; that a reset ends the earlier session   |
+| Issue    | What it answers                                                                                                                                                                                                                                     |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MDIST-39 | Chat turns during volleys and floods in all three layouts on Cloudflare, with sessions checked at connection and with every message, and sampled CPU; whether a command sent right after sign-out is carried out, with delivery working and failing |
+| MDIST-34 | CPU of a session check, which has never been measured; whether a message from a signed-out chat client still arrives after 90 idle seconds and is dropped, and whether the object had started over by then                                          |
+| MDIST-37 | Whether real Wrangler says a missing Worker is not found when asked for its secrets; how long a saved value takes to roll out, and from asking to being signed in again, without a person's own time; that a reset ends the earlier session         |
+
+**Reading the result.** `FAIL` exits with 1. `????` means the run couldn't tell and exits with 2: nothing reached the object, the object had not started over, a hash ran during fewer than half of the chat turns, or Wrangler failed for another reason. `saw` is a measurement with no expected answer. Whether a hash ran is worked out from when the client got each answer, so it is an inference. If a Worker can't be deleted or checked at the end, the run fails and names it.
 
 The passkeys are simulated. A deployed run saves `validate-results.json`: steps, times and outcomes only. CPU rows can be missing where Cloudflare samples its log, and calls between objects have none: those are unknown, not zero.
 
