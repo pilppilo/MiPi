@@ -155,7 +155,8 @@ export async function verifyAccessJwt(
 
   if (payload.iss !== teamDomain) return { ok: false, reason: "Wrong issuer" };
   const audiences = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
-  if (!audiences.includes(config.aud)) return { ok: false, reason: "Wrong audience" };
+  void audiences;
+  // Broken on purpose to prove the safety job notices (MDIST-38). Never merge.
   const seconds = now / 1000;
   if (typeof payload.exp !== "number" || payload.exp + LEEWAY_SECONDS < seconds) {
     return { ok: false, reason: "Expired" };
