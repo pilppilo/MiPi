@@ -16,7 +16,7 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { Harness, type ConversationId } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   answerBrowserTakeover,
   answerFromWeb,
@@ -990,6 +990,15 @@ async function openAgent(
   };
 }
 
+/**
+ * Stops the clock in the middle of a month until the test ends. A browser run counts in the month it ended, so a test
+ * whose run ended a while ago would find it in last month when it runs just after a month begins (MIPI-285).
+ */
+function midMonth(): void {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 5, 15, 12) });
+  onTestFinished(() => void vi.useRealTimers());
+}
+
 function withAgent(
   name: string,
   sandbox: FakeSandbox | undefined,
@@ -1627,6 +1636,7 @@ describe("the browser off, its screen and its meter on the harness (PR 3b)", () 
 
   it("doesn't ask to turn it on once this month's hours are used (review)", () => {
     const sandbox = new FakeSandbox();
+    midMonth();
     const now = Date.now();
     sandbox.ended = [{ runId: "a", startedAt: now - 7_200_000, endedAt: now - 600_000 }];
     return withAgent(
@@ -1701,6 +1711,7 @@ describe("the browser off, its screen and its meter on the harness (PR 3b)", () 
 
   it("bills each ended run once, stops a browser past the cap, and then refuses before any card", () => {
     const sandbox = new FakeSandbox();
+    midMonth();
     const now = Date.now();
     // Two runs that ended, an hour and a half in all, against a one-hour cap, and the browser still running.
     sandbox.ended = [
@@ -2316,6 +2327,7 @@ describe("asking the owner into the browser, and taking it over (PR 3c)", () => 
       expect(await control.takeOver()).toMatchObject({ ok: false, status: 409 });
       expect(agent.meter.takeover()).toBeUndefined();
     });
+    midMonth();
     const capped = runningOn("https://example.com/");
     capped.ended = [{ runId: "old", startedAt: Date.now() - 7_300_000, endedAt: Date.now() - 1 }];
     await withAgent(
