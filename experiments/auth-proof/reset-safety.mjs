@@ -67,7 +67,8 @@ test("rule 2: a value works for one hour, up to the moment the passkey is confir
   const old = phoneOf();
   await flow.claimed(old);
   const { value, proof, left } = await flow.reset();
-  assert.equal(left, HOUR_MS);
+  // The clock moves on between setting the end and saying how long is left.
+  assert.ok(left <= HOUR_MS && left > HOUR_MS - 5_000, String(left));
   await flow.save(value);
   assert.equal((await flow.status({ ...proof, ...later(HOUR_MS - 30_000) })).state, "ready");
   assert.equal((await offer(flow, { ...proof, ...later(HOUR_MS - 30_000) })).status, 200);

@@ -6,6 +6,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { MipiAgent } from "../../src/agent/agent-do.ts";
+import { outer } from "./access-gate.mjs";
 import { agentObjectId } from "../../src/lib/identity.ts";
 import { origin as usual } from "./auth.mjs";
 import { chatCloser, SIGNED_OUT } from "./chats.mjs";
@@ -300,7 +301,19 @@ export class SharedAgent extends Agent {
   }
 }
 
+/** What a deploy script may call with the service token: backup and restore, and nothing else. */
+const UNATTENDED = new Set([
+  "adminStatus",
+  "exportBegin",
+  "exportPage",
+  "exportEnd",
+  "restoreBegin",
+  "restoreRows",
+  "restoreEnd",
+]);
+
 const ADMIN = new Set([
+  ...UNATTENDED,
   "note",
   "deafen",
   "outdate",
@@ -309,13 +322,6 @@ const ADMIN = new Set([
   "vaultStore",
   "vaultUnlock",
   "vaultRead",
-  "adminStatus",
-  "exportBegin",
-  "exportPage",
-  "exportEnd",
-  "restoreBegin",
-  "restoreRows",
-  "restoreEnd",
 ]);
 
 /**
@@ -342,10 +348,19 @@ async function chat(request, env, auth) {
   return new Response(null, { status: 401 });
 }
 
-/** `/<separate|lifecycle>/chat` opens a chat. `/<separate|shared>/api/auth/*` is sign-in, `/<layout>/admin/<method>` the agent's own, for the owner only. */
+/**
+ * With Cloudflare Access on, everything is behind it first. `/<separate|lifecycle>/chat` opens a chat. `/<separate|shared>/api/auth/*` is sign-in, `/<layout>/admin/<method>` the agent's own, for the owner,
+ * and backup and restore also for the deploy service token.
+ */
 export default {
   async fetch(request, env) {
     const [, layout, ...rest] = new URL(request.url).pathname.split("/");
+    // The lab's own looks, which no installation has.
+    const peek = rest[0] === "told" || rest[0] === "alarm";
+    const unattended = rest[0] === "admin" && rest.length === 2 && UNATTENDED.has(rest[1]);
+    const access = peek ? { kind: "off" } : await outer(request, env, unattended);
+    if (access.kind === "refused")
+      return Response.json({ error: access.reason }, { status: access.status });
     if (rest[0] === "chat" && layout !== "shared")
       return await chat(
         request,
@@ -370,8 +385,14 @@ export default {
         const body = method === "GET" ? undefined : await request.arrayBuffer();
         return await agent.signIn(url, { method, headers: [...headers], body });
       }
-      if (rest[0] !== "admin" || !ADMIN.has(rest[1])) return new Response(null, { status: 404 });
-      if (!(await auth.isOwner([...request.headers]))) return new Response(null, { status: 401 });
+      if (rest[0] !== "admin" || rest.length !== 2 || !ADMIN.has(rest[1]))
+        return new Response(null, { status: 404 });
+      if (access.kind !== "service") {
+        // A cookie goes along by itself, so what it allows must come from this installation's own page.
+        if (request.headers.get("origin") !== addressOf(env))
+          return new Response(null, { status: 403 });
+        if (!(await auth.isOwner([...request.headers]))) return new Response(null, { status: 401 });
+      }
       const args = await request.json();
       if (rest[1].startsWith("vault")) args.unshift(await auth.session([...request.headers]));
       const result = await agent[rest[1]](...args);
