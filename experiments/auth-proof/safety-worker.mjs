@@ -53,6 +53,7 @@ function open(ctx, env, { setup = false, chats = false } = {}) {
         query,
         close: (sessions) => agentOf(env).endSessions(sessions),
         notices,
+        retryMs: env.RETRY_MS,
       })
     : undefined;
   let waiting;

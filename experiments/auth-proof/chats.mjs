@@ -16,7 +16,7 @@ const ANSWER_MS = 10_000;
  * `close(ids)` asks the agent to close the chats of these sessions, and throws when it couldn't. Uses the object's only
  * alarm, so sign-in must have an object of its own. `notices` (`notices.mjs`) shares that alarm.
  */
-export function chatCloser({ storage, query, close, notices }) {
+export function chatCloser({ storage, query, close, notices, retryMs = RETRY_MS }) {
   query(`CREATE TABLE IF NOT EXISTS ${ENDED} (session TEXT PRIMARY KEY)`);
   // A trigger, because Better Auth deletes sessions too: at sign-out, and when it is asked about one that ran out.
   query(
@@ -34,7 +34,7 @@ export function chatCloser({ storage, query, close, notices }) {
     const now = Date.now();
     const retry =
       ending > 0 || waiting().length > 0
-        ? now + Math.min(RETRY_MS * 2 ** failures, MAX_RETRY_MS)
+        ? now + Math.min(retryMs * 2 ** failures, MAX_RETRY_MS)
         : undefined;
     const expiry = query(`SELECT min(expiresAt) AS at FROM ${SESSIONS}`)[0].at ?? undefined;
     const next = Math.min(retry ?? Infinity, expiry ?? Infinity, notices?.due() ?? Infinity);

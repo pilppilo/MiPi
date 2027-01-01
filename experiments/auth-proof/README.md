@@ -73,6 +73,8 @@ The 32 MiB profile returned all 30 expected responses for each of valid password
 node --test safety.mjs reset-safety.mjs access-safety.mjs    # local only; needs the checkout's own `pnpm install` too
 ```
 
+GitHub runs them on Linux and Windows (`.github/workflows/sign-in-safety.yml`) on pull requests that change this folder, the Worker's code or its packages.
+
 `owner.mjs` is the policy MiPi would add around Better Auth. `safety-worker.mjs` runs it in workerd beside the real `MipiAgent`, once in an object of its own and once in the agent's object. An interruption is a real one: workerd is stopped, or the object is aborted at a named point, and started again on the same files.
 
 **Restore decides where sign-in lives: in an object of its own.**

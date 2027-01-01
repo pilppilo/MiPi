@@ -672,7 +672,8 @@ test("a chat still opening when its session ends doesn't open", async () => {
 });
 
 test("the alarm waits for the next session to run out, and is gone when none is left", async () => {
-  const lab = await installation();
+  // A retry so far off that only the answered sign-out can clear the alarm in time, however slow the machine.
+  const lab = await installation(LOOSE, { retry: 60_000 });
   const at = lab.at("separate");
   const alarm = async () => (await at.send("/alarm")).json();
   const first = cookieOf(await at.claim());
@@ -685,8 +686,7 @@ test("the alarm waits for the next session to run out, and is gone when none is 
   assert.equal((await at.auth("/sign-out", {}, { cookie: first })).status, 200);
   await until("no retry is left behind", async () => (await alarm()) > Date.now() + 86_400_000);
   assert.equal((await at.auth("/sign-out", {}, { cookie: second })).status, 200);
-  // Within the second after which the retry would have run anyway.
-  await until("no alarm is left", async () => (await alarm()) === null, 700);
+  await until("no alarm is left", async () => (await alarm()) === null);
   await lab.stop();
 });
 
