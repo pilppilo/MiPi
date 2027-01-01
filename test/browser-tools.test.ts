@@ -16,7 +16,7 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { Harness, type ConversationId } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   answerBrowserTakeover,
   answerFromWeb,
@@ -1701,6 +1701,9 @@ describe("the browser off, its screen and its meter on the harness (PR 3b)", () 
 
   it("bills each ended run once, stops a browser past the cap, and then refuses before any card", () => {
     const sandbox = new FakeSandbox();
+    // A run counts in the month it ended, so on the real clock this fails in a month's first two hours (MIPI-285).
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 5, 15, 12) });
+    onTestFinished(() => void vi.useRealTimers());
     const now = Date.now();
     // Two runs that ended, an hour and a half in all, against a one-hour cap, and the browser still running.
     sandbox.ended = [
