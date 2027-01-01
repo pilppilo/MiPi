@@ -1,0 +1,45 @@
+name: sign-in-safety
+
+# MDIST-38: the safety tests of the sign-in experiment (experiments/auth-proof), which `pnpm test` doesn't run. They
+# start MiPi's real agent in a local workerd, so a change to the Worker's code can break them too. No secret, no deploy.
+on:
+  pull_request:
+    paths:
+      - experiments/auth-proof/**
+      - src/**
+      - "!src/client/**"
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .node-version
+      - .github/workflows/sign-in-safety.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sign-in-safety-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  safety:
+    strategy:
+      # A failure on one system doesn't hide what happens on the other.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - run: corepack enable
+      # The agent the tests run comes from the checkout, and the experiment's own packages from its own lock.
+      - run: pnpm install --frozen-lockfile
+      - run: npm ci --ignore-scripts
+        working-directory: experiments/auth-proof
+      - name: Safety tests
+        run: node --test safety.mjs reset-safety.mjs access-safety.mjs
+        working-directory: experiments/auth-proof

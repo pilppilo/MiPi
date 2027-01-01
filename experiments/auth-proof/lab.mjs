@@ -59,7 +59,7 @@ after(async () => {
 /**
  * One installation on disk. `restart` stops workerd and starts it on the same files. `given` is what the owner's
  * hosting account sets: `reset`, the setting of `reset.mjs`, `address`, and `access`, the settings of Cloudflare Access.
- * What is left out stays as it was. `keys` are the ones the stand-in for the Access team publishes.
+ * `retry` is the first pause before the agent is asked again to close chats. What is left out stays as it was. `keys` are the ones the stand-in for the Access team publishes.
  */
 export async function installation(limits = LOOSE, given = {}) {
   const files = mkdtempSync(join(root, "lab-"));
@@ -90,6 +90,7 @@ export async function installation(limits = LOOSE, given = {}) {
           ...(given.reset === undefined ? {} : { [SETTING]: given.reset }),
           ...(given.address === undefined ? {} : { ADDRESS: given.address }),
           ...given.access,
+          ...(given.retry === undefined ? {} : { RETRY_MS: given.retry }),
           DDL: ddl,
           SECRET: secret,
           INSTALLER: installer,
