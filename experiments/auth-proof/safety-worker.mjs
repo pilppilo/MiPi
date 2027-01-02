@@ -11,9 +11,12 @@ import { agentObjectId } from "../../src/lib/identity.ts";
 import { origin as usual } from "./auth.mjs";
 import { benchmarkPassword } from "./benchmark-password.mjs";
 import { chatCloser, SIGNED_OUT } from "./chats.mjs";
+import { hashApart, Hasher } from "./hasher.mjs";
 import { notifier } from "./notices.mjs";
 import { MODEL_TABLES, ownerAuth, PREFIX } from "./owner.mjs";
 import { SETTING } from "./reset.mjs";
+
+export { Hasher };
 
 /** The address this installation answers on. Only the passkey flow can be given another. */
 const addressOf = (env) => env.ADDRESS ?? usual;
@@ -67,7 +70,14 @@ export function open(ctx, env, { setup = false, chats = false } = {}) {
     query,
     secret: env.SECRET,
     installer: env.INSTALLER,
-    password: env.HASH === "owasp" ? benchmarkPassword : undefined,
+    password: env.HASHER
+      ? hashApart(env.HASHER, {
+          lab: () => lab.getStore()?.get("x-lab-hasher") ?? undefined,
+          answerMs: env.HASH_MS,
+        })
+      : env.HASH === "owasp"
+        ? benchmarkPassword
+        : undefined,
     limits: JSON.parse(env.LIMITS),
     fail: async (point) => {
       const headers = lab.getStore();

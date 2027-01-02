@@ -53,6 +53,8 @@ const NAME = "safety";
 /** `SIGN_IN_WORKER=1` puts both sign-in classes in a second Worker, which MiPi's own reaches by binding (MDIST-39). */
 const APART = "sign-in";
 export const signInApart = process.env.SIGN_IN_WORKER === "1";
+/** `HASH_APART=1` gives the password hash an object of its own in every test. Some tests ask for it themselves. */
+const hashApart = process.env.HASH_APART === "1";
 const labs = new Set();
 after(async () => {
   for (const lab of labs) await lab.stop();
@@ -62,6 +64,7 @@ after(async () => {
 /**
  * One installation on disk. `restart` stops workerd and starts it on the same files. `given` is what the owner's
  * hosting account sets: `reset`, the setting of `reset.mjs`, `address`, and `access`, the settings of Cloudflare Access.
+ * `hasher` gives the password hash an object of its own, `hashMs` is how long sign-in waits for it.
  * `retry` is the first pause before the agent is asked again to close chats. What is left out stays as it was. `keys` are the ones the stand-in for the Access team publishes.
  */
 export async function installation(limits = LOOSE, given = {}) {
@@ -85,6 +88,7 @@ export async function installation(limits = LOOSE, given = {}) {
         ...(given.address === undefined ? {} : { ADDRESS: given.address }),
         ...given.access,
         ...(given.retry === undefined ? {} : { RETRY_MS: given.retry }),
+        ...(given.hashMs === undefined ? {} : { HASH_MS: given.hashMs }),
         DDL: ddl,
         SECRET: secret,
         INSTALLER: installer,
@@ -99,6 +103,7 @@ export async function installation(limits = LOOSE, given = {}) {
       },
     };
     const here = (className) => ({ className, useSQLite: true });
+    const hasher = (given.hasher ?? hashApart) ? { HASHER: here("Hasher") } : {};
     const signIn = (className) =>
       signInApart ? { className, scriptName: APART, useSQLite: true } : here(className);
     const main = {
@@ -109,6 +114,7 @@ export async function installation(limits = LOOSE, given = {}) {
         AUTH: signIn("OwnerAuth"),
         AGENT: here("Agent"),
         SHARED: here("SharedAgent"),
+        ...hasher,
       },
     };
     const apart = {
@@ -118,6 +124,7 @@ export async function installation(limits = LOOSE, given = {}) {
         FLOW: here("Lifecycle"),
         AUTH: here("OwnerAuth"),
         AGENT: { className: "Agent", scriptName: NAME, useSQLite: true },
+        ...hasher,
       },
     };
     mf = new Miniflare(

@@ -4,9 +4,9 @@ import { agentObjectId } from "../../src/lib/identity.ts";
 import { origin } from "./auth.mjs";
 import { SIGNED_OUT } from "./chats.mjs";
 import { PREFIX } from "./owner.mjs";
-import { Agent as ChatAgent, Lifecycle, open, OwnerAuth } from "./safety-worker.mjs";
+import { Agent as ChatAgent, Hasher, Lifecycle, open, OwnerAuth } from "./safety-worker.mjs";
 
-export { Lifecycle, OwnerAuth };
+export { Hasher, Lifecycle, OwnerAuth };
 
 const TAG = "session:";
 const owner = (env) => env.AUTH.getByName("owner");

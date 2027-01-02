@@ -184,7 +184,7 @@ One ownership check (`reset.mjs`) serves the first setup, a lost sign-in, a chan
 
 ## Where sign-in lives (MDIST-39)
 
-**Give sign-in a Durable Object of its own, in MiPi's own Worker. Don't give it a Worker of its own yet.** Close a chat when its session ends, in either case. **Whether to also check the session with every message is open:** checking only at connection leaves a signed-out chat able to act until the close arrives. The case for its own object is about safety, proven here. Whether it keeps chat responsive during a password burst **can only be measured on Cloudflare**.
+**Give sign-in a Durable Object of its own, in MiPi's own Worker. Don't give it a Worker of its own yet.** Close a chat when its session ends, in either case. **Whether to also check the session with every message is open:** checking only at connection leaves a signed-out chat able to act until the close arrives. The case for its own object is about safety, proven here. On Cloudflare it also kept chat responsive during a password burst, but only with the session checked at connection (run of January 1, 2027, below). **Moving the hash into an object of its own is the proposed way to have both.**
 
 ```sh
 node latency.mjs                                          # 10 rounds, writes latency-results.json
@@ -240,24 +240,28 @@ CPU is what the whole local workerd process used, per call, over batches of five
 
 **Why not a Worker of its own.** It measured the same, and it means a second deploy, a second set of secrets and bindings in both directions, which also makes a one-click install harder (an estimate, not tried). Cloudflare says a [service binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/) runs both Workers on one thread by default. This lab binds the other Worker's Durable Object instead, which that sentence doesn't cover.
 
-**What Cloudflare may do differently.** Its [architecture guidance](https://developers.cloudflare.com/durable-objects/best-practices/architecture-guidance/) says an object is usually the only one in its isolate, but that different objects are not promised separate ones. So an object of its own may well escape the stall in production. `validate.mjs` measures that.
+**What Cloudflare may do differently.** Its [architecture guidance](https://developers.cloudflare.com/durable-objects/best-practices/architecture-guidance/) says an object is usually the only one in its isolate, but that different objects are not promised separate ones. So an object of its own may well escape the stall in production. `validate.mjs` measured that: see the run below.
 
 ## Validating on Cloudflare (MDIST-34, MDIST-37, MDIST-39)
 
 ```sh
 node validate.mjs                        # rehearses every step locally; deploys nothing
-node validate.mjs --deploy <account id>  # deploys four throwaway Workers, measures, deletes them
+node validate.mjs --deploy <account id>  # deploys five throwaway Workers, measures, deletes them
 ```
 
-**Only on the owner's word.** It needs the same disposable Free account and `mdist-34` Wrangler sign-in as "Free plan cost". It stops if the account has a MiPi in it, asks for a typed yes, and deletes the Workers at the end, also after an error or Ctrl+C. Every request needs a random key. The model is a script inside the Worker, so no provider key is needed. The local rehearsal passes and `wrangler deploy --dry-run` accepts the upload; **the deployed path has never run.**
+**Only on the owner's word.** It needs the same disposable Free account and `mdist-34` Wrangler sign-in as "Free plan cost". It stops if the account has a MiPi in it, asks for a typed yes, and deletes the Workers at the end, also after an error or Ctrl+C. Every request needs a random key. The model is a script inside the Worker, so no provider key is needed. The local rehearsal passes. **The first four Workers ran on Cloudflare on January 1, 2027 (below); the fifth, `mdist-39-lab-split`, never has.** Where no browser can reach this computer, sign in with `wrangler login --device` and set `LAB_PROFILE=default`. Behind a proxy, also set `NODE_USE_ENV_PROXY=1`.
 
-| Issue    | What it answers                                                                                                                                                                                                                                     |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| MDIST-39 | Chat turns during volleys and floods in all three layouts on Cloudflare, with sessions checked at connection and with every message, and sampled CPU; whether a command sent right after sign-out is carried out, with delivery working and failing |
-| MDIST-34 | CPU of a session check, which has never been measured; whether a message from a signed-out chat client still arrives after 90 idle seconds and is dropped, and whether the object had started over by then                                          |
-| MDIST-37 | Whether real Wrangler says a missing Worker is not found when asked for its secrets; how long a saved value takes to roll out, and from asking to being signed in again, without a person's own time; that a reset ends the earlier session         |
+| Issue    | What it answers                                                                                                                                                                                                                                                                                                                                                                                                    |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| MDIST-39 | Chat turns during volleys and floods in all four layouts on Cloudflare, with sessions checked at connection and with every message, and sampled CPU; whether a command sent right after sign-out is carried out, with delivery working and failing; whether only one password is checked at a time; whether updates made by another chat still reach a signed-out one until it is closed, in both ways of checking |
+| MDIST-34 | CPU of a session check, which has never been measured; whether a message from a signed-out chat client still arrives after 90 idle seconds and is dropped, and whether the object had started over by then                                                                                                                                                                                                         |
+| MDIST-37 | Whether real Wrangler says a missing Worker is not found when asked for its secrets; how long a saved value takes to roll out, and from asking to being signed in again, without a person's own time; that a reset ends the earlier session                                                                                                                                                                        |
 
-**Reading the result.** `FAIL` exits with 1. `????` means the run couldn't tell and exits with 2: nothing reached the object, the object had not started over, a hash ran during fewer than half of the chat turns, or Wrangler failed for another reason. `saw` is a measurement with no expected answer. Whether a hash ran is worked out from when the client got each answer, so it is an inference. If a Worker can't be deleted or checked at the end, the run fails and names it.
+**Reading the result.** `FAIL` exits with 1. `????` means the run couldn't tell and exits with 2: nothing reached the object, the object had not started over, a hash ran during fewer than half of the chat turns, or Wrangler failed for another reason. `saw` is a measurement with no expected answer. Whether a hash ran is worked out from when the client got each answer, so it is an inference: a turn counts only if a hash covers at least half of it, less the time by which answers vary.
+
+**What the proposed layout must show** (`validate-verdict.mjs`, tested by `node --test validate-verdict.check.mjs`). Over all rounds, chat during volleys and floods may be at most **40 ms slower than idle at the median and 80 ms at p95**, in both ways of checking a session. The gate must refuse at least half of **every** volley. By these limits the run of January 1, 2027 passes the layouts that stayed fast and fails those that stalled. Locally the speeds are only shown: one thread runs everything there, so each layout is slow.
+
+If a Worker can't be deleted or checked at the end, the run fails and names it.
 
 The passkeys are simulated. A deployed run saves `validate-results.json`: steps, times and outcomes only. CPU rows can be missing where Cloudflare samples its log, and calls between objects have none: those are unknown, not zero.
 
@@ -268,6 +272,44 @@ The passkeys are simulated. A deployed run saves `validate-results.json`: steps,
 - A bookmark restore, and choosing the limits' real values.
 
 **Before MDIST-8 integrates:** the run above, those three, and moving the socket tag and the drop of messages from closed chats into `MipiAgent`.
+
+### Run on Cloudflare, January 1, 2027
+
+A new, empty account with no paid subscription, PR #312 at `a9361bc`, three rounds of 20 chat turns per cell. Nothing failed and nothing was left unclear. The four Workers were deleted, and a separate API check found no Workers and no objects. Two things differed from the script: the Wrangler profile, and the reset steps ran first. The client sat behind a proxy, so compare the columns and not the times themselves. Raw data: `validate-results.json`.
+
+| Median chat turn, ms               | Idle | Volley of 10 | Steady flood |
+| ---------------------------------- | ---- | ------------ | ------------ |
+| Same object, checked at connection | 131  | 1,729        | 432          |
+| Own object, checked at connection  | 136  | 102          | 135          |
+| Own object, checked every message  | 134  | 1,884        | 471          |
+| Own Worker, checked at connection  | 141  | 110          | 141          |
+| Own Worker, checked every message  | 141  | 1,801        | 460          |
+
+- **An object of its own took the stall away.** A Worker of its own showed no clear further gain.
+- **Checking every message brought it back,** since the chat waits for the object that is hashing.
+- **The one-at-a-time gate refused nobody.** Each of the 600 attempts per row was hashed. Locally most are refused. The likely cause, not proven: the hash blocks the thread, so the next request starts only once the gate is open again. The stored limits were out of reach in this lab and weren't tested.
+- **Session check:** median 2 ms CPU in the object, 5 ms at most (55 sampled events). **Password sign-in:** about 193 ms.
+- **A signed-out chat that ignored its close** sent a message after 90 idle seconds. It arrived at an object that had started over, and was dropped.
+- **Reset:** a saved value was ready after 4.4 s, twice. The earlier session was refused.
+
+## The hash in an object of its own (MDIST-39)
+
+**Proposed for MDIST-8, if the next Cloudflare run confirms it:** sign-in in its own object, the session checked with every message, and the password hash in a third object (`hasher.mjs`). The sign-in object then waits for an answer and not for its own thread, so it can go on answering session checks.
+
+```sh
+node --test safety.mjs                                                  # includes the hasher's own tests
+HASH_APART=1 node --test safety.mjs reset-safety.mjs access-safety.mjs  # every test with the hash apart
+```
+
+- **Shown locally:** with a hasher made to wait, a session check is answered and a second password gets 429 before the first is done. So the gate holds again in this layout.
+- **A hasher that crashes or doesn't answer in 10 seconds lets nobody in.** The attempt ends with an error, open sessions go on, and the next password is checked. A claim that fails this way leaves nothing behind.
+- **It stores nothing,** and no route leads to it. The password and its stored hash pass through it, inside the same Worker.
+
+**Not shown:** whether chat stays fast. Local workerd runs every object on one thread, so the stall is the same there. Cloudflare doesn't promise separate threads either. Only a deployed run can tell, and it fails if chat is slower than the limits above, or if fewer than half of any volley is refused.
+
+**Cost:** one more Durable Object class, which is one-way, and one more object call per password attempt.
+
+**Updates still reach a signed-out chat while closing it fails.** In the local rehearsal another chat kept renaming a bot after the sign-out. With closing made to fail, the signed-out chat was told of all 67 changes until it was closed 7 seconds later, in every layout and although each message is checked: that check looks at what a chat sends, not at what it is sent. With closing working, it was told of none. MDIST-8 has to decide whether the agent also stops sending to a chat whose session it hasn't confirmed for a while.
 
 ## Remaining decisions
 
