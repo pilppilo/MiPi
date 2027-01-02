@@ -9,6 +9,7 @@ import { MipiAgent } from "../../src/agent/agent-do.ts";
 import { outer } from "./access-gate.mjs";
 import { agentObjectId } from "../../src/lib/identity.ts";
 import { origin as usual } from "./auth.mjs";
+import { benchmarkPassword } from "./benchmark-password.mjs";
 import { chatCloser, SIGNED_OUT } from "./chats.mjs";
 import { notifier } from "./notices.mjs";
 import { MODEL_TABLES, ownerAuth, PREFIX } from "./owner.mjs";
@@ -22,7 +23,7 @@ const agentOf = (env) => env.AGENT.getByName(agentObjectId(env));
  * The owner policy on an object's own storage. `chats`: closes the agent's chats when a session ends. It takes the
  * object's alarm, so never in the agent's own object.
  */
-function open(ctx, env, { setup = false, chats = false } = {}) {
+export function open(ctx, env, { setup = false, chats = false } = {}) {
   const query = (sql, ...values) => ctx.storage.sql.exec(sql, ...values).toArray();
   if (query("SELECT 1 FROM sqlite_master WHERE name = ?", MODEL_TABLES[0]).length === 0)
     ctx.storage.transactionSync(() => query(env.DDL));
@@ -66,6 +67,7 @@ function open(ctx, env, { setup = false, chats = false } = {}) {
     query,
     secret: env.SECRET,
     installer: env.INSTALLER,
+    password: env.HASH === "owasp" ? benchmarkPassword : undefined,
     limits: JSON.parse(env.LIMITS),
     fail: async (point) => {
       const headers = lab.getStore();
@@ -171,6 +173,8 @@ const sessionTag = (session) => `session:${session}`;
 export class Agent extends MipiAgent {
   static #opening = new AsyncLocalStorage();
   #deaf = 0;
+  /** New with each start of the object, so a test can tell whether it started over. */
+  #boot = randomBytes(8).toString("hex");
   /** Channels that fail, and how often still. */
   #muted = new Map();
   /** The stand-in Vault's key, for each session that unlocked it. */
@@ -271,8 +275,15 @@ export class Agent extends MipiAgent {
    * here, where MipiAgent would carry it out.
    */
   async webSocketMessage(socket, message) {
-    if (socket.readyState !== WebSocket.READY_STATE_OPEN) return;
+    if (socket.readyState !== WebSocket.READY_STATE_OPEN) {
+      this.#lab("dropped", "INSERT INTO @ VALUES (?, ?)", this.#boot, "");
+      return;
+    }
     await super.webSocketMessage(socket, message);
+  }
+  /** How many messages of closed chats arrived and were dropped, and which start of the object this is. */
+  dropped() {
+    return { boot: this.#boot, count: this.#lab("dropped", "SELECT * FROM @").length };
   }
   /** The next `times` calls to `endSessions` fail. */
   deafen(times) {

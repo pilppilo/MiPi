@@ -103,6 +103,7 @@ export function ownerAuth({
   query,
   secret,
   installer,
+  password,
   limits,
   fail = async () => {},
   during = (work) => work(),
@@ -128,7 +129,7 @@ export function ownerAuth({
       database,
       ...models,
       plugins: [passkeys()],
-      emailAndPassword: { enabled: true, disableSignUp, minPasswordLength: 12 },
+      emailAndPassword: { enabled: true, disableSignUp, minPasswordLength: 12, password },
       session: { ...models.session, expiresIn: limits.session, cookieCache: { enabled: false } },
       // Cloudflare sets this header itself. A local runtime must not trust it: anyone can send it there.
       advanced: { ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] } },

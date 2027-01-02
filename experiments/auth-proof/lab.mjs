@@ -50,6 +50,9 @@ const bundle = await build({
 });
 
 const NAME = "safety";
+/** `SIGN_IN_WORKER=1` puts both sign-in classes in a second Worker, which MiPi's own reaches by binding (MDIST-39). */
+const APART = "sign-in";
+export const signInApart = process.env.SIGN_IN_WORKER === "1";
 const labs = new Set();
 after(async () => {
   for (const lab of labs) await lab.stop();
@@ -65,44 +68,62 @@ export async function installation(limits = LOOSE, given = {}) {
   const files = mkdtempSync(join(root, "lab-"));
   let mf, base;
   const start = async () => {
+    const shared = {
+      cf: false,
+      modules: true,
+      script: bundle.outputFiles[0].text,
+      // Nothing in here may reach the network: MiPi would ask its model provider for the model list.
+      // The one exception is the stand-in for the Access team, which publishes the keys of the test's logins.
+      outboundService: (request) =>
+        given.keys !== undefined &&
+        request.url === `${given.access?.ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs`
+          ? Response.json({ keys: given.keys })
+          : new Response(null, { status: 503 }),
+      compatibilityDate: "2026-09-23",
+      bindings: {
+        ...(given.reset === undefined ? {} : { [SETTING]: given.reset }),
+        ...(given.address === undefined ? {} : { ADDRESS: given.address }),
+        ...given.access,
+        ...(given.retry === undefined ? {} : { RETRY_MS: given.retry }),
+        DDL: ddl,
+        SECRET: secret,
+        INSTALLER: installer,
+        LIMITS: JSON.stringify(limits),
+        MIPI_ENV: "production",
+        MIPI_MODEL: "deepseek-v4.1-flash",
+        MIPI_PROFILE: "default",
+        MIPI_DAILY_RUN_CAP: "0",
+        MIPI_DAILY_SPEND_CAP: "0",
+        MIPI_PAUSED: "1",
+        OPENCODE_API_KEY: "lab",
+      },
+    };
+    const here = (className) => ({ className, useSQLite: true });
+    const signIn = (className) =>
+      signInApart ? { className, scriptName: APART, useSQLite: true } : here(className);
+    const main = {
+      ...shared,
+      name: NAME,
+      durableObjects: {
+        FLOW: signIn("Lifecycle"),
+        AUTH: signIn("OwnerAuth"),
+        AGENT: here("Agent"),
+        SHARED: here("SharedAgent"),
+      },
+    };
+    const apart = {
+      ...shared,
+      name: APART,
+      durableObjects: {
+        FLOW: here("Lifecycle"),
+        AUTH: here("OwnerAuth"),
+        AGENT: { className: "Agent", scriptName: NAME, useSQLite: true },
+      },
+    };
     mf = new Miniflare(
       convertV4MiniflareOptions({
-        name: NAME,
-        cf: false,
-        modules: true,
-        script: bundle.outputFiles[0].text,
-        // Nothing in here may reach the network: MiPi would ask its model provider for the model list.
-        // The one exception is the stand-in for the Access team, which publishes the keys of the test's logins.
-        outboundService: (request) =>
-          given.keys !== undefined &&
-          request.url === `${given.access?.ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs`
-            ? Response.json({ keys: given.keys })
-            : new Response(null, { status: 503 }),
-        compatibilityDate: "2026-09-23",
         resourcePersistencePath: files,
-        durableObjects: {
-          FLOW: { className: "Lifecycle", useSQLite: true },
-          AUTH: { className: "OwnerAuth", useSQLite: true },
-          AGENT: { className: "Agent", useSQLite: true },
-          SHARED: { className: "SharedAgent", useSQLite: true },
-        },
-        bindings: {
-          ...(given.reset === undefined ? {} : { [SETTING]: given.reset }),
-          ...(given.address === undefined ? {} : { ADDRESS: given.address }),
-          ...given.access,
-          ...(given.retry === undefined ? {} : { RETRY_MS: given.retry }),
-          DDL: ddl,
-          SECRET: secret,
-          INSTALLER: installer,
-          LIMITS: JSON.stringify(limits),
-          MIPI_ENV: "production",
-          MIPI_MODEL: "deepseek-v4.1-flash",
-          MIPI_PROFILE: "default",
-          MIPI_DAILY_RUN_CAP: "0",
-          MIPI_DAILY_SPEND_CAP: "0",
-          MIPI_PAUSED: "1",
-          OPENCODE_API_KEY: "lab",
-        },
+        ...(signInApart ? { workers: [main, apart] } : main),
       }),
     );
     base = (await mf.ready).origin;
