@@ -26,6 +26,8 @@ import { resetPage } from "./reset-page.mjs";
 const later = (ms) => ({ "x-lab-later": String(ms) });
 const phoneOf = () => device("owner.test");
 const PASSWORD = "the owner's first password";
+/** Says that a request sets up or resets sign-in with its proof, and not with a session. */
+const RESET = { "x-enroll": "reset" };
 const offer = (flow, headers) =>
   flow.send("/api/auth/passkey/generate-register-options", { headers: { origin, ...headers } });
 /** Nothing of these gets in any more. */
@@ -673,6 +675,107 @@ test("a password is set after a fresh sign-in, is limited before the hash, and a
   await lab.restart();
   assert.equal((await flow.passwordLogin("another password", from("203.0.113.3"))).status, 429);
   assert.equal((await flow.login(phone)).status, 200);
+  await lab.stop();
+});
+
+test("a first setup with only a password takes the same proof, once, and survives a crash", async () => {
+  const lab = await installation(LOOSE, { hasher: true });
+  const flow = passkeyFlow(lab);
+  const { value, proof } = await flow.reset();
+  const other = await flow.reset();
+  // Before the value is saved, and for anyone without this browser's proof, there is no setup.
+  assert.equal((await flow.setPassword(proof.cookie, PASSWORD, RESET)).status, 403);
+  await flow.save(value);
+  for (const headers of [{}, RESET, other.proof, { cookie: proof.cookie }])
+    assert.equal((await flow.post("/password", headers, { password: PASSWORD })).status, 403);
+  assert.equal((await flow.setPassword(proof.cookie, "too short", RESET)).status, 400);
+  const late = { ...RESET, ...later(HOUR_MS + 1) };
+  assert.equal((await flow.setPassword(proof.cookie, PASSWORD, late)).status, 403);
+  // The hasher fails, then sign-in stops before anything is written: still nobody's, and the same browser goes on.
+  for (const fault of [{ "x-lab-hasher": "crash" }, { "x-lab-stop": "hashed" }]) {
+    const failed = await flow.setPassword(proof.cookie, PASSWORD, { ...RESET, ...fault });
+    assert.equal(failed.status, 500, JSON.stringify(fault));
+    await lab.restart();
+    assert.equal((await flow.status(proof)).state, "ready");
+    assert.equal((await flow.passwordLogin(PASSWORD)).status, 404, "still unclaimed");
+  }
+  // Two at once make one owner, whose password is the winner's.
+  const meet = { ...RESET, "x-lab-meet": "hashed" };
+  const both = ["the first of two passwords", "the second of two passwords"];
+  const statuses = (
+    await Promise.all(both.map((password) => flow.setPassword(proof.cookie, password, meet)))
+  ).map((response) => response.status);
+  assert.deepEqual(statuses.toSorted(), [204, 403]);
+  await lab.restart();
+  const winner = statuses.indexOf(204);
+  assert.equal((await flow.status(proof)).state, "done");
+  assert.equal((await flow.setPassword(proof.cookie, PASSWORD, RESET)).status, 403, "replay");
+  assert.equal((await flow.passwordLogin(both[1 - winner])).status, 401);
+  const entered = await flow.passwordLogin(both[winner]);
+  assert.equal(entered.status, 200);
+  const cookie = cookieOf(entered);
+  const chat = await lab.at("lifecycle").chat(cookie);
+  assert.equal(chat.status, 101);
+  // A passkey as the second way in, from that sign-in.
+  const phone = phoneOf();
+  assert.equal((await (await flow.enrollment(phone, { cookie }))()).status, 204);
+  assert.equal((await flow.login(phone)).status, 200);
+  await lab.stop();
+  assert.equal(lab.stored(`SELECT count(*) AS n FROM ${PREFIX}user`)[0].n, 1);
+  assert.equal(lab.stored(`SELECT count(*) AS n FROM ${PREFIX}events`)[0].n, 0, "no reset notice");
+});
+
+test("a reset to only a password ends everything old, also through a crash and while strangers keep the check busy", async () => {
+  const lab = await installation(LOOSE, { hasher: true });
+  const old = await established(lab);
+  const { flow } = old;
+  const { value, proof } = await flow.reset();
+  await flow.save(value);
+  await allIn(old);
+  const chat = await lab.at("lifecycle").chat(old.cookies[0]);
+  assert.equal(chat.status, 101);
+  const next = "the owner's next password";
+  const stranger = flow.passwordLogin("a wrong password", { "x-lab-hasher": "3000" });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal((await flow.passwordLogin(PASSWORD)).status, 429, "the check is busy");
+  const crash = { ...RESET, "x-lab-stop": "committed" };
+  assert.equal((await flow.setPassword(proof.cookie, next, crash)).status, 500);
+  await stranger;
+  // The sign-in object started over. The chat still closes, and the agent was never restarted.
+  await signedOut(chat);
+  await allOut(flow, old);
+  const entered = await flow.passwordLogin(next);
+  assert.equal(entered.status, 200);
+  const notices = await flow.send("/notices", { headers: { origin, cookie: cookieOf(entered) } });
+  assert.deepEqual(
+    (await notices.json()).map(({ kind }) => kind),
+    ["owner-reset"],
+  );
+  await lab.stop();
+  for (const [table, rows] of [
+    ["passkey", 0],
+    ["account", 1],
+    ["user", 1],
+    ["devices", 1],
+  ])
+    assert.equal(lab.stored(`SELECT count(*) AS n FROM ${PREFIX}${table}`)[0].n, rows, table);
+});
+
+test("the reset flow's password goes to the hasher, and one that fails lets nobody in", async () => {
+  const lab = await installation(LOOSE, { hasher: true, hashMs: 1_000 });
+  const flow = passkeyFlow(lab);
+  const cookie = await flow.claimed(phoneOf());
+  const crash = { "x-lab-hasher": "crash" };
+  assert.equal((await flow.setPassword(cookie, PASSWORD, crash)).status, 500);
+  assert.equal((await flow.passwordLogin(PASSWORD)).status, 401, "nothing was set");
+  assert.equal((await flow.setPassword(cookie, PASSWORD)).status, 204);
+  for (const how of ["crash", "4000"]) {
+    const failed = await flow.passwordLogin(PASSWORD, { "x-lab-hasher": how });
+    assert.ok(failed.status >= 500, `${how}: ${failed.status}`);
+    assert.equal(cookieOf(failed), "", `${how}: no session`);
+    assert.equal((await flow.listed(cookie)).status, 200);
+    assert.equal((await flow.passwordLogin(PASSWORD)).status, 200, `after ${how}`);
+  }
   await lab.stop();
 });
 
