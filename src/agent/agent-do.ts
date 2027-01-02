@@ -2978,8 +2978,10 @@ export class MipiAgent extends DurableObject<Env> {
     setConnectionState(server, { username: this.#ownerProfile.ownerName });
     if (session !== undefined) {
       const verdict = await this.#sessions.check(session);
-      // Maintenance that began meanwhile didn't see this chat.
-      if (this.#state.kind !== "open") server.close(1012, "Unavailable");
+      // Maintenance that began meanwhile didn't see this chat. One that ended already keeps its own code.
+      if (this.#state.kind !== "open" && isOpenSocket(server)) {
+        this.#endSocket(server, 1012, "Unavailable");
+      }
       // Closed already, which the client is told once it has the socket.
       if (verdict !== "live" || !isOpenSocket(server)) {
         return new Response(null, { status: 101, webSocket: client });
@@ -3035,20 +3037,26 @@ export class MipiAgent extends DurableObject<Env> {
     for (const socket of this.ctx.getWebSockets(sessionTag(session))) {
       // A gateway picks its sockets' own tags, and could pick one that looks like a session's.
       if (socketOwner(this.ctx.getTags(socket)).kind !== "web") continue;
-      // Marked before it is closed, so nothing depends on the close.
-      setConnectionState(socket, {
-        ...(connectionState(socket) ?? { username: "Guest" }),
-        ended: true,
-      });
-      try {
-        // 1012 when sign-in couldn't say: the client connects again, which asks again.
-        if (verdict === "ended") socket.close(SIGNED_OUT, "Signed out");
-        else socket.close(1012, "Sign-in unavailable");
-      } catch {
-        // Already closed.
-      }
-      this.#typingConnections.delete(socket);
+      // 1012 when sign-in couldn't say: the client connects again, which asks again.
+      if (verdict === "ended") this.#endSocket(socket, SIGNED_OUT, "Signed out");
+      else this.#endSocket(socket, 1012, "Sign-in unavailable");
+      // `webSocketClose` does this too, but it comes only once the client has answered the close.
+      this.#setTyping(socket, false);
       this.ctx.waitUntil(this.#stopView(socket));
+    }
+    this.#tabClosed();
+  }
+
+  /** Closes a chat's socket for good: marked first, so nothing depends on the close. */
+  #endSocket(socket: WebSocket, code: number, reason: string): void {
+    setConnectionState(socket, {
+      ...(connectionState(socket) ?? { username: "Guest" }),
+      ended: true,
+    });
+    try {
+      socket.close(code, reason);
+    } catch {
+      // Already closed.
     }
   }
 
@@ -3291,6 +3299,8 @@ export class MipiAgent extends DurableObject<Env> {
         ),
       BACKGROUND_CONTEXT,
     );
+    // The session ended meanwhile (MDIST-8).
+    if (!isOpenSocket(server)) return;
     await this.#sendSessionSnapshot(server);
     this.#send(server, {
       type: "approvals.list",

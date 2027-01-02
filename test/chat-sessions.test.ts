@@ -272,6 +272,69 @@ describe("a chat with a session", () => {
     expect(third.frames).toEqual([]);
   });
 
+  it("maintenance that starts while a chat is confirmed closes it for good", async () => {
+    for (const [answer, code] of [
+      [true, 1012],
+      [false, SIGNED_OUT],
+    ] as const) {
+      answering();
+      const name = `sessions-maintenance-${code}`;
+      let release = false;
+      vi.mocked(MipiAgent.prototype.sessionLive).mockImplementationOnce(async () => {
+        while (!release) await new Promise((resolve) => setTimeout(resolve, 10));
+        return answer;
+      });
+      const opening = open(name, "owner");
+      await settle();
+      await env.AGENT.getByName(name).exportBegin();
+      release = true;
+      const chat = await opening;
+      await vi.waitFor(() => expect(chat.closed).toBe(code));
+      expect(chat.frames).toEqual([]);
+    }
+  });
+
+  it("and marks that chat, so a close that failed doesn't bring it back", async () => {
+    answering();
+    const name = "sessions-maintenance-deaf";
+    const stub = env.AGENT.getByName(name);
+    let release = false;
+    vi.mocked(MipiAgent.prototype.sessionLive).mockImplementationOnce(async () => {
+      while (!release) await new Promise((resolve) => setTimeout(resolve, 10));
+      return true;
+    });
+    const opening = open(name, "owner");
+    await settle();
+    await deafen(stub, "owner");
+    await stub.exportBegin();
+    release = true;
+    const chat = await opening;
+    const marks = await runInDurableObject(stub, (_instance, state) =>
+      state.getWebSockets(sessionTag("owner")).map((socket) => socket.deserializeAttachment()),
+    );
+    expect(marks).toEqual([expect.objectContaining({ ended: true })]);
+    expect(chat.frames).toEqual([]);
+  });
+
+  it("an ended chat that was typing isn't shown as typing any more, though its close failed", async () => {
+    answering();
+    live.add("owner").add("lost");
+    // In the same conversation: making a bot would move its chat there.
+    const owner = await open("sessions-typing", "owner");
+    const lost = await open("sessions-typing", "lost");
+    await has(owner, "conversation.view");
+    await has(lost, "conversation.view");
+    const { conversationId } = lost.frames.find(({ type }) => type === "conversation.view")!;
+    const typing = () =>
+      owner.frames.filter(({ type }) => type === "presence.typing").at(-1)?.usernames;
+    lost.socket.send(JSON.stringify({ type: "presence.typing", conversationId, typing: true }));
+    await vi.waitFor(() => expect(typing()).toHaveLength(1));
+    await deafen(lost.stub, "lost");
+    await lost.stub.endSessions(["lost"]);
+    await vi.waitFor(() => expect(typing()).toEqual([]));
+    owner.socket.close();
+  });
+
   it("an ended chat can't make the agent ask, and doesn't count as open", async () => {
     const chats = await pair("sessions-quiet");
     const { owner, lost } = chats;
