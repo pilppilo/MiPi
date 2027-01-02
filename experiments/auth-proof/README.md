@@ -152,7 +152,7 @@ One ownership check (`reset.mjs`) serves the first setup, a lost sign-in, a chan
 
 - The link alone opens nothing. The page also asks for a code of 8 characters that only the terminal shows. The first browser with both gets a proof of its own, and after that the link is worth nothing.
 - The value goes to Wrangler on stdin. The link is in no argument, output or log: the browser is given a file only this user can read, which is deleted once the page was opened. Without a real terminal the helper refuses to run.
-- **Wrangler creates a new Worker when it is told to save a secret in one that doesn't exist** and nobody is there to answer. The helper lists the Worker's secrets first, which should fail then. The stand-in for Wrangler fails that way in the test. The real one was not run.
+- **Wrangler creates a new Worker when it is told to save a secret in one that doesn't exist** and nobody is there to answer. The helper lists the Worker's secrets first, which should fail then. The stand-in for Wrangler fails that way in the test, and real Wrangler 4.171.0 did in the Cloudflare run. The whole helper was not run with the real one.
 
 **Notices** (`notices.mjs`). Each channel is asked again on its own until it answers, also after a crash with no request to wake the object. A notice can arrive twice, so it has an id. The web shows its own from storage, and it can't be dismissed there.
 
@@ -251,12 +251,12 @@ node validate.mjs                        # rehearses every step locally; deploys
 node validate.mjs --deploy <account id>  # deploys five throwaway Workers, measures, deletes them
 ```
 
-**Only on the owner's word.** It needs the same disposable Free account and `mdist-34` Wrangler sign-in as "Free plan cost". It stops if the account has a MiPi in it, asks for a typed yes, and deletes the Workers at the end, also after an error or Ctrl+C. Every request needs a random key. The model is a script inside the Worker, so no provider key is needed. The local rehearsal passes. **The first four Workers ran on Cloudflare on January 1, 2027 (below); the fifth, `mdist-39-lab-split`, never has.** Where no browser can reach this computer, sign in with `wrangler login --device` and set `LAB_PROFILE=default`. Behind a proxy, also set `NODE_USE_ENV_PROXY=1`.
+**Only on the owner's word.** It needs the same disposable Free account and `mdist-34` Wrangler sign-in as "Free plan cost". It stops if the account has a MiPi in it, asks for a typed yes, and deletes the Workers at the end, also after an error or Ctrl+C. Every request needs a random key. The model is a script inside the Worker, so no provider key is needed. The local rehearsal passes. **It ran on Cloudflare twice on January 1, 2027:** first with four Workers, then with all five, `mdist-39-lab-split` included. Both runs are below, and no further one is planned. Where no browser can reach this computer, sign in with `wrangler login --device` and set `LAB_PROFILE=default`. Behind a proxy, also set `NODE_USE_ENV_PROXY=1`.
 
 | Issue    | What it answers                                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | MDIST-39 | Chat turns during volleys and floods in all four layouts on Cloudflare, with sessions checked at connection and with every message, and sampled CPU; whether a command sent right after sign-out is carried out, with delivery working and failing; whether only one password is checked at a time; whether updates made by another chat still reach a signed-out one until it is closed, in both ways of checking |
-| MDIST-34 | CPU of a session check, which has never been measured; whether a message from a signed-out chat client still arrives after 90 idle seconds and is dropped, and whether the object had started over by then                                                                                                                                                                                                         |
+| MDIST-34 | CPU of a session check, first measured in the run below; whether a message from a signed-out chat client still arrives after 90 idle seconds and is dropped, and whether the object had started over by then                                                                                                                                                                                                       |
 | MDIST-37 | Whether real Wrangler says a missing Worker is not found when asked for its secrets; how long a saved value takes to roll out, and from asking to being signed in again, without a person's own time; that a reset ends the earlier session                                                                                                                                                                        |
 
 **Reading the result.** `FAIL` exits with 1. `????` means the run couldn't tell and exits with 2: nothing reached the object, the object had not started over, a hash ran during fewer than half of the chat turns, or Wrangler failed for another reason. `saw` is a measurement with no expected answer. Whether a hash ran is worked out from when the client got each answer, so it is an inference: a turn counts only if a hash covers at least half of it, less the time by which answers vary.
@@ -273,7 +273,7 @@ The passkeys are simulated. A deployed run saves `validate-results.json`: steps,
 - A real Access application.
 - A bookmark restore, and choosing the limits' real values.
 
-**Before MDIST-8 integrates:** the run above, those three, and moving the socket tag and the drop of messages from closed chats into `MipiAgent`.
+**When:** those three before release, not before MDIST-8 starts. What MDIST-8 itself has to prove is in the [final design review](DESIGN-REVIEW.md).
 
 ### Run on Cloudflare, January 1, 2027
 
@@ -296,7 +296,7 @@ A new, empty account with no paid subscription, PR #312 at `a9361bc`, three roun
 
 ## The hash in an object of its own (MDIST-39)
 
-**The preferred design for MDIST-8 (the owner, January 2, 2027), although the Cloudflare run was inconclusive:** sign-in in its own object, the session checked with every message, and the password hash in a third object (`hasher.mjs`). The sign-in object then waits for an answer and not for its own thread, so it can go on answering session checks.
+**The preferred design for MDIST-8 (the owner, January 2, 2027 UTC), although the Cloudflare run was inconclusive:** sign-in in its own object, the session checked with every message, and the password hash in a third object (`hasher.mjs`). The sign-in object then waits for an answer and not for its own thread, so it can go on answering session checks.
 
 ```sh
 node --test safety.mjs                                                  # includes the hasher's own tests

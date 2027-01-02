@@ -42,7 +42,7 @@ The passkeys are simulated throughout. "Cloudflare" means disposable test accoun
 
 ## What can't be undone
 
-MDIST-8 adds two Durable Object classes to `exports` in `wrangler.jsonc`, in the top-level block and in the staging block, which replaces it. Both use SQLite storage.
+MDIST-8 adds two Durable Object classes to `exports` in `wrangler.jsonc`, in the top-level block and in the staging block, which replaces it. Both use SQLite storage, `Hasher` too although it stores nothing: new classes, and the Free plan, allow no other.
 
 | Class       | Stores                                                               | If it is deleted later                                            |
 | ----------- | -------------------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -52,7 +52,7 @@ MDIST-8 adds two Durable Object classes to `exports` in `wrangler.jsonc`, in the
 - **The step is the first deploy, not the merge.** Before a deploy, the code can be reverted. Nothing deploys from `mdist`, and `mdist` never goes back into `main`, so the owner's own staging and production are not touched.
 - **After it, that installation can't roll back to a version from before the classes.** [Cloudflare refuses it](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/#bindings). Redeploying an older release is no way around it: its configuration doesn't list the classes. Problems are fixed with a newer version. The new classes need a real deploy, not a gradual one.
 - **Deleting a class deletes its data at once,** with [no trash](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/#delete-a-durable-object-class). Leaving a class out of `exports` by mistake must never ship.
-- **Keep the names.** Renaming a class takes several deploys. The name of the one object in it, `owner`, has no rename at all.
+- **Keep the names.** Renaming a class takes several deploys. The name of the one object in `OwnerAuth`, `owner`, has no rename at all. `Hasher` keeps nothing, so only its class is permanent and the name of its object can change at any time.
 - **Backups of the agent don't contain the owner.** That is intended: a restore never brings an owner along or signs one out.
 - **Never offer a point-in-time restore of `OwnerAuth`.** It would bring back ended sessions and used values.
 
@@ -69,13 +69,23 @@ MDIST-8 adds two Durable Object classes to `exports` in `wrangler.jsonc`, in the
 
 ## What MDIST-8 must prove before its merge
 
-1. **Updates to a signed-out chat stop, also while closing fails.** Ask `OwnerAuth` before each batch of private updates, share one check between sends at the same time, and send nothing when it can't confirm. Cover every path that sends, not only chat text. Test that a signed-in chat still gets them. This is a proposal and is not measured; if it makes chat slow, bring a short time window back to the owner instead of weakening it quietly.
+1. **Updates to a signed-out chat stop, also while closing fails.** The agent asks `OwnerAuth` whether a session still counts before private updates go out, and sends nothing when it can't confirm. Cover every path that sends, not only chat text. Test that a signed-in chat still gets them. Not built or measured yet.
+   - **Asking before every update may not fit the Free plan.** A streamed answer is many updates. Free allows [1,000 calls to Cloudflare's own services](https://developers.cloudflare.com/workers/platform/limits/#subrequests) in one invocation, and each call also counts toward [100,000 object requests a day](https://developers.cloudflare.com/durable-objects/platform/pricing/).
+   - **Proposed: one answer counts for at most 1 second,** for each session. Updates in that second don't ask again. A minute of streaming then costs at most about 60 calls for each open session.
+   - **What that allows:** if closing a chat fails, it can get up to 1 second of updates after signing out, where the lab saw about 7. When closing works, none. This is looser than the "no updates at all" that MDIST-8 asks for today, so it is part of this approval.
+   - Count the calls in a long streamed answer, with two chats open.
 2. **Messages from a signed-out chat are dropped in `MipiAgent`,** with the session kept on the socket, also after hibernation.
 3. **The ownership check of `reset.mjs` is used for every setup,** not the fixed installer secret of `owner.mjs`. The address comes from the installation's settings.
 4. **The stored limits are set to real values and tested before the hash.** Don't rely on the one-at-a-time check alone: it refused nobody on Cloudflare unless the hash was apart.
 5. **The signing secret needs no setup step:** `OwnerAuth` makes and keeps its own. Not tested in the experiment.
 6. **Access and admin routes are decided one by one,** as listed in the README. The command-line reset points to the dashboard when Access is on.
 7. **The dry-run deploy shows both classes added and `MipiAgent` unchanged,** in each block.
+8. **A hasher that hangs doesn't stop sign-in.** After the 10-second limit the old call goes on in the same object. The lab shows that one that only waits doesn't hold up the next password. One that keeps the thread busy wasn't tested: move to an object with another name after a timeout.
+9. **What MiPi reads and writes in Better Auth's tables is pinned by a test** that fails on an upgrade: the rows that a password-only setup writes, and the field that the cleanup of challenges reads. Use Better Auth's own functions where they fit in the one transaction.
+10. **The last way in can't be removed,** whichever it is. The lab only protects the last passkey, even when there is a password.
+11. **No email is asked for.** There is one owner and nothing is mailed. Better Auth's required address is a fixed one that the page doesn't show.
+
+Node's functions, which Better Auth and the hash need, are already on: [the default since compatibility date 2026-08-04](https://developers.cloudflare.com/changelog/post/2026-08-04-nodejs-compat-default/), and MiPi's is 2026-09-23.
 
 ## Before release, by hand
 
@@ -89,4 +99,4 @@ These don't change the design, so they don't hold up the start of MDIST-8.
 
 ## Approval
 
-Approving means: this design, the two permanent classes `OwnerAuth` and `Hasher`, the accepted risks above, and the start of MDIST-8. It allows no deploy.
+Approving means: this design, the two permanent classes `OwnerAuth` and `Hasher`, the 1-second limit for updates to a signed-out chat, the accepted risks above, and the start of MDIST-8. It allows no deploy.
