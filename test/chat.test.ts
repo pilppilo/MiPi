@@ -1096,6 +1096,7 @@ describe("chat application", () => {
           "web_fetch",
           "web_search",
           "update_plan",
+          "mipi_status",
         ],
       });
       await first.run({ type: "conversation.open", conversationId: bot });
@@ -2740,6 +2741,7 @@ describe("chat application", () => {
               "web_fetch",
               "web_search",
               "update_plan",
+              "mipi_status",
               "vault_list",
               "secret_get",
               "secret_request",

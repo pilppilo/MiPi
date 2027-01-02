@@ -15,6 +15,8 @@ const EVERYDAY = [
   "web_search",
   // MIPI-174: a plan of the chat's own work. It changes nothing outside the chat.
   "update_plan",
+  // MIPI-237: what is off for this chat, and MiPi's version. It changes nothing.
+  "mipi_status",
 ] as const;
 
 const VAULT = [

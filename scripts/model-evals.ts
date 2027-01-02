@@ -1,5 +1,5 @@
 /**
- * What the evals on real models share (`eval-asking.ts`, `eval-plans.ts`): one conversation with made-up tool answers,
+ * What the evals on real models share (`eval-asking.ts`, `eval-plans.ts`, `eval-status.ts`): one conversation with made-up tool answers,
  * and the command that runs every case a few times on each model and says how it went. It only says how many requests
  * it would make and what they would cost until `--send` is given.
  */

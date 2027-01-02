@@ -10,6 +10,8 @@
     "scripts/eval-asking.ts",
     "scripts/plans-evals.ts",
     "scripts/eval-plans.ts",
+    "scripts/status-evals.ts",
+    "scripts/eval-status.ts",
     "scripts/model-evals.ts"
   ]
 }

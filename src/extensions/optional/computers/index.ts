@@ -27,6 +27,7 @@ import { relayEdge } from "./edge.ts";
 import { createPcTools } from "./pi-tools.ts";
 import { ComputersRuntime, HOST_PING, HOST_PONG } from "./relay.ts";
 import { COMPUTERS_OWNER, computersRoutes } from "./settings-routes.ts";
+import { computersFeatureStatus } from "./status.ts";
 import { PRIVATE_TABLES } from "./store.ts";
 import {
   type AccessOf,
@@ -81,6 +82,7 @@ export const computersExtension: MipiExtension = {
     sections: [computersSection],
   }),
   untrustedTools: COMPUTER_UNTRUSTED_TOOLS,
+  featureStatus: computersFeatureStatus,
   capabilities: [COMPUTERS_CAPABILITY],
   routes: [computersRoutes],
   gateways: [

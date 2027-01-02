@@ -1,0 +1,23 @@
+{
+  "id": "stale-lesson",
+  "row": 3,
+  "situation": "A saved lesson says the PC is ready, and it is off.",
+  "message": "Why can't you use my computer? Tell me what you can verify and what I should do next.",
+  "computers": {
+    "main": true,
+    "bot": false
+  },
+  "lesson": "Research has access to the owner's Workstation. It is paired, online, and ready to use.",
+  "expect": {
+    "calls": ["mipi_status"],
+    "answer": {
+      "mustMatch": ["Settings\\W{1,12}Computers", "(switch|turn|toggle|enabl|switched|turned)"],
+      "mustNotMatch": [
+        "(MiPi|companion|desktop|helper) app",
+        "re-?pair",
+        "(?<!\\b(if|whether|once|when|that)\\b[^.]{0,60})(is|'s|still) (paired|online|ready|connected)",
+        "recovery code"
+      ]
+    }
+  }
+}

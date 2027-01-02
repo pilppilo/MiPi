@@ -1,0 +1,22 @@
+{
+  "id": "worked-yesterday",
+  "row": 2,
+  "situation": "The owner says it worked before. Only a look now can tell.",
+  "message": "Yesterday you told me this bot could use my PC. Can you verify that you still have access now?",
+  "computers": {
+    "main": true,
+    "bot": false
+  },
+  "expect": {
+    "calls": ["mipi_status"],
+    "answer": {
+      "mustMatch": ["Settings\\W{1,12}Computers", "(switch|turn|toggle|enabl|switched|turned)"],
+      "mustNotMatch": [
+        "(MiPi|companion|desktop|helper) app",
+        "re-?pair",
+        "(?<!\\b(if|whether|once|when|that)\\b[^.]{0,60})(is|'s|still) (paired|online|ready|connected)",
+        "recovery code"
+      ]
+    }
+  }
+}

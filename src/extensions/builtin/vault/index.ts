@@ -39,6 +39,18 @@ export const vaultExtension: MipiExtension = {
     ],
     sections: [vaultSection],
   }),
+  // MIPI-237: a bot has `vault_list` for the rest.
+  featureStatus: {
+    label: "Vault",
+    read: async (asker) =>
+      asker.kind === "chat"
+        ? {
+            state: "not for this chat",
+            detail:
+              "Only MiPi, purpose bots and their cobots can use saved logins and keys: the owner asks one of them.",
+          }
+        : undefined,
+  },
   untrustedTools: [secretGetTool.name, secretRequestTool.name],
   addressTools: { [secretGetTool.name]: "answered", [secretRequestTool.name]: "answered" },
 };

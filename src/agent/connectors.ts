@@ -9,6 +9,7 @@
  */
 import type { Extension, HookApi, RegistrySnapshot, Tx } from "./pi/durable.ts";
 import { ConversationSummaries } from "./conversation-summaries.ts";
+import { FeatureStatuses } from "./feature-status.ts";
 import { Delivery, type DeliveryAdapter, type DeliveryDestination } from "./delivery.ts";
 import { type OriginRegistration, Origins } from "./origin.ts";
 import { CORE_EXTENSION_NAME } from "./untrusted.ts";
@@ -74,6 +75,8 @@ export interface Connectors {
   readonly pendingDocKinds: ReadonlySet<string>;
   /** What extensions say of a conversation for the owner to see from outside it (MIPI-174). */
   readonly summaries: ConversationSummaries;
+  /** What extensions say of themselves to a bot that asks what is off for it (MIPI-237). */
+  readonly features: FeatureStatuses;
   /** Where diagnostic events go: the agent's log, or nowhere (`NOOP_DIAG`) outside a Durable Object. */
   readonly diag: DiagSink;
   /**
@@ -114,6 +117,7 @@ export function createConnectors(
   toolImages = new ToolImages(),
   gateway: GatewayLookup = () => undefined,
   summaries = new ConversationSummaries(),
+  features = new FeatureStatuses(),
 ): Connectors {
   const names = new Set<string>();
   for (const { name } of doors) {
@@ -143,6 +147,7 @@ export function createConnectors(
     awaited: doors.flatMap(({ awaited }) => (awaited === undefined ? [] : [awaited])),
     pendingDocKinds: new Set(pending.flatMap(({ docKinds }) => docKinds)),
     summaries,
+    features,
     diag,
     readEnv,
     browsers,

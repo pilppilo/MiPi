@@ -1,8 +1,10 @@
 /** "What it can do" (MIPI-228), and the one status a bot's row shows. */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Asker } from "../src/agent/feature-status.ts";
 import { BotCapabilities, computersOff } from "../src/client/BotCapabilities.tsx";
 import type { ConversationSnapshot } from "../src/client/session/session-state.ts";
 import { BotStatus } from "../src/client/Sidebar.tsx";
+import { computersStatus } from "../src/extensions/optional/computers/status.ts";
 import type { ConversationSummary } from "../src/protocol.ts";
 import { cleanup, click, mount } from "./helpers/dom.tsx";
 
@@ -80,6 +82,41 @@ describe("what a bot can do", () => {
     expect(says({ id: 6, kind: "chat" })).toBe(false);
     expect(says({ ...off, profile: "empty" })).toBe(false);
     expect(says(off, new Set(["bot.toolGroups"]))).toBe(false);
+  });
+
+  it("says the same of a bot's own switch as the lookup a bot makes, which knows the main one too (MIPI-237)", async () => {
+    const capabilities = new Set(["computers", "bot.toolGroups"]);
+    const bot = (toolGroups: readonly string[]) =>
+      ({ id: 2, kind: "bot", profile: "default", toolGroups }) as unknown as ConversationSummary;
+    for (const toolGroups of [[], ["computers"]]) {
+      const holder = bot(toolGroups);
+      const cobot = { id: 3, kind: "cobot", profile: "default", bot: 2 } as never;
+      const askers: readonly (readonly [ConversationSummary, Asker])[] = [
+        [holder, { kind: "bot", id: 2, name: "Research", toolGroups }],
+        [
+          { ...holder, kind: "main" },
+          { kind: "main", id: 2, name: "MiPi", toolGroups },
+        ],
+        [cobot, { kind: "cobot", bot: { id: 2, name: "Research" }, toolGroups }],
+      ];
+      for (const [summary, asker] of askers) {
+        const settings = computersOff(summary, [holder], capabilities);
+        for (const enabled of [true, false]) {
+          const { state, detail } = computersStatus(asker, { kind: "ready", enabled });
+          expect(/the switch for \w+ under/u.test(detail), `${asker.kind} ${enabled}`).toBe(
+            settings,
+          );
+          // The main switch counts too, and only the lookup says so.
+          expect(state).toBe(enabled && !settings ? "on" : "off");
+        }
+      }
+    }
+    // A chat that acts for no bot has no switch, in Settings or here.
+    const side = { id: 4, kind: "chat", profile: "default" } as unknown as ConversationSummary;
+    expect(computersOff(side, [], capabilities)).toBe(false);
+    expect(computersStatus({ kind: "chat" }, { kind: "ready", enabled: true }).state).toBe(
+      "not for this chat",
+    );
   });
 });
 

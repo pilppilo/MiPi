@@ -2,7 +2,12 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { describe, expect, it } from "vitest";
 import { composeMipi } from "../src/agent/composition.ts";
-import { decide, permissionOf, withPermissions } from "../src/agent/permission.ts";
+import {
+  decide,
+  NOT_OWNERS_SETTINGS,
+  permissionOf,
+  withPermissions,
+} from "../src/agent/permission.ts";
 import {
   type CallAction,
   defineExtension,
@@ -52,6 +57,14 @@ describe("the decision", () => {
     expect(await decide({ kind: "open", address: "nonsense" }, mayOpen(false))).toEqual({
       kind: "run",
     });
+  });
+
+  it("lets only the owner's own run read how MiPi is set up, and refuses unless told (MIPI-237)", async () => {
+    const settings: CallAction = { kind: "settings" };
+    expect(await decide(settings, mayOpen(false), async () => true)).toEqual({ kind: "run" });
+    const refused = { kind: "refuse", reason: NOT_OWNERS_SETTINGS };
+    expect(await decide(settings, mayOpen(true), async () => false)).toEqual(refused);
+    expect(await decide(settings, mayOpen(true))).toEqual(refused);
   });
 
   const wrapped = (tool: Partial<ToolRegistration>) => {
@@ -147,6 +160,7 @@ describe("the decision", () => {
     expect(declared.map(({ name }) => name).sort()).toEqual([
       "browser_click",
       "browser_open",
+      "mipi_status",
       "plug_call",
       "update_plan",
       "web_fetch",

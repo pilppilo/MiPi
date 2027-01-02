@@ -177,6 +177,15 @@ describe("tool profiles", () => {
     expect(call?.approval?.kind).toBe("self");
   });
 
+  it("offers the lookup of what is off to every chat with tools, and never on Just chat (MIPI-237)", () => {
+    for (const profile of ["default", "main", "pidu"] as const) {
+      expect(PROFILE_TABLE[profile].tools, profile).toContain("mipi_status");
+    }
+    for (const kind of [undefined, "chat", "cobot", "bot", "main"] as const) {
+      expect(PROFILES.toolsFor("empty", kind)).toEqual([]);
+    }
+  });
+
   const COMPUTERS = [
     "computer_list",
     "computer_files",
@@ -349,6 +358,7 @@ describe("tool profiles", () => {
       expect(offered(requests[0]!).tools).toEqual([
         // A conversation that acts for no bot never sees the vault's tools (MIPI-136).
         "forget",
+        "mipi_status",
         "remember",
         "schedule",
         "search_history",
@@ -500,6 +510,7 @@ describe("profile tools at startup", () => {
       expect(agent.tools.map(({ name }) => name).sort()).toEqual([
         // A conversation that acts for no bot never sees the vault's tools (MIPI-136).
         "forget",
+        "mipi_status",
         "remember",
         "schedule",
         "search_history",

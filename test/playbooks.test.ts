@@ -28,6 +28,7 @@ import { addLesson, MemoryDoc } from "../src/extensions/builtin/memory/memory.ts
 import { PLANS_SECTION_TEXT } from "../src/extensions/builtin/plans/index.ts";
 import { UPDATE_PLAN_DESCRIPTION } from "../src/extensions/builtin/plans/tool.ts";
 import { REMINDERS_SECTION_TEXT } from "../src/extensions/builtin/reminders/index.ts";
+import { STATUS_SECTION_TEXT } from "../src/extensions/builtin/status/index.ts";
 import { VAULT_SECTION_TEXT } from "../src/extensions/builtin/vault/index.ts";
 import { WEB_FETCH_SECTION_TEXT } from "../src/extensions/builtin/web-fetch/index.ts";
 import { plugsExtension } from "../src/extensions/optional/plugs/index.ts";
@@ -55,6 +56,7 @@ const PLAYBOOKS = {
   vault: VAULT_SECTION_TEXT,
   plans: PLANS_SECTION_TEXT,
   reminders: REMINDERS_SECTION_TEXT,
+  status: STATUS_SECTION_TEXT,
   webFetch: WEB_FETCH_SECTION_TEXT,
   webSearch: WEB_SEARCH_SECTION_TEXT,
   historySearch: HISTORY_SEARCH_SECTION_TEXT,
@@ -239,6 +241,7 @@ describe("playbooks in the prompt", () => {
           "vault",
           "plans",
           "reminders",
+          "status",
           "webFetch",
           "webSearch",
           "historySearch",
@@ -250,11 +253,21 @@ describe("playbooks in the prompt", () => {
           "vault",
           "plans",
           "reminders",
+          "status",
           "webFetch",
           "webSearch",
           "historySearch",
         ],
-        side: ["working", "asking", "plans", "reminders", "webFetch", "webSearch", "historySearch"],
+        side: [
+          "working",
+          "asking",
+          "plans",
+          "reminders",
+          "status",
+          "webFetch",
+          "webSearch",
+          "historySearch",
+        ],
         quiet: [],
       };
       for (const [kind, id] of Object.entries(ids) as [keyof typeof ids, ConversationId][]) {

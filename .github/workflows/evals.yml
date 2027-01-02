@@ -8,18 +8,18 @@ on:
       eval:
         description: Which evals to run
         type: choice
-        options: [proactive, asking, plans]
+        options: [proactive, asking, plans, status]
         default: proactive
       model:
-        description: OpenCode Go model ID override (asking and plans take several, with commas; id:off turns thinking off)
+        description: OpenCode Go model ID override (asking, plans and status take several, with commas; id:off turns thinking off)
         type: string
         required: false
       passes:
-        description: How often each asking or plans case runs (default 3)
+        description: How often each asking, plans or status case runs (default 3)
         type: string
         required: false
       only:
-        description: Only the asking or plans cases whose id starts so
+        description: Only the asking, plans or status cases whose id starts so
         type: string
         required: false
 
@@ -43,7 +43,7 @@ jobs:
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm "eval:$SUITE" --models "$MODELS" --only "$ONLY" --passes "$PASSES" --send
-        if: inputs.eval == 'asking' || inputs.eval == 'plans'
+        if: inputs.eval == 'asking' || inputs.eval == 'plans' || inputs.eval == 'status'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           SUITE: ${{ inputs.eval }}
@@ -51,7 +51,7 @@ jobs:
           ONLY: ${{ inputs.only }}
           PASSES: ${{ inputs.passes }}
       - run: pnpm eval:proactive
-        if: inputs.eval != 'asking' && inputs.eval != 'plans'
+        if: inputs.eval != 'asking' && inputs.eval != 'plans' && inputs.eval != 'status'
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           MIPI_EVAL_MODEL: ${{ inputs.model }}

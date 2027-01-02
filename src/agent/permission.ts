@@ -15,14 +15,18 @@
  *   refused, since the bot could have put the data in it. In a chat with no private data, every address is fine.
  * - A step on a page that is already open runs.
  * - What changes only the chat's own state (`local`, MIPI-174) runs. `test/permission.test.ts` pins which tools say so.
+ * - What reads how the owner set MiPi up (`settings`, MIPI-237) runs only on the owner's own run, a reminder's included
+ *   (`ownersRun`): the relay, work it passed on, a mixed run and an unknown origin are refused.
  * - A change is left to the tool, which still asks as it did before, until MIPI-201 and MIPI-203 decide it here.
  *
  * Core code: it names no tool, door or extension.
  */
 import { namedAddresses, type NamedAddresses } from "../lib/web-address.ts";
 import { awaitApproval } from "./approvals.ts";
+import { connectorsOf } from "./connectors.ts";
 import { readOrigins } from "./egress-lock.ts";
 import type { MipiExtension } from "./extensions.ts";
+import { ownersRun } from "./origin.ts";
 import { refusedUrl } from "./outbound.ts";
 import type {
   CallAction,
@@ -58,13 +62,18 @@ export const UNSEEN_ADDRESS_IN_ARGUMENTS =
   "Not sent: this chat holds private data, and the arguments name a web address MiPi hasn't seen in a search result, a page or the owner's message, so it could carry that data out. Leave the address out, or give one MiPi has seen, exactly as it was written and with nothing attached to it. " +
   NEXT_STEP;
 
+/** What the bot is told when someone else's turn asks how the owner set MiPi up. */
+export const NOT_OWNERS_SETTINGS =
+  "Not looked up: how this MiPi is set up is only for work the owner started. Say that you can't tell from here, and don't guess.";
+
 /**
  * The decision. `mayOpen` says whether these addresses may be opened from this chat: it is asked only about a call that
- * names one.
+ * names one. `ownersOwn` says whether the running turn is the owner's: asked only where that decides, and no unless told.
  */
 export async function decide(
   action: CallAction,
   mayOpen: (named: NamedAddresses) => Promise<boolean>,
+  ownersOwn: () => Promise<boolean> = async () => false,
 ): Promise<Permission> {
   switch (action.kind) {
     case "read": {
@@ -88,6 +97,8 @@ export async function decide(
     case "step":
     case "local":
       return RUN;
+    case "settings":
+      return (await ownersOwn()) ? RUN : { kind: "refuse", reason: NOT_OWNERS_SETTINGS };
     case "change":
       return OWN;
     default: {
@@ -105,6 +116,16 @@ const addressRule =
       async (tx) =>
         (await readOrigins(tx, api.conversationId)).length === 0 ||
         (await allSeen(tx, api.conversationId, addressSourcesOf(api.registry), named)),
+      context,
+    );
+
+/** Whether the running turn is the owner's own, or something they set up. Fails closed (`ownersRun`). */
+const ownersTurn =
+  (api: ToolExecutionApi, context: Parameters<ToolExecutionApi["commit"]>[1]) =>
+  (): Promise<boolean> =>
+    api.commit(
+      async (tx) =>
+        ownersRun(await connectorsOf(api.registry).origins.runInputs(tx, api.conversationId)),
       context,
     );
 
@@ -127,6 +148,7 @@ function withDecision(tool: ToolRegistration): ToolRegistration {
       const permission = await decide(
         await action(args as Parameters<typeof action>[0], api, context),
         addressRule(api, context),
+        ownersTurn(api, context),
       );
       if (permission.kind === "refuse") return refusal(permission.reason);
       decided.set(api, permission);

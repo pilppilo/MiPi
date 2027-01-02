@@ -99,6 +99,8 @@ export type CallAction =
   | { readonly kind: "step" }
   /** Changes only what this chat keeps for itself, such as its plan: nothing another chat, the owner's memory or a service has. */
   | { readonly kind: "local" }
+  /** Reads how the owner set MiPi up, such as what is switched off: only for work the owner started (MIPI-237). */
+  | { readonly kind: "settings" }
   | { readonly kind: "change" };
 
 /**

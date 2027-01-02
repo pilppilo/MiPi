@@ -115,7 +115,8 @@ const composed = resolveExtensions(
   coreExtensions(() => profiles),
   [...BUILT_IN_EXTENSIONS, plugsExtension, computersExtension, webSearchExtension],
 );
-const profiles = new Profiles(PROFILE_TABLE, composed.tools);
+/** The profiles on those extensions. `status-evals.ts` uses them too. */
+export const profiles = new Profiles(PROFILE_TABLE, composed.tools);
 
 /** Every tool the bot has, as the model is told about them: MiPi's, or a purpose bot's. */
 export const plansTools = (as: PlansEval["as"]) =>
@@ -124,16 +125,26 @@ export const plansTools = (as: PlansEval["as"]) =>
     : profiles.toolsFor("default", "bot", ["computers"])
   ).map(({ name, description, parameters }) => ({ name, description, parameters }));
 
-/** Its whole system prompt: every section, in order. Memory is empty, and the personality is the default one. */
-export async function plansPrompt(as: PlansEval["as"]): Promise<string> {
-  const input = { agent: { tools: plansTools(as) } };
+/** Its whole system prompt. */
+export const plansPrompt = (as: PlansEval["as"]): Promise<string> => promptWith(plansTools(as));
+
+/**
+ * The whole system prompt of a bot with these tools: every section, in order, with the default personality. Memory is
+ * left out unless `memory` has it, as `renderMemory` writes it.
+ */
+export async function promptWith(
+  tools: readonly { readonly name: string }[],
+  memory?: string,
+): Promise<string> {
+  const input = { agent: { tools } };
   const parts: string[] = [];
   for (const { key, tag, render } of composed.selection.flatMap(({ sections }) => sections ?? [])) {
-    if (key === "memory") continue;
     const text =
-      key === "personality"
-        ? renderPersonality(undefined)
-        : await render(input as unknown as Parameters<typeof render>[0], BACKGROUND_CONTEXT);
+      key === "memory"
+        ? memory
+        : key === "personality"
+          ? renderPersonality(undefined)
+          : await render(input as unknown as Parameters<typeof render>[0], BACKGROUND_CONTEXT);
     if (text === undefined) continue;
     parts.push(tag === false ? text : `<${key}>\n${text}\n</${key}>`);
   }
