@@ -14,6 +14,7 @@ import { handleTelegramWebhook } from "./telegram.ts";
 import { handleBrowser, isBrowserPath } from "./browser.ts";
 import { accessConfig, authenticate, handleUnlock, isSameOrigin, type Principal } from "./auth.ts";
 import { SUPPORTED_SCHEMA_VERSION } from "../agent/pi/storage.ts";
+import { SESSION_HEADER } from "../agent/chat-sessions.ts";
 import { logRefusedRequest } from "../agent/diag.ts";
 import { MIPI_VERSION, PI_DURABLE_VERSION } from "../version.ts";
 import { EDGE_GATEWAY, laneLiveView } from "../agent/composition.ts";
@@ -183,7 +184,10 @@ export default {
       if (sessionMatch[1] !== encodeURIComponent(agentObjectId(env))) {
         return json({ error: "Not found" }, 404);
       }
-      return ownerAgent(env).fetch(request);
+      // Only the Worker says which sign-in session a chat belongs to (MDIST-8), never the client.
+      const headers = new Headers(request.headers);
+      headers.delete(SESSION_HEADER);
+      return ownerAgent(env).fetch(new Request(request, { headers }));
     }
 
     // An owner's path no core route took, outside core's subtrees: an extension's (MIPI-140). Core's stay `404` here.

@@ -111,6 +111,8 @@ A separate object does not keep sign-in bursts away from the agent: two objects 
 
 **What remains:** until the agent can be reached, its chats stay open. A session renews only when it is checked, and an open chat doesn't do that, so with Better Auth's default of 7 days a tab left open is signed out after that. MDIST-8 has to choose the times. The web client has to show sign-in on `4401` and not reconnect. All of this ran locally. On Cloudflare, whether a socket that is closing still says so after hibernation is untested, so MDIST-8 should also mark the socket's attachment as signed out.
 
+**Since MDIST-8's first step,** `MipiAgent` itself tags chats, drops what a signed-out one sends and stops its updates (`src/agent/chat-sessions.ts`). The lab only answers whether a session counts. So `latency.mjs` and `validate.mjs` no longer repeat their runs with a session checked only at connection: use `165bb4b` for that.
+
 ## Cloudflare Access alongside sign-in
 
 `access-gate.mjs` puts Access in front of everything, and it only ever takes away. It verifies each login once, with the application's own code (`src/worker/access.ts`). `access-safety.mjs` signs the logins itself, so **no real Access team, application or login was involved.**
