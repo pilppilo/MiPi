@@ -46,6 +46,7 @@ import {
   type GatewayLookup,
 } from "./connectors.ts";
 import { ConversationSummaries } from "./conversation-summaries.ts";
+import { FeatureStatuses } from "./feature-status.ts";
 import { createProviders, type Providers } from "./providers.ts";
 import { providerLimitsExtension } from "./limits.ts";
 import { botTools } from "./bot-tools.ts";
@@ -312,6 +313,11 @@ export function composeAgent(config: HarnessConfig): AgentComposition {
     new ConversationSummaries(
       extensions.active.flatMap(({ conversationSummary }) =>
         conversationSummary === undefined ? [] : [conversationSummary],
+      ),
+    ),
+    new FeatureStatuses(
+      extensions.active.flatMap(({ featureStatus }) =>
+        featureStatus === undefined ? [] : [featureStatus],
       ),
     ),
   );

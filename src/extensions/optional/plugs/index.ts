@@ -23,6 +23,7 @@ import {
   plugUpdateTool,
 } from "./manage.ts";
 import { plugsRoutes } from "./routes.ts";
+import { plugsFeatureStatus } from "./status.ts";
 import { plugsSection } from "./section.ts";
 import {
   PLUG_CALL_TOOL,
@@ -64,6 +65,7 @@ export const plugsExtension: MipiExtension = {
   ],
   // A service can repeat what the bot told it, so only what the bot didn't write first counts (MIPI-202).
   addressTools: { [PLUG_CALL_TOOL]: "answered" },
+  featureStatus: plugsFeatureStatus,
   capabilities: [PLUGS_CAPABILITY],
   routes: [plugsRoutes],
   // A sign-in's return waking the chat that started it (`wake.ts`): automated, never the owner's own words, but the

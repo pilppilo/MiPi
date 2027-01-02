@@ -47,6 +47,7 @@ describe("plain names", () => {
     expect(capabilitiesOf([...offered]).other).toEqual([]);
     expect(toolName("web_fetch")).toBe("Web pages");
     expect(toolName("schedule")).toBe("Reminders");
+    expect(toolName("mipi_status")).toBe("MiPi's setup");
     expect(toolName("stop_bot")).toBe("Archive bots");
   });
 

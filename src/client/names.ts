@@ -37,7 +37,8 @@ export type CapabilityId =
   | "cobots"
   | "browser"
   | "bots"
-  | "computers";
+  | "computers"
+  | "setup";
 
 export interface Capability {
   readonly id: CapabilityId;
@@ -108,6 +109,12 @@ const CAPABILITIES: readonly Capability[] = [
     detail: "Asks before it changes a file or runs a command",
     short: "computers",
   },
+  {
+    id: "setup",
+    label: "Check its own setup",
+    detail: "Tells you what is off for it, and where to turn it on",
+    short: "setup",
+  },
 ];
 
 /** A tool's name for the owner, a line on what it lets the bot do, and what the bot is doing while it runs. */
@@ -153,6 +160,13 @@ const TOOLS: Readonly<Record<string, Named>> = {
     doing: "updating its plan",
     group: "plans",
     ask: "update its plan",
+  },
+  mipi_status: {
+    label: "MiPi's setup",
+    summary: "See what is off for it, and which version of MiPi this is",
+    doing: "checking what is switched on",
+    group: "setup",
+    ask: "check MiPi's setup",
   },
   web_search: {
     label: "Web search",

@@ -32,6 +32,12 @@ export type BrowserReady =
   | { readonly ok: true; readonly backend: BrowserBackend; readonly reading: BrowserReading }
   | { readonly ok: false; readonly reason: string };
 
+/** What `BrowserLane.look` finds. `off` is the owner's own switch; `unavailable` is anything else that stops it. */
+export type BrowserLook =
+  | { readonly kind: "ready" }
+  | { readonly kind: "off"; readonly reason: string }
+  | { readonly kind: "unavailable"; readonly reason: string };
+
 /** Why the tools refuse where the agent has no meter (outside a Durable Object). */
 export const NO_METER_REASON =
   "The browser's meter isn't available here, so the browser stays off.";
@@ -142,6 +148,21 @@ export class BrowserLane {
       return { ok: false, reason: TAKEN_OVER_REASON };
     }
     return { ok: true, backend: this.chosen(settings)!, reading };
+  }
+
+  /**
+   * How the browser stands, from the settings and what is billed so far (MIPI-237): it asks no backend, bills nothing and
+   * stops nothing, so a browser running now isn't counted yet. `ready` decides whether a tool may use it.
+   */
+  look(settings: BrowserSettings, now: number): BrowserLook {
+    const reason = this.#unusable(settings);
+    if (reason !== undefined) {
+      return { kind: reason === BROWSER_OFF_REASON ? "off" : "unavailable", reason };
+    }
+    const reading = browserReading(this.#meter?.used(now, []) ?? 0, settings.hoursPerMonth, now);
+    return reading.overCap
+      ? { kind: "unavailable", reason: browserCapReason(reading) }
+      : { kind: "ready" };
   }
 
   /**

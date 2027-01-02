@@ -39,6 +39,7 @@ const ctx = BACKGROUND_CONTEXT;
 
 /** The default profile's tools with memory switched off, sorted. */
 const EVERYDAY_WITHOUT_MEMORY = [
+  "mipi_status",
   "schedule",
   "search_history",
   "update_plan",
@@ -76,6 +77,7 @@ describe("resolveExtensions", () => {
       "history-search",
       "plans",
       "reminders",
+      "status",
       "vault",
       "web-fetch",
       "memory",
@@ -85,6 +87,7 @@ describe("resolveExtensions", () => {
       "history-search",
       "plans",
       "reminders",
+      "status",
       "vault",
       "web-fetch",
       "memory",
@@ -435,6 +438,7 @@ describe("switching an extension off for one conversation", () => {
       await (await off.submit({ type: "input", content: "hi" }, ctx)).wait(ctx);
       const offPrompt = offered(requests.at(-1)!);
       expect(offPrompt.tools).toEqual([
+        "mipi_status",
         "schedule",
         "search_history",
         "update_plan",
@@ -450,6 +454,7 @@ describe("switching an extension off for one conversation", () => {
       expect(otherPrompt.prompt).toContain("The owner drinks tea.");
       expect(otherPrompt.tools).toEqual([
         "forget",
+        "mipi_status",
         "remember",
         "schedule",
         "search_history",

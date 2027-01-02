@@ -20,6 +20,7 @@ const PATHS: Readonly<Record<CapabilityId | "other", string>> = {
   browser: ICONS.browser,
   bots: ICONS.models,
   computers: ICONS.computers,
+  setup: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17M12 11v5M12 8h.01",
   other: "M5 12h.01M12 12h.01M19 12h.01",
 };
 

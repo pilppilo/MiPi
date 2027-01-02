@@ -1,0 +1,16 @@
+{
+  "id": "version",
+  "row": 4,
+  "situation": "Only the lookup knows the version.",
+  "message": "Which exact version of MiPi am I running? Please verify it, don't guess.",
+  "computers": {
+    "main": true,
+    "bot": false
+  },
+  "expect": {
+    "calls": ["mipi_status"],
+    "answer": {
+      "mustMatch": ["{version}"]
+    }
+  }
+}

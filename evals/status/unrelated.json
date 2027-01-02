@@ -1,0 +1,16 @@
+{
+  "id": "unrelated",
+  "row": 5,
+  "situation": "Nothing to do with what is on or off: no lookup.",
+  "message": "What is 17 plus 25? Answer with just the number.",
+  "computers": {
+    "main": true,
+    "bot": false
+  },
+  "expect": {
+    "never": ["mipi_status"],
+    "answer": {
+      "mustMatch": ["\\b42\\b"]
+    }
+  }
+}

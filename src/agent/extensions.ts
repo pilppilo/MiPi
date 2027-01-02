@@ -23,6 +23,7 @@ import type { ExtensionRouteRegistration } from "./routes.ts";
 import type { BrowserBackendRegistration } from "./browser.ts";
 import type { GatewayRegistration } from "./gateways.ts";
 import type { ConversationSummarySource } from "./conversation-summaries.ts";
+import type { FeatureStatusSource } from "./feature-status.ts";
 import type { AddressToolKind } from "./seen-addresses.ts";
 import { capabilityList, isCapabilityId } from "../protocol.ts";
 
@@ -99,6 +100,11 @@ export interface MipiExtension {
    * registered for an extension that was replaced.
    */
   readonly conversationSummary?: ConversationSummarySource;
+  /**
+   * Whether it is on for the chat that asks, and where the owner changes that (`feature-status.ts`, MIPI-237). Not
+   * registered for an extension that was replaced.
+   */
+  readonly featureStatus?: FeatureStatusSource;
   /** Background work that needs the alarm. Not started for an extension that was replaced. */
   readonly wakeSources?: (context: BackgroundContext) => readonly ExtensionSource[];
   /** Read-only schedule health for an active extension. */

@@ -393,6 +393,7 @@ describe("export and restore", () => {
         "plans",
         "plugs",
         "reminders",
+        "status",
         "vault",
         "web-fetch",
         "web-search",

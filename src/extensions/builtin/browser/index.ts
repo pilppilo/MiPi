@@ -5,6 +5,7 @@
  */
 import { defineExtension, section } from "../../../agent/pi/durable.ts";
 import type { MipiExtension } from "../../../agent/extensions.ts";
+import { browserFeatureStatus } from "./status.ts";
 import {
   BROWSER_ASK_OWNER_TOOL,
   BROWSER_CLICK_TOOL,
@@ -45,6 +46,7 @@ export const browserExtension: MipiExtension = {
   name: "browser",
   tier: "builtin",
   replaceable: true,
+  featureStatus: browserFeatureStatus,
   capabilities: [BROWSER_CAPABILITY],
   pi: defineExtension({ name: "browser", tools: [...BROWSER_TOOLS], sections: [browserSection] }),
   untrustedTools: [...BROWSER_TOOL_NAMES],
