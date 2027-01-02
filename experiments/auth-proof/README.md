@@ -1,6 +1,6 @@
 # MDIST-34 · Better Auth compatibility experiment
 
-**Keep Better Auth on the shortlist. Keep MDIST-8 on hold for the remaining checks.** Desktop sign-in moved to MDIST-12 and no longer holds it up. The supported pieces fit together locally. A production installer and account lifecycle would still need substantial MiPi policy. This proof adds no route, table, class, binding or dependency to the application.
+**The result is in the [final design review](DESIGN-REVIEW.md), which waits for the owner's approval. MDIST-8 stays on hold until then.** Desktop sign-in moved to MDIST-12 and no longer holds it up. The supported pieces fit together locally. A production installer and account lifecycle would still need substantial MiPi policy. This proof adds no route, table, class, binding or dependency to the application.
 
 ## Reproduce
 
@@ -158,9 +158,11 @@ One ownership check (`reset.mjs`) serves the first setup, a lost sign-in, a chan
 
 **The Vault.** MDIST-29 isn't built, so the test uses a stand-in: a value under a master password, unlocked for one session. The reset ends the session, and with it the unlock. MDIST-29 has to tie its unlock to the session too.
 
+**With only a password.** The same proof can set a password instead of a passkey, at first setup and at a reset, with the same single transaction. It doesn't wait for the one-at-a-time check, which strangers can keep busy.
+
 **What remains:**
 
-- **Nothing ran on Cloudflare or in a real browser.** The rollout, two versions side by side, Wrangler and the opening of the file are simulated. So are the passkeys.
+- **No real browser or physical passkey was used.** The rollout of a saved value ran on Cloudflare (below). Two versions side by side and the opening of the file are simulated.
 - **Telegram and push are stand-ins.** MDIST-8 connects the real ones, and has to drop a notice for a channel that isn't set up or is gone for good (a push subscription that ended, a blocked bot), or it is retried forever.
 - **On Windows, a file's mode does nothing.** That the link's file is private there relies on the user's own temporary folder.
 - **On the web, only someone who signs in sees the notice.** If someone else did the reset, the owner's open chats close and ask for a sign-in that no longer works. Telegram and push are what tells them.
@@ -294,7 +296,7 @@ A new, empty account with no paid subscription, PR #312 at `a9361bc`, three roun
 
 ## The hash in an object of its own (MDIST-39)
 
-**Proposed for MDIST-8, if the next Cloudflare run confirms it:** sign-in in its own object, the session checked with every message, and the password hash in a third object (`hasher.mjs`). The sign-in object then waits for an answer and not for its own thread, so it can go on answering session checks.
+**The preferred design for MDIST-8 (the owner, January 2, 2027), although the Cloudflare run was inconclusive:** sign-in in its own object, the session checked with every message, and the password hash in a third object (`hasher.mjs`). The sign-in object then waits for an answer and not for its own thread, so it can go on answering session checks.
 
 ```sh
 node --test safety.mjs                                                  # includes the hasher's own tests
@@ -305,11 +307,13 @@ HASH_APART=1 node --test safety.mjs reset-safety.mjs access-safety.mjs  # every 
 - **A hasher that crashes or doesn't answer in 10 seconds lets nobody in.** The attempt ends with an error, open sessions go on, and the next password is checked. A claim that fails this way leaves nothing behind.
 - **It stores nothing,** and no route leads to it. The password and its stored hash pass through it, inside the same Worker.
 
-**Not shown:** whether chat stays fast. Local workerd runs every object on one thread, so the stall is the same there. Cloudflare doesn't promise separate threads either. Only a deployed run can tell, and it fails if chat is slower than the limits above, or if fewer than half of any volley is refused.
+- **The reset flow uses it too,** for setting and checking a password. Until the final review it ignored the hasher, so earlier runs with `HASH_APART=1` didn't cover that flow.
+
+**Second run on Cloudflare, January 1, 2027: inconclusive, not a pass** (PR #313 at `449d205`, test account, everything deleted afterward). In one of three rounds, checked at connection, a hash overlapped only 7 of 20 chat turns, and 10 are needed. The pooled medians against idle were 49 ms faster to 5 ms slower, and p95 was 49 to 5 ms faster, all inside the limits. That doesn't override the round. In all 120 volleys at least 7 of 10 passwords were refused. The numbers are on MDIST-39; the raw file isn't committed. Cloudflare doesn't promise separate threads, and local workerd can't show it.
 
 **Cost:** one more Durable Object class, which is one-way, and one more object call per password attempt.
 
-**Updates still reach a signed-out chat while closing it fails.** In the local rehearsal another chat kept renaming a bot after the sign-out. With closing made to fail, the signed-out chat was told of all 67 changes until it was closed 7 seconds later, in every layout and although each message is checked: that check looks at what a chat sends, not at what it is sent. With closing working, it was told of none. MDIST-8 has to decide whether the agent also stops sending to a chat whose session it hasn't confirmed for a while.
+**Updates still reach a signed-out chat while closing it fails.** In the local rehearsal another chat kept renaming a bot after the sign-out. With closing made to fail, the signed-out chat was told of all 67 changes until it was closed 7 seconds later, in every layout and although each message is checked: that check looks at what a chat sends, not at what it is sent. With closing working, it was told of none. The [final design review](DESIGN-REVIEW.md) proposes that the agent asks before it sends, and MDIST-8 has to prove it.
 
 ## Remaining decisions
 

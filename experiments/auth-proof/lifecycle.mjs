@@ -17,6 +17,7 @@ const enrollVerify = "POST /api/auth/passkey/verify-registration";
 const signInOptions = "GET /api/auth/passkey/generate-authenticate-options";
 const signInVerify = "POST /api/auth/passkey/verify-authentication";
 const passwordSignIn = "POST /api/auth/sign-in/email";
+const setsPassword = "POST /password";
 const noStore = { "cache-control": "no-store" };
 const refuse = (status = 403, headers = {}) => new Response(null, { status, headers });
 
@@ -48,6 +49,7 @@ export function lifecycle({
   query,
   database,
   secret,
+  password,
   origin,
   reset,
   worker,
@@ -98,7 +100,12 @@ export function lifecycle({
     database,
     ...models,
     session: { ...models.session, expiresIn: limits.session, cookieCache: { enabled: false } },
-    emailAndPassword: { enabled: true, disableSignUp: true, minPasswordLength: MIN_PASSWORD },
+    emailAndPassword: {
+      enabled: true,
+      disableSignUp: true,
+      minPasswordLength: MIN_PASSWORD,
+      password,
+    },
     // The limits here are MiPi's own, counted before Better Auth is asked.
     rateLimit: { enabled: false },
     plugins: [
@@ -220,30 +227,56 @@ export function lifecycle({
     });
   }
 
-  /** Sets or replaces the password, the second way in. The old one ends, with every other session it opened. */
-  async function setPassword(session, request) {
+  /**
+   * Setup and reset start over: nothing that got in before still does. For the transaction that confirms the new way in.
+   * `key` is the row of a passkey that stays.
+   */
+  function startOver(value, key = null) {
+    const had = owned();
+    owner.use(value);
+    for (const old of [sessions, signIns, challenges, accounts, devices])
+      query(`DELETE FROM ${old}`);
+    query(`DELETE FROM ${keys} WHERE id IS NOT ?`, key);
+    if (had) notices.add("owner-reset", clock());
+  }
+
+  /**
+   * Sets or replaces the password. After a fresh sign-in the old one ends, with every other session it opened. With a
+   * proof of who controls the installation it is a first setup or a reset, as a passkey is in `enroll`.
+   */
+  async function setPassword({ value, session, holds }, request) {
     const body = await readJson(request);
     if (body instanceof Response) return body;
-    const { password } = body;
-    if (typeof password !== "string") return refuse(400);
-    if (password.length < MIN_PASSWORD || password.length > MAX_PASSWORD) return refuse(400);
-    return hashed(async () => {
-      const hash = await (await auth.$context).password.hash(password);
+    const chosen = body.password;
+    if (typeof chosen !== "string") return refuse(400);
+    if (chosen.length < MIN_PASSWORD || chosen.length > MAX_PASSWORD) return refuse(400);
+    const work = async () => {
+      const hash = await (await auth.$context).password.hash(chosen);
       await fail("hashed");
       const way = PASSWORD + random();
       const set = atomic(() => {
-        // A reset may have ended this session since it was looked up.
-        if (signedInWith(session) === undefined) return false;
-        const old = passwordWay() ?? "";
-        query(
-          `DELETE FROM ${sessions} WHERE id <> ? AND id IN (SELECT session FROM ${signIns} WHERE credential = ?)`,
-          session,
-          old,
-        );
-        query(`DELETE FROM ${signIns} WHERE credential = ? AND session <> ?`, old, session);
-        query(`UPDATE ${signIns} SET credential = ? WHERE credential = ?`, way, old);
-        query(`DELETE FROM ${devices} WHERE credential = ?`, old);
-        query(`DELETE FROM ${accounts}`);
+        // A reset may have ended this session, or used this proof, since it was looked up.
+        if (!holds()) return false;
+        if (value !== undefined) {
+          startOver(value);
+          query(
+            `INSERT INTO ${table("user")} (id, name, email, emailVerified, createdAt, updatedAt) SELECT ?, 'Owner', 'owner@example.test', 0, ?, ? WHERE NOT EXISTS (SELECT 1 FROM ${table("user")})`,
+            random(),
+            clock(),
+            clock(),
+          );
+        } else {
+          const old = passwordWay() ?? "";
+          query(
+            `DELETE FROM ${sessions} WHERE id <> ? AND id IN (SELECT session FROM ${signIns} WHERE credential = ?)`,
+            session,
+            old,
+          );
+          query(`DELETE FROM ${signIns} WHERE credential = ? AND session <> ?`, old, session);
+          query(`UPDATE ${signIns} SET credential = ? WHERE credential = ?`, way, old);
+          query(`DELETE FROM ${devices} WHERE credential = ?`, old);
+          query(`DELETE FROM ${accounts}`);
+        }
         const user = query(`SELECT id FROM ${table("user")}`)[0].id;
         query(
           `INSERT INTO ${accounts} (id, accountId, providerId, userId, password, createdAt, updatedAt) VALUES (?, ?, 'credential', ?, ?, ?, ?)`,
@@ -257,12 +290,15 @@ export function lifecycle({
         query(`INSERT INTO ${devices} VALUES (?)`, way);
         return true;
       });
+      if (set) await fail("committed");
       return refuse(set ? 204 : 403);
-    });
+    };
+    // Strangers can keep the one password check busy. Whoever holds the proof doesn't wait for them.
+    return value === undefined ? hashed(work) : work();
   }
 
   /**
-   * What lets this request enroll a passkey: a proof of who controls the installation, or a fresh sign-in. The request
+   * What lets this request enroll a passkey or set a password: a proof of who controls the installation, or a fresh sign-in. The request
    * says which, since a browser can have both. `holds` is asked again when the passkey is verified and reads what is
    * stored then, since another request may have won.
    */
@@ -273,7 +309,11 @@ export function lifecycle({
     }
     const signedIn = await sessionOf(request.headers);
     return signedIn?.fresh
-      ? { value: undefined, holds: () => signedInWith(signedIn.id) !== undefined }
+      ? {
+          value: undefined,
+          session: signedIn.id,
+          holds: () => signedInWith(signedIn.id) !== undefined,
+        }
       : undefined;
   }
 
@@ -300,15 +340,7 @@ export function lifecycle({
       committed = atomic(() => {
         // Exactly one row: two enrollments of one credential at the same time must not both count.
         if (!allowed.holds() || query(known, credentialID).length !== 1) return false;
-        if (allowed.value !== undefined) {
-          // Setup and reset start over: nothing that got in before still does.
-          const had = owned();
-          owner.use(allowed.value);
-          for (const old of [sessions, signIns, challenges, accounts, devices])
-            query(`DELETE FROM ${old}`);
-          query(`DELETE FROM ${keys} WHERE id IS NOT ?`, id);
-          if (had) notices.add("owner-reset", clock());
-        }
+        if (allowed.value !== undefined) startOver(allowed.value, id);
         query(`INSERT INTO ${devices} VALUES (?)`, credentialID);
         return true;
       });
@@ -369,13 +401,17 @@ export function lifecycle({
     if (route === "POST /reset/status") return owner.status(request);
     if (route === "POST /reset/open") return owner.open(request) ?? refuse();
     if (route === enrollOptions || route === enrollVerify) return enroll(request, url);
+    if (route === setsPassword) {
+      const allowed = await permit(request);
+      return allowed === undefined ? refuse() : setPassword(allowed, request);
+    }
     if (!owned()) return refuse(404);
     if (route === signInOptions) return challenge(request);
     if (route === signInVerify) return signIn(request, url);
     if (route === passwordSignIn) return signInWithPassword(request, url);
     const removes = request.method === "DELETE" && url.pathname.startsWith("/devices/");
     const reads = route === "GET /devices" || route === "GET /notices";
-    if (!reads && route !== "POST /password" && !removes) return refuse(404);
+    if (!reads && !removes) return refuse(404);
     const session = await sessionOf(request.headers);
     if (session === undefined) return refuse();
     await fail("session");
@@ -384,9 +420,7 @@ export function lifecycle({
     if (route === "GET /devices") return listDevices(session.id);
     if (route === "GET /notices") return Response.json(notices.list(), { headers: noStore });
     if (!session.fresh) return refuse();
-    return removes
-      ? removeDevice(session.id, url.pathname.slice("/devices/".length))
-      : setPassword(session.id, request);
+    return removeDevice(session.id, url.pathname.slice("/devices/".length));
   }
   return {
     fetch: handle,
