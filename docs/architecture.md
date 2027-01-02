@@ -12,7 +12,7 @@ Every request reaches the Worker (`src/worker/index.ts`), which authenticates it
 
 ### A message from the web app
 
-1. The client asks `POST /api/sessions` for the owner's session, then opens a WebSocket on `/api/sessions/:id`.
+1. The client asks `POST /api/sessions` for the owner's session, then opens a WebSocket on `/api/sessions/:id`. A chat can name the sign-in session it belongs to (`src/agent/chat-sessions.ts`, set by the Worker alone): the agent then checks it with every command and before updates go out. No build names one yet.
 2. The Worker checks Cloudflare Access (or the spike token before Access) and the same-origin rule, then forwards the upgrade to the Durable Object.
 3. `agent-do.ts` validates each frame against the wire contract (`src/protocol.ts`) and dispatches the command in `#handleCommand`.
 4. `prompt.submit` checks for a retry of the same request id, an archived conversation and the pause. It arms the alarm, stamps the text with the sender and local time (`src/agent/stamp.ts`), and submits it with request id `web:<id>`, queued behind a running turn, or as a steer that joins it (`mode`). It goes in step with a Stop of the same conversation (`src/agent/run-control.ts`).

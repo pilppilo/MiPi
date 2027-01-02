@@ -6,6 +6,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { MipiAgent } from "../../src/agent/agent-do.ts";
+import { SESSION_HEADER } from "../../src/agent/chat-sessions.ts";
 import { outer } from "./access-gate.mjs";
 import { agentObjectId } from "../../src/lib/identity.ts";
 import { origin as usual } from "./auth.mjs";
@@ -175,13 +176,11 @@ export class OwnerAuth extends SignIn {
   }
 }
 
-/** Set by the Worker alone, over whatever the client sent. */
-const SESSION = "x-mipi-session";
-const sessionTag = (session) => `session:${session}`;
-
-/** The real agent, plus chats that know their session, and a value that a backup must carry. */
+/**
+ * The real agent, whose chats know their session (MDIST-8), with the lab's sign-in to ask, and a value that a backup
+ * must carry.
+ */
 export class Agent extends MipiAgent {
-  static #opening = new AsyncLocalStorage();
   #deaf = 0;
   /** New with each start of the object, so a test can tell whether it started over. */
   #boot = randomBytes(8).toString("hex");
@@ -189,31 +188,23 @@ export class Agent extends MipiAgent {
   #muted = new Map();
   /** The stand-in Vault's key, for each session that unlocked it. */
   #unlocked = new Map();
-  constructor(ctx, env) {
-    // Tags are set only when a socket is accepted, inside MipiAgent. The real sign-in passes them there itself.
-    const accept = ctx.acceptWebSocket.bind(ctx);
-    ctx.acceptWebSocket = (socket, tags) => {
-      const session = Agent.#opening.getStore();
-      accept(socket, session === undefined ? tags : [...tags, sessionTag(session)]);
-    };
-    super(ctx, env);
-  }
-  fetch(request) {
-    return Agent.#opening.run(request.headers.get(SESSION) ?? undefined, () =>
-      super.fetch(request),
+  /** A session belongs to one of the lab's two sign-in flows. */
+  async sessionLive(session) {
+    const answers = await Promise.all(
+      [this.env.FLOW, this.env.AUTH]
+        .filter((flow) => flow !== undefined)
+        .map((flow) => flow.getByName("owner").live(session)),
     );
+    return answers.includes(true);
   }
   /** Closes the chats these sessions opened. Works in every state of the agent. */
-  endSessions(sessions) {
+  async endSessions(sessions) {
     if (this.#deaf > 0) {
       this.#deaf -= 1;
       throw new Error("Deaf for the lab");
     }
-    for (const session of sessions) {
-      this.#unlocked.delete(session);
-      for (const socket of this.ctx.getWebSockets(sessionTag(session)))
-        socket.close(SIGNED_OUT, "Signed out");
-    }
+    for (const session of sessions) this.#unlocked.delete(session);
+    await super.endSessions(sessions);
   }
   /** Rows of a lab table that no backup carries. */
   #lab(table, sql, ...values) {
@@ -362,7 +353,7 @@ async function chat(request, env, auth) {
   );
   const headers = new Headers(request.headers);
   headers.delete("cookie");
-  headers.set(SESSION, session);
+  headers.set(SESSION_HEADER, session);
   const response = await agentOf(env).fetch(new Request(`${origin}/api/sessions/web`, { headers }));
   if (response.webSocket === null || (await auth.live(session))) return response;
   response.webSocket.accept();

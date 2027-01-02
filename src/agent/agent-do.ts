@@ -255,6 +255,14 @@ import {
   socketOwner,
   WEB_SOCKET_TAG,
 } from "./gateways.ts";
+import {
+  ChatSessions,
+  isSessionId,
+  SESSION_HEADER,
+  sessionOf,
+  sessionTag,
+  SIGNED_OUT,
+} from "./chat-sessions.ts";
 import { isTelegramChange, TelegramChannelRuntime } from "../doors/telegram/channel.ts";
 import { readVapidConfig } from "../doors/web-push/crypto.ts";
 import {
@@ -406,6 +414,11 @@ type SessionConnectionState = {
    * notices and Web Push alerts go out. Absent (an older client, or a visible page) counts as watching.
    */
   readonly visible?: false;
+  /**
+   * The agent is done with this socket (MDIST-8): its session ended, or sign-in couldn't confirm it. It gets nothing and
+   * is listened to no more, also if the close never reached the client, and after hibernation.
+   */
+  readonly ended?: true;
 };
 
 type LegacyPartyServerAttachment = {
@@ -426,7 +439,8 @@ const isSessionConnectionState = (value: unknown): value is SessionConnectionSta
     (state.typing === undefined || state.typing === true) &&
     (state.readOnly === undefined || state.readOnly === true) &&
     (state.diag === undefined || state.diag === true) &&
-    (state.visible === undefined || state.visible === false)
+    (state.visible === undefined || state.visible === false) &&
+    (state.ended === undefined || state.ended === true)
   );
 };
 
@@ -442,8 +456,14 @@ const connectionState = (socket: WebSocket): SessionConnectionState | null => {
 };
 
 const setConnectionState = (socket: WebSocket, state: SessionConnectionState): void => {
-  socket.serializeAttachment(state);
+  // `ended` is for good: work that was under way when it was set must not write it away.
+  const ended = connectionState(socket)?.ended === true;
+  socket.serializeAttachment(ended ? { ...state, ended } : state);
 };
+
+/** Whether the agent still talks to this socket. */
+const isOpenSocket = (socket: WebSocket): boolean =>
+  socket.readyState === WebSocket.READY_STATE_OPEN && connectionState(socket)?.ended !== true;
 
 const isReservedCloseCode = (code: number): boolean =>
   code === 1005 || code === 1006 || code === 1015;
@@ -624,6 +644,13 @@ export class MipiAgent extends DurableObject<Env> {
   #relay: RelayRuntime | undefined;
   /** Each provider's own usage figures for the readout (M9), cached in memory only. */
   #providerUsage = new ProviderUsageCache([]);
+  /** Chats whose session isn't confirmed yet since they opened: they get nothing, whatever another chat's answer was. */
+  readonly #unconfirmed = new WeakSet<WebSocket>();
+  /** The sign-in sessions of the open chats (MDIST-8). */
+  readonly #sessions = new ChatSessions(
+    (session) => this.sessionLive(session),
+    (session, verdict) => this.#endChats(session, verdict),
+  );
   /** The active extensions' gateways (MIPI-153), by extension, while the agent is open. */
   #gateways: ReadonlyMap<string, GatewayRuntime> | undefined;
 
@@ -2932,13 +2959,35 @@ export class MipiAgent extends DurableObject<Env> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
     }
+    const session = request.headers.get(SESSION_HEADER) ?? undefined;
+    if (session !== undefined && !isSessionId(session)) {
+      return json({ error: "Invalid session" }, 400);
+    }
     await this.#noteHost(new URL(request.url).hostname, new URL(request.url).origin);
 
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
-    this.ctx.acceptWebSocket(server, [WEB_SOCKET_TAG]);
+    // From here on, ending the session finds this socket. Then sign-in is asked once more, so a session that ended while
+    // the chat was opening gets nothing.
+    if (session !== undefined) this.#unconfirmed.add(server);
+    this.ctx.acceptWebSocket(
+      server,
+      session === undefined ? [WEB_SOCKET_TAG] : [WEB_SOCKET_TAG, sessionTag(session)],
+    );
     setConnectionState(server, { username: this.#ownerProfile.ownerName });
+    if (session !== undefined) {
+      const verdict = await this.#sessions.check(session);
+      // Maintenance that began meanwhile didn't see this chat. One that ended already keeps its own code.
+      if (this.#state.kind !== "open" && isOpenSocket(server)) {
+        this.#endSocket(server, 1012, "Unavailable");
+      }
+      // Closed already, which the client is told once it has the socket.
+      if (verdict !== "live" || !isOpenSocket(server)) {
+        return new Response(null, { status: 101, webSocket: client });
+      }
+      this.#unconfirmed.delete(server);
+    }
     try {
       await this.#connect(server);
       this.#diag.emit({
@@ -2966,6 +3015,49 @@ export class MipiAgent extends DurableObject<Env> {
     }
 
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /**
+   * Whether a sign-in session still counts, asked of the object that keeps them. This build has none yet, so a chat that
+   * names a session is refused; the unlock token and Cloudflare Access name none.
+   */
+  async sessionLive(_session: string): Promise<boolean> {
+    return false;
+  }
+
+  /** Sign-in's call when sessions ended, whatever ended them: closes their chats, in every state of the agent. */
+  async endSessions(sessions: readonly string[]): Promise<void> {
+    for (const session of sessions) {
+      this.#sessions.forget(session);
+      this.#endChats(session, "ended");
+    }
+  }
+
+  #endChats(session: string, verdict: "ended" | "unknown"): void {
+    for (const socket of this.ctx.getWebSockets(sessionTag(session))) {
+      // A gateway picks its sockets' own tags, and could pick one that looks like a session's.
+      if (socketOwner(this.ctx.getTags(socket)).kind !== "web") continue;
+      // 1012 when sign-in couldn't say: the client connects again, which asks again.
+      if (verdict === "ended") this.#endSocket(socket, SIGNED_OUT, "Signed out");
+      else this.#endSocket(socket, 1012, "Sign-in unavailable");
+      // `webSocketClose` does this too, but it comes only once the client has answered the close.
+      this.#setTyping(socket, false);
+      this.ctx.waitUntil(this.#stopView(socket));
+    }
+    this.#tabClosed();
+  }
+
+  /** Closes a chat's socket for good: marked first, so nothing depends on the close. */
+  #endSocket(socket: WebSocket, code: number, reason: string): void {
+    setConnectionState(socket, {
+      ...(connectionState(socket) ?? { username: "Guest" }),
+      ended: true,
+    });
+    try {
+      socket.close(code, reason);
+    } catch {
+      // Already closed.
+    }
   }
 
   /**
@@ -3038,7 +3130,15 @@ export class MipiAgent extends DurableObject<Env> {
       return;
     }
     try {
-      await this.#connectionOperations.run(socket, () => this.#processMessage(socket, message));
+      await this.#connectionOperations.run(socket, async () => {
+        // Closing only asks the client to go: one that doesn't can still send. Looked at before the question, so that it
+        // can't make the agent ask, and after it, since the session may end meanwhile.
+        if (!isOpenSocket(socket)) return;
+        const session = sessionOf(this.ctx.getTags(socket));
+        if (session !== undefined && (await this.#sessions.check(session)) !== "live") return;
+        if (!isOpenSocket(socket)) return;
+        await this.#processMessage(socket, message);
+      });
     } catch (error) {
       reportError("Session WebSocket message failed", error);
     }
@@ -3199,6 +3299,8 @@ export class MipiAgent extends DurableObject<Env> {
         ),
       BACKGROUND_CONTEXT,
     );
+    // The session ended meanwhile (MDIST-8).
+    if (!isOpenSocket(server)) return;
     await this.#sendSessionSnapshot(server);
     this.#send(server, {
       type: "approvals.list",
@@ -4449,6 +4551,11 @@ export class MipiAgent extends DurableObject<Env> {
     // A window over the transcript and the conversation's built-in documents: the run, the streamed answer, tool
     // progress, the queue, the agent, and usage. The client pages older entries with `conversation.entries`.
     const view = await conversation.watch(BACKGROUND_CONTEXT, { min: 2, max: 3, from });
+    // The session ended meanwhile (MDIST-8): its views were stopped already, so this one would go on for nobody.
+    if (connectionState(socket)?.ended === true) {
+      await view.stop();
+      return;
+    }
     this.#views.set(socket, view);
     setConnectionState(socket, {
       username,
@@ -4606,7 +4713,7 @@ export class MipiAgent extends DurableObject<Env> {
   #connections(): WebSocket[] {
     return this.ctx
       .getWebSockets(WEB_SOCKET_TAG)
-      .filter((socket) => socket.readyState === WebSocket.READY_STATE_OPEN);
+      .filter((socket) => isOpenSocket(socket) && !this.#unconfirmed.has(socket));
   }
 
   /**
@@ -4643,8 +4750,18 @@ export class MipiAgent extends DurableObject<Env> {
     this.#sendMessage(socket, encoded);
   }
 
+  /** The one way out to a chat's socket. */
   #sendMessage(socket: WebSocket, message: string): void {
-    if (socket.readyState !== WebSocket.READY_STATE_OPEN) return;
+    if (!isOpenSocket(socket) || this.#unconfirmed.has(socket)) return;
+    const session = sessionOf(this.ctx.getTags(socket));
+    if (session === undefined) return this.#write(socket, message);
+    const asking = this.#sessions.deliver(session, () => this.#write(socket, message));
+    if (asking !== undefined) this.ctx.waitUntil(asking);
+  }
+
+  #write(socket: WebSocket, message: string): void {
+    // An update that waited may find the socket gone.
+    if (!isOpenSocket(socket)) return;
     try {
       socket.send(message);
     } catch {
