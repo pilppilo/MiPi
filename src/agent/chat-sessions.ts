@@ -28,6 +28,8 @@ export const sessionOf = (tags: readonly string[]): string | undefined =>
 /** `ended`: it no longer counts. `unknown`: sign-in couldn't say, so nothing is let through. */
 export type SessionVerdict = "live" | "ended" | "unknown";
 
+type Held = { readonly at: number; readonly send: () => void };
+
 export class ChatSessions {
   readonly #live: (session: string) => Promise<boolean>;
   readonly #stop: (session: string, verdict: "ended" | "unknown") => void;
@@ -37,7 +39,7 @@ export class ChatSessions {
   /** Questions under way. One whose session ends meanwhile is answered with no, whatever comes back. */
   readonly #asking = new Map<string, Set<{ ended: boolean }>>();
   /** Updates waiting for an answer, in order. Present while a question for them is open. */
-  readonly #held = new Map<string, Array<() => void>>();
+  readonly #held = new Map<string, Held[]>();
 
   /**
    * `live` asks sign-in. `stop` closes every chat of a session for good, and is called whenever the answer isn't yes.
@@ -88,26 +90,35 @@ export class ChatSessions {
 
   /**
    * Sends an update now if the session was confirmed within the last second. Otherwise it waits, behind those already
-   * waiting, for one question they all share. Returns that work while there is any, so the object stays awake for it.
+   * waiting, for one question they share. Returns that work while there is any, so the object stays awake for it.
    */
   deliver(session: string, send: () => void): Promise<void> | undefined {
+    const now = Date.now();
     const waiting = this.#held.get(session);
     if (waiting !== undefined) {
-      waiting.push(send);
+      waiting.push({ at: now, send });
       return undefined;
     }
-    if (Date.now() - (this.#confirmed.get(session) ?? -Infinity) < CONFIRMED_MS) {
+    if (now - (this.#confirmed.get(session) ?? -Infinity) < CONFIRMED_MS) {
       send();
       return undefined;
     }
-    const held = [send];
+    const held: Held[] = [{ at: now, send }];
     this.#held.set(session, held);
-    return this.check(session).then((verdict) => {
-      // `forget` took them away when the session ended meanwhile.
-      if (this.#held.get(session) !== held) return;
-      this.#held.delete(session);
-      if (verdict === "live") for (const each of held) each();
-    });
+    return this.#release(session, held);
+  }
+
+  async #release(session: string, held: Held[]): Promise<void> {
+    while (held.length > 0) {
+      const asked = Date.now();
+      const verdict = await this.check(session);
+      // `forget` has dropped them, also when the session ended meanwhile.
+      if (verdict !== "live" || this.#held.get(session) !== held) return;
+      // An answer that took long covers only what was made within a second of the question. The rest asks again.
+      const later = held.findIndex(({ at }) => at - asked >= CONFIRMED_MS);
+      for (const each of held.splice(0, later === -1 ? held.length : later)) each.send();
+    }
+    this.#held.delete(session);
   }
 
   /** The session ended: what waits for it is dropped, and an earlier yes counts no more. */

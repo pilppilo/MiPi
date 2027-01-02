@@ -14,6 +14,7 @@ import {
   SIGNED_OUT,
 } from "../src/agent/chat-sessions.ts";
 import { MipiAgent } from "../src/agent/agent-do.ts";
+import { gatewaySocketTags } from "../src/agent/gateways.ts";
 import { withSpikeToken } from "./spike.ts";
 
 afterEach(() => {
@@ -93,6 +94,27 @@ describe("ChatSessions", () => {
     }
   });
 
+  it("a slow answer covers only the updates of its first second, and the rest asks again", async () => {
+    vi.useFakeTimers();
+    const answers = [Promise.withResolvers<boolean>(), Promise.withResolvers<boolean>()];
+    let n = 0;
+    const { asked, sessions } = made(() => answers[n++]!.promise);
+    const sent: number[] = [];
+    const work = sessions.deliver("a", () => sent.push(1));
+    vi.advanceTimersByTime(CONFIRMED_MS - 1);
+    void sessions.deliver("a", () => sent.push(2));
+    vi.advanceTimersByTime(1);
+    void sessions.deliver("a", () => sent.push(3));
+    answers[0]!.resolve(true);
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+    expect(sent).toEqual([1, 2]);
+    // Made while the second question is open: it keeps its place.
+    void sessions.deliver("a", () => sent.push(4));
+    answers[1]!.resolve(true);
+    await work;
+    expect(sent).toEqual([1, 2, 3, 4]);
+  });
+
   it("drops what waits when the session ends, whatever the answer under way says", async () => {
     const answer = Promise.withResolvers<boolean>();
     const { sessions } = made(() => answer.promise);
@@ -148,8 +170,8 @@ describe("a chat with a session", () => {
     const socket = response.webSocket!;
     const frames: Frame[] = [];
     const chat = { stub, socket, frames, closed: undefined as number | undefined };
-    socket.addEventListener("message", (event) => frames.push(JSON.parse(String(event.data))));
-    socket.addEventListener("close", (event) => (chat.closed = event.code));
+    socket.addEventListener("message", (event) => void frames.push(JSON.parse(String(event.data))));
+    socket.addEventListener("close", (event) => void (chat.closed = event.code));
     socket.accept();
     return chat;
   }
@@ -210,6 +232,123 @@ describe("a chat with a session", () => {
     expect(bad.frames).toEqual([]);
     expect(good.closed).toBeUndefined();
     good.socket.close();
+  });
+
+  it("asks for a new chat of its own, though another chat of the session was just confirmed", async () => {
+    const { owner, lost } = await pair("sessions-warm");
+    await deafen(lost.stub, "lost");
+    // Just confirmed by a command, and then the session ends without the agent being told.
+    create(lost, "Book Club");
+    await told(lost, "Book Club");
+    live.delete("lost");
+    const late = await open("sessions-warm", "lost");
+    await vi.waitFor(() => expect(late.closed).toBe(SIGNED_OUT));
+    expect(late.frames).toEqual([]);
+    expect(owner.closed).toBeUndefined();
+    owner.socket.close();
+  });
+
+  it("a chat still being confirmed isn't told what the others are, and then gets it all", async () => {
+    const { owner } = await pair("sessions-opening");
+    /** Opens a chat whose answer comes only after another chat of its session was told of a new bot. */
+    const openDuring = async (bot: string, answer: boolean) => {
+      let answering = false;
+      vi.mocked(MipiAgent.prototype.sessionLive).mockImplementationOnce(async () => {
+        while (!answering) await new Promise((resolve) => setTimeout(resolve, 10));
+        return answer;
+      });
+      const opening = open("sessions-opening", "owner");
+      await settle();
+      create(owner, bot);
+      await told(owner, bot);
+      answering = true;
+      return opening;
+    };
+    const second = await openDuring("Book Club", true);
+    await has(second, "conversation.view");
+    expect(JSON.stringify(second.frames)).toContain("Book Club");
+    const third = await openDuring("Night Reader", false);
+    await vi.waitFor(() => expect(third.closed).toBe(SIGNED_OUT));
+    expect(third.frames).toEqual([]);
+  });
+
+  it("an ended chat can't make the agent ask, and doesn't count as open", async () => {
+    const chats = await pair("sessions-quiet");
+    const { owner, lost } = chats;
+    await deafen(lost.stub, "lost");
+    await lost.stub.endSessions(["lost"]);
+    await settle();
+    // Its own commands bring no question: the sockets' count comes from the same list that says who is watching.
+    asked = 0;
+    for (let n = 0; n < 5; n++) create(lost, `Stolen ${n}`);
+    await settle();
+    expect(asked).toBe(0);
+    const third = await open("sessions-quiet", "owner");
+    await has(third, "conversation.view");
+    const counts = await runInDurableObject(lost.stub, (_instance, state) =>
+      state.storage.sql
+        .exec("SELECT * FROM app_diag_events WHERE kind = 'ws.connect' ORDER BY rowid")
+        .toArray()
+        .map((row) => JSON.parse(String(row.detail)).sockets),
+    );
+    expect(counts).toEqual([1, 2, 2]);
+    owner.socket.close();
+    third.socket.close();
+  });
+
+  it("the mark survives a command that is under way, at whatever point the session ends", async () => {
+    answering();
+    const name = "sessions-mark";
+    for (let hops = 0; hops < 24; hops++) {
+      const session = `mark-${hops}`;
+      live.add(session);
+      const chat = await open(name, session);
+      await has(chat, "conversation.view");
+      await deafen(chat.stub, session);
+      let ended = false;
+      vi.mocked(MipiAgent.prototype.sessionLive).mockImplementationOnce(async function (
+        this: MipiAgent,
+      ) {
+        void (async () => {
+          for (let n = 0; n < hops; n++) await Promise.resolve();
+          await this.endSessions([session]);
+          ended = true;
+        })();
+        return true;
+      });
+      const view = chat.frames.find(({ type }) => type === "conversation.view")!;
+      chat.socket.send(
+        JSON.stringify({
+          type: "conversation.open",
+          requestId: crypto.randomUUID(),
+          conversationId: view.conversationId,
+        }),
+      );
+      await vi.waitFor(() => expect(ended).toBe(true));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const marks = await runInDurableObject(chat.stub, (_instance, state) =>
+        state.getWebSockets(sessionTag(session)).map((socket) => socket.deserializeAttachment()),
+      );
+      expect(marks, `after ${hops}`).toEqual([expect.objectContaining({ ended: true })]);
+    }
+  });
+
+  it("leaves a gateway's socket alone, also one whose own tag looks like a session's", async () => {
+    const { owner, lost } = await pair("sessions-gateway");
+    const tags = gatewaySocketTags("computers", [sessionTag("lost")]);
+    await runInDurableObject(lost.stub, (_instance, state) => {
+      const [, server] = Object.values(new WebSocketPair());
+      state.acceptWebSocket(server!, tags);
+    });
+    await lost.stub.endSessions(["lost"]);
+    await vi.waitFor(() => expect(lost.closed).toBe(SIGNED_OUT));
+    const gateway = await runInDurableObject(lost.stub, (_instance, state) =>
+      state
+        .getWebSockets(tags[0])
+        .map((socket) => [socket.readyState, socket.deserializeAttachment()]),
+    );
+    expect(gateway).toEqual([[WebSocket.READY_STATE_OPEN, null]]);
+    owner.socket.close();
   });
 
   it("is never asked about without a session", async () => {

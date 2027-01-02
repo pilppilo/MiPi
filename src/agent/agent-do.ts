@@ -644,6 +644,8 @@ export class MipiAgent extends DurableObject<Env> {
   #relay: RelayRuntime | undefined;
   /** Each provider's own usage figures for the readout (M9), cached in memory only. */
   #providerUsage = new ProviderUsageCache([]);
+  /** Chats whose session isn't confirmed yet since they opened: they get nothing, whatever another chat's answer was. */
+  readonly #unconfirmed = new WeakSet<WebSocket>();
   /** The sign-in sessions of the open chats (MDIST-8). */
   readonly #sessions = new ChatSessions(
     (session) => this.sessionLive(session),
@@ -2966,13 +2968,24 @@ export class MipiAgent extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
-    // From here on, ending the session finds this socket. Nothing is sent before sign-in confirms it once more, so a
-    // session that ended while the chat was opening gets nothing.
+    // From here on, ending the session finds this socket. Then sign-in is asked once more, so a session that ended while
+    // the chat was opening gets nothing.
+    if (session !== undefined) this.#unconfirmed.add(server);
     this.ctx.acceptWebSocket(
       server,
       session === undefined ? [WEB_SOCKET_TAG] : [WEB_SOCKET_TAG, sessionTag(session)],
     );
     setConnectionState(server, { username: this.#ownerProfile.ownerName });
+    if (session !== undefined) {
+      const verdict = await this.#sessions.check(session);
+      // Maintenance that began meanwhile didn't see this chat.
+      if (this.#state.kind !== "open") server.close(1012, "Unavailable");
+      // Closed already, which the client is told once it has the socket.
+      if (verdict !== "live" || !isOpenSocket(server)) {
+        return new Response(null, { status: 101, webSocket: client });
+      }
+      this.#unconfirmed.delete(server);
+    }
     try {
       await this.#connect(server);
       this.#diag.emit({
@@ -3020,9 +3033,13 @@ export class MipiAgent extends DurableObject<Env> {
 
   #endChats(session: string, verdict: "ended" | "unknown"): void {
     for (const socket of this.ctx.getWebSockets(sessionTag(session))) {
-      const state = connectionState(socket);
+      // A gateway picks its sockets' own tags, and could pick one that looks like a session's.
+      if (socketOwner(this.ctx.getTags(socket)).kind !== "web") continue;
       // Marked before it is closed, so nothing depends on the close.
-      if (state !== null) setConnectionState(socket, { ...state, ended: true });
+      setConnectionState(socket, {
+        ...(connectionState(socket) ?? { username: "Guest" }),
+        ended: true,
+      });
       try {
         // 1012 when sign-in couldn't say: the client connects again, which asks again.
         if (verdict === "ended") socket.close(SIGNED_OUT, "Signed out");
@@ -3106,9 +3123,11 @@ export class MipiAgent extends DurableObject<Env> {
     }
     try {
       await this.#connectionOperations.run(socket, async () => {
+        // Closing only asks the client to go: one that doesn't can still send. Looked at before the question, so that it
+        // can't make the agent ask, and after it, since the session may end meanwhile.
+        if (!isOpenSocket(socket)) return;
         const session = sessionOf(this.ctx.getTags(socket));
         if (session !== undefined && (await this.#sessions.check(session)) !== "live") return;
-        // Closing only asks the client to go: one that doesn't can still send, also once its session ended.
         if (!isOpenSocket(socket)) return;
         await this.#processMessage(socket, message);
       });
@@ -4682,7 +4701,9 @@ export class MipiAgent extends DurableObject<Env> {
 
   /** The web door's open sockets: never a gateway's (MIPI-153), which carry their own tags. */
   #connections(): WebSocket[] {
-    return this.ctx.getWebSockets(WEB_SOCKET_TAG).filter(isOpenSocket);
+    return this.ctx
+      .getWebSockets(WEB_SOCKET_TAG)
+      .filter((socket) => isOpenSocket(socket) && !this.#unconfirmed.has(socket));
   }
 
   /**
@@ -4721,7 +4742,7 @@ export class MipiAgent extends DurableObject<Env> {
 
   /** The one way out to a chat's socket. */
   #sendMessage(socket: WebSocket, message: string): void {
-    if (!isOpenSocket(socket)) return;
+    if (!isOpenSocket(socket) || this.#unconfirmed.has(socket)) return;
     const session = sessionOf(this.ctx.getTags(socket));
     if (session === undefined) return this.#write(socket, message);
     const asking = this.#sessions.deliver(session, () => this.#write(socket, message));
